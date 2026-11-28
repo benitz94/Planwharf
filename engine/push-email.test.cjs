@@ -33,7 +33,17 @@ done
   git(work, ['config', 'user.email', NOREPLY]);
   fs.writeFileSync(path.join(work, 'a.txt'), 'a\n');
   git(work, ['add', '-A']); git(work, ['commit', '-q', '-m', 'first']);
-  assert.equal(git(work, ['push', '-q', 'origin', 'HEAD:main']).status, 0, 'the first commit has the noreply address');
+  let firstPush;
+  // A full suite can briefly refuse this local publish (a locked hook or packed-refs)
+  // with an empty error. The noreply commit still has to land. A named rejection does not.
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    firstPush = git(work, ['push', '-q', 'origin', 'HEAD:main']);
+    const text = `${firstPush.stderr || ''}\n${firstPush.stdout || ''}`;
+    const named = /GH007|hook declined|rejected|non-fast-forward|failed to push/i.test(text);
+    if (firstPush.status === 0 || named) break;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100 * (attempt + 1));
+  }
+  assert.equal(firstPush.status, 0, 'the first commit has the noreply address\n' + (firstPush.stderr || firstPush.stdout || ''));
   git(work, ['switch', '-q', '-c', 'feature']);
   git(work, ['config', 'user.email', 'owner@private.example']);
   for (const name of ['b', 'c']) { fs.writeFileSync(path.join(work, name + '.txt'), name + '\n'); git(work, ['add', '-A']); git(work, ['commit', '-q', '-m', name]); }

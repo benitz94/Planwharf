@@ -440,11 +440,15 @@ function abortSupervisor() {
 
 function writePrompt(child, spec, onError, onWritten) {
   if (typeof spec.stdin !== 'string') return;
-  // A CLI can exit before consuming its prompt. Always handle pipe errors,
-  // including EPIPE, so failed launches cannot crash the notebook process.
+  // A CLI can exit before consuming its prompt. Handle pipe errors so a closed
+  // stdin cannot crash the notebook process. EPIPE only means the CLI closed
+  // its input: killing it here loses the race with a successful exit and marks
+  // a finished run as failed. The process exit still decides the result.
   let failed = false;
   const fail = error => {
     if (failed) return;
+    // Windows reports a closed stdin as EOF. Both mean the CLI stopped reading.
+    if (error && (error.code === 'EPIPE' || error.code === 'EOF')) return;
     failed = true;
     try { child.kill(); } catch (_) {}
     onError(error);

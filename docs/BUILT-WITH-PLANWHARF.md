@@ -66,6 +66,8 @@ result and the Native AOT linker exception were kept and were not run again.
 
 The earlier 59-test Orchestrator filter from attempt-357 predates this commit's C# repair and is not the evidence for the final tree. Native AOT publish remains blocked by the missing Windows platform linker / Visual Studio C++ workload (`link.exe`); no install was attempted.
 
+The fresh project check on 28 November 2026 ran `node --test` and failed, exit 1 in 154.1 s: 840 passed, 2 failed, 842 tests. Planwharf kept only the last 3000 characters of that output. The surviving tail is `engineering-logs/job52-fresh-failed-run-tail.txt`. It has no `not ok` line, so the failing names were not in what the lead received. A later replay with the worker push guard produced the same counts and named the two failures: `engine/provider-transport.test.cjs` (the codex worker was marked failed when Windows reported the closed prompt pipe as EOF) and `engine/push-email.test.cjs` (the noreply setup push failed once while the rest of the suite was using git). A closed prompt pipe is no longer a failed launch when the program's own exit code is the result, and a named push rejection is still a failure. The complete replay logs are `engineering-logs/job52-pushguard-node-test.log` and `engineering-logs/job52-pushguard-node-test-2.log`. After the fix, the same push-guard `node --test` passed 844 and failed 0 (`engineering-logs/job52-fixed-node-test.log`). Native AOT was not re-run.
+
 ## Job 51 port complete, closeout validated locally
 
 The Job 51 port of orchestrator state from sheet 46d is complete and merged as pull request #250.
