@@ -147,3 +147,187 @@ test('the progress page records every gate and keeps the JavaScript result and l
   assert.match(section, /13 suites, no scenario file changes/);
   assert.doesNotMatch(section, /Native AOT publish (passed|succeeded)/i);
 });
+
+const PUBLISH = 'dotnet publish native/Planwharf.Engine -c Release -r win-x64 -p:PublishAot=true -p:NativeLib=Shared';
+const OPTIONS = { finalCommit: FINAL, finalChangedPaths: FINAL_PATHS };
+
+function gateRow(results, id, options = OPTIONS) {
+  return classifyGates(results, options).find(row => row.id === id);
+}
+
+test('the latest result for a gate replaces an earlier pass or failure', () => {
+  assert.equal(gateRow(RECOVERED, 'parity-test').attemptId, 'attempt-358');
+  const failedAfter = [...RECOVERED, {
+    attemptId: 'attempt-360', command: 'node --test engine/parity.test.cjs', status: 'FAILED',
+    evidence: 'vector drift on the final tree', tree: FINAL
+  }, {
+    attemptId: 'attempt-360', command: 'node scripts/engineering/ci.cjs', status: 'FAILED',
+    evidence: 'a later engine test failed', tree: FINAL
+  }, {
+    attemptId: 'attempt-360', command: 'git diff --check', status: 'FAILED',
+    evidence: 'trailing whitespace', tree: FINAL
+  }, {
+    attemptId: 'attempt-360', command: PUBLISH, status: 'FAILED',
+    evidence: 'CS1002 compile error on the final sources', coversFinalCsharp: true, tree: FINAL
+  }];
+  const failed = classifyGates(failedAfter, OPTIONS);
+  const failedById = Object.fromEntries(failed.map(row => [row.id, row.disposition]));
+  assert.equal(failedById['parity-test'], 'lacking');
+  assert.equal(failedById.ci, 'lacking');
+  assert.equal(failedById['diff-check'], 'lacking');
+  assert.equal(failedById.aot, 'lacking');
+  const recoveredAfter = [...failedAfter, {
+    attemptId: 'attempt-361', command: 'node --test engine/parity.test.cjs', status: 'PASSED',
+    evidence: '5 passed after the drift repair', tree: FINAL
+  }, {
+    attemptId: 'attempt-361', command: 'node scripts/engineering/ci.cjs', status: 'PASSED',
+    evidence: 'Exit 0 after the repair. Logs remain in engineering-logs/job52-verify-358.', tree: FINAL
+  }, {
+    attemptId: 'attempt-361', command: 'git diff --check', status: 'PASSED',
+    evidence: 'Exit 0 after the whitespace repair', tree: FINAL
+  }, {
+    attemptId: 'attempt-361', command: PUBLISH, status: 'FAILED',
+    evidence: 'link.exe is still missing from the Desktop Development for C++ workload', coversFinalCsharp: true, tree: FINAL
+  }];
+  const again = classifyGates(recoveredAfter, OPTIONS);
+  assert.equal(again.find(row => row.id === 'parity-test').disposition, 'recovered');
+  assert.equal(again.find(row => row.id === 'parity-test').attemptId, 'attempt-361');
+  assert.equal(again.find(row => row.id === 'ci').disposition, 'preserved');
+  assert.equal(again.find(row => row.id === 'diff-check').disposition, 'recovered');
+  assert.equal(again.find(row => row.id === 'aot').disposition, 'preserved');
+  assert.equal(again.find(row => row.id === 'aot').attemptId, 'attempt-361');
+});
+
+test('a scenario run or a suite does not count without the latest final build', () => {
+  const scenarioOnly = [{
+    attemptId: 'attempt-358',
+    command: 'dotnet test native/Planwharf.Engine.Tests -c Release --no-build --filter FullyQualifiedName~ScenarioParityTests',
+    status: 'PASSED', evidence: '144 passed', coversFinalCsharp: true, tree: FINAL
+  }];
+  assert.equal(gateRow(scenarioOnly, 'scenario-tests').disposition, 'lacking');
+  assert.equal(gateRow(scenarioOnly, 'test').disposition, 'lacking');
+  const builtThenBroken = [
+    { attemptId: 'attempt-358', command: 'dotnet build native/Planwharf.Engine -c Release', status: 'PASSED', evidence: 'exit 0', coversFinalCsharp: true, tree: FINAL },
+    { attemptId: 'attempt-358', command: 'dotnet test native/Planwharf.Engine.Tests -c Release', status: 'PASSED', evidence: '3061 passed', coversFinalCsharp: true, tree: FINAL },
+    { attemptId: 'attempt-360', command: 'dotnet build native/Planwharf.Engine -c Release', status: 'FAILED', evidence: 'CS1002', coversFinalCsharp: true, tree: FINAL }
+  ];
+  assert.equal(gateRow(builtThenBroken, 'build').disposition, 'lacking');
+  assert.equal(gateRow(builtThenBroken, 'test').disposition, 'lacking');
+  const rebuilt = [...builtThenBroken, {
+    attemptId: 'attempt-361', command: 'dotnet build native/Planwharf.Engine -c Release --no-restore', status: 'PASSED',
+    evidence: 'exit 0 after the repair', coversFinalCsharp: true, tree: FINAL
+  }];
+  assert.equal(gateRow(rebuilt, 'build').attemptId, 'attempt-361');
+  assert.equal(gateRow(rebuilt, 'test').disposition, 'recovered');
+  assert.equal(gateRow(rebuilt, 'scenario-tests').disposition, 'lacking');
+});
+
+test('only the latest final-source publish can preserve the linker exception', () => {
+  const oldLinker = [{
+    attemptId: 'attempt-357', command: PUBLISH, status: 'FAILED',
+    evidence: 'Platform linker not found (link.exe)', coversFinalCsharp: false, tree: 'e89277a1ae5c0a1b0976033b29cb35950c21640a'
+  }];
+  assert.equal(gateRow(oldLinker, 'aot').disposition, 'lacking');
+  const compileError = [{
+    attemptId: 'attempt-358', command: PUBLISH, status: 'FAILED',
+    evidence: 'IL2026 trim warning treated as an error', coversFinalCsharp: true, tree: FINAL
+  }];
+  assert.equal(gateRow(compileError, 'aot').disposition, 'lacking');
+  const cleanPass = [{
+    attemptId: 'attempt-362', command: PUBLISH, status: 'PASSED',
+    evidence: 'Exit 0. Shared native library published.', coversFinalCsharp: true, tree: FINAL
+  }];
+  const passed = gateRow(cleanPass, 'aot');
+  assert.equal(passed.disposition, 'recovered');
+  assert.equal(passed.attemptId, 'attempt-362');
+  const falsePass = [{
+    attemptId: 'attempt-362', command: PUBLISH, status: 'PASSED',
+    evidence: 'Exit 0, but the platform linker was not found', coversFinalCsharp: true, tree: FINAL
+  }];
+  assert.equal(gateRow(falsePass, 'aot').disposition, 'lacking');
+});
+
+test('near-miss commands do not cover a §5.3 gate', () => {
+  const cases = [
+    ['node native/porting/parity/scenarios.cjs --check --self-test', 'node native/porting/parity/scenarios.cjs --check'],
+    ['git diff --check e89277a HEAD', 'git diff --check'],
+    ['git diff --check', 'git diff --check e89277a HEAD'],
+    ['dotnet build native/Planwharf.Engine -c Debug', 'dotnet build native/Planwharf.Engine -c Release'],
+    ['dotnet build native/Planwharf.Engine -c Release --verbosity quiet', 'dotnet build native/Planwharf.Engine -c Release'],
+    ['dotnet build native/Planwharf.Engine.Tests -c Release', 'dotnet build native/Planwharf.Engine -c Release'],
+    ['dotnet test native/Planwharf.Engine.Tests -c Debug', 'dotnet test native/Planwharf.Engine.Tests -c Release'],
+    ['dotnet test native/Planwharf.Engine.Tests -c Release --filter ScenarioParityTests', 'dotnet test native/Planwharf.Engine.Tests -c Release'],
+    ['dotnet test native/Planwharf.Engine.Tests -c Release', 'dotnet test native/Planwharf.Engine.Tests -c Release --filter ScenarioParityTests'],
+    ['dotnet test native/Other.Tests -c Release --filter ScenarioParityTests', 'dotnet test native/Planwharf.Engine.Tests -c Release --filter ScenarioParityTests'],
+    ['dotnet publish native/Planwharf.Engine -c Release -r win-x64 -p:PublishAot=true', PUBLISH],
+    ['GIT DIFF --CHECK', 'git diff --check']
+  ];
+  for (const [result, gate] of cases) assert.equal(commandCovers(result, gate), false, result);
+  assert.equal(commandCovers('git diff --check \r\n', 'git diff --check'), true);
+  assert.equal(commandCovers('dotnet build native/Planwharf.Engine -c Release --no-restore', 'dotnet build native/Planwharf.Engine -c Release'), true);
+  assert.equal(commandCovers('dotnet test native/Planwharf.Engine.Tests -c Release --filter=ScenarioParityTests', 'dotnet test native/Planwharf.Engine.Tests -c Release --filter ScenarioParityTests'), true);
+  assert.equal(commandCovers('dotnet test native/Planwharf.Engine.Tests -c Release --filter "FullyQualifiedName~ScenarioParityTests"', 'dotnet test native/Planwharf.Engine.Tests -c Release --filter ScenarioParityTests'), true);
+});
+
+test('bad worker lists and bad path lists do not throw or count as clean inputs', () => {
+  assert.equal(lackingGates(classifyGates()).length, GATES.length);
+  assert.equal(lackingGates(classifyGates(null, null)).length, GATES.length);
+  assert.equal(lackingGates(classifyGates('not-a-list', OPTIONS)).length, GATES.length);
+  assert.equal(lackingGates(classifyGates({ command: 'git diff --check' }, OPTIONS)).length, GATES.length);
+  const badPaths = classifyGates(RECOVERED, { finalCommit: FINAL, finalChangedPaths: 'engine/orchestrator.js' });
+  const byId = Object.fromEntries(badPaths.map(row => [row.id, row.disposition]));
+  assert.equal(byId.ci, 'lacking');
+  assert.equal(byId['parity-test'], 'lacking');
+  assert.equal(byId['sheet-job46'], 'lacking');
+  assert.equal(byId.aot, 'preserved');
+  assert.equal(byId.build, 'recovered');
+  const messyPaths = [...FINAL_PATHS, null, 1, 'docs/NEXT-WORK.md'];
+  assert.equal(gateRow(RECOVERED, 'ci', { finalCommit: FINAL, finalChangedPaths: messyPaths }).disposition, 'preserved');
+  assert.equal(commandsInSection53(null).length, 0);
+  assert.deepEqual(commandsInSection53('### 5.3 Test Gates\r\n```bash\r\nnode --test engine/job46-sheet.test.cjs\r\n\r\n# note\r\n```\r\n```bash\r\necho hijack\r\n```\r\n'), ['node --test engine/job46-sheet.test.cjs']);
+});
+
+test('parallel classifications keep each input set and do not change it', async () => {
+  const { Worker } = require('node:worker_threads');
+  const snapshot = JSON.stringify(RECOVERED);
+  const script = `
+    const { classifyGates, lackingGates } = require(${JSON.stringify(path.join(__dirname, 'job52-acceptance-evidence.cjs'))});
+    const { workerData, parentPort } = require('node:worker_threads');
+    const before = JSON.stringify(workerData.results);
+    const rows = classifyGates(workerData.results, workerData.options);
+    parentPort.postMessage({
+      same: JSON.stringify(workerData.results) === before,
+      lacking: lackingGates(rows),
+      ci: rows.find(row => row.id === 'ci').disposition,
+      aot: rows.find(row => row.id === 'aot').disposition
+    });
+  `;
+  function run(finalChangedPaths) {
+    return new Promise((resolve, reject) => {
+      const worker = new Worker(script, {
+        eval: true,
+        workerData: { results: JSON.parse(snapshot), options: { finalCommit: FINAL, finalChangedPaths } }
+      });
+      worker.once('message', resolve);
+      worker.once('error', reject);
+    });
+  }
+  const changed = [...FINAL_PATHS, 'engine/orchestrator.js'];
+  const results = await Promise.all([
+    run(FINAL_PATHS), run(changed), run(FINAL_PATHS), run(changed),
+    run(FINAL_PATHS), run(changed), run(FINAL_PATHS), run(changed)
+  ]);
+  assert.equal(JSON.stringify(RECOVERED), snapshot);
+  for (const [index, result] of results.entries()) {
+    assert.equal(result.same, true);
+    assert.equal(result.aot, 'preserved');
+    if (index % 2 === 0) {
+      assert.deepEqual(result.lacking, ['record', 'scenarios', 'diff-check']);
+      assert.equal(result.ci, 'preserved');
+    } else {
+      assert.ok(result.lacking.includes('ci'));
+      assert.ok(result.lacking.includes('record-check'));
+      assert.equal(result.ci, 'lacking');
+    }
+  }
+});

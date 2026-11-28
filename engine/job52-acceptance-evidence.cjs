@@ -43,8 +43,8 @@ function commandCovers(resultCommand, gateCommand) {
     return normalize(result.replace(/ --no-restore\b/g, '')) === gate;
   }
   if (gate.startsWith('dotnet test ') && result.startsWith('dotnet test ')) {
-    const gateFilter = (gate.match(/--filter\s+(\S+)/) || [])[1] || '';
-    const resultFilter = (result.match(/--filter\s+(\S+)/) || [])[1] || '';
+    const gateFilter = filterToken(gate);
+    const resultFilter = filterToken(result);
     if (gateFilter) {
       const same = resultFilter === gateFilter || resultFilter === `FullyQualifiedName~${gateFilter}`;
       if (!same) return false;
@@ -57,58 +57,70 @@ function commandCovers(resultCommand, gateCommand) {
   return false;
 }
 
+function filterToken(command) {
+  const raw = (command.match(/--filter(?:=|\s+)(\S+)/) || [])[1] || '';
+  if ((raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))) return raw.slice(1, -1);
+  return raw;
+}
+
 function inputsUnchanged(kind, finalChangedPaths) {
-  const paths = finalChangedPaths || [];
+  // A non-list is not evidence that the inputs were left alone.
+  if (!Array.isArray(finalChangedPaths)) return false;
+  const paths = finalChangedPaths.filter(file => typeof file === 'string');
   if (kind === 'sheet') return !paths.some(file => file.endsWith('.md') && file.includes('native/porting/jobs/'));
   if (kind === 'parity' || kind === 'javascript') return !paths.some(file => /\.(cjs|js|mjs)$/.test(file));
   return false;
 }
 
+function resultList(value) {
+  return Array.isArray(value) ? value.filter(result => result && typeof result === 'object' && !Array.isArray(result)) : [];
+}
+
+function lastOf(items) {
+  return items.length ? items[items.length - 1] : null;
+}
+
+function take(row, result, disposition) {
+  row.disposition = disposition;
+  row.attemptId = result.attemptId || null;
+  row.evidence = result.evidence || '';
+}
+
 // Returns one row per gate. disposition is recovered, preserved, or lacking.
+// The latest matching result wins, so an earlier pass cannot hide a later failure.
 function classifyGates(results, options) {
-  const finalChangedPaths = options && options.finalChangedPaths || [];
+  const source = resultList(results);
+  const requestedPaths = options && Object.prototype.hasOwnProperty.call(options, 'finalChangedPaths')
+    ? options.finalChangedPaths
+    : [];
+  const finalChangedPaths = Array.isArray(requestedPaths) ? requestedPaths : null;
   const finalCommit = options && options.finalCommit || '';
+  const buildGate = 'dotnet build native/Planwharf.Engine -c Release';
+  const finalBuilds = source.filter(result => result.coversFinalCsharp && commandCovers(result.command, buildGate));
+  const lastBuild = lastOf(finalBuilds);
+  const built = !!(lastBuild && lastBuild.status === 'PASSED');
   const rows = [];
   for (const gate of GATES) {
-    const matches = (results || []).filter(result => result && commandCovers(result.command, gate.command));
+    const matches = source.filter(result => commandCovers(result.command, gate.command));
     const row = { id: gate.id, command: gate.command, kind: gate.kind, disposition: 'lacking', attemptId: null, evidence: '' };
     if (gate.kind === 'aot') {
-      const preserved = matches.find(result => result.coversFinalCsharp && result.status === 'FAILED' && LINKER.test(result.evidence || ''));
-      if (preserved) {
-        row.disposition = 'preserved';
-        row.attemptId = preserved.attemptId;
-        row.evidence = preserved.evidence;
-      }
+      const latest = lastOf(matches.filter(result => result.coversFinalCsharp));
+      const evidence = latest && latest.evidence || '';
+      if (latest && latest.status === 'PASSED' && !LINKER.test(evidence)) take(row, latest, 'recovered');
+      else if (latest && latest.status === 'FAILED' && LINKER.test(evidence)) take(row, latest, 'preserved');
     } else if (gate.kind === 'javascript') {
-      const fresh = matches.find(result => result.status === 'PASSED' && inputsUnchanged('javascript', finalChangedPaths));
-      if (fresh) {
-        row.disposition = 'preserved';
-        row.attemptId = fresh.attemptId;
-        row.evidence = fresh.evidence;
-      }
+      const latest = lastOf(matches);
+      if (latest && latest.status === 'PASSED' && inputsUnchanged('javascript', finalChangedPaths)) take(row, latest, 'preserved');
     } else if (gate.kind === 'whitespace') {
-      const bound = matches.find(result => result.status === 'PASSED' && result.tree === finalCommit);
-      if (bound) {
-        row.disposition = 'recovered';
-        row.attemptId = bound.attemptId;
-        row.evidence = bound.evidence;
-      }
+      const latest = lastOf(matches.filter(result => result.tree === finalCommit));
+      if (latest && latest.status === 'PASSED') take(row, latest, 'recovered');
     } else if (gate.kind === 'csharp') {
-      const current = matches.find(result => result.status === 'PASSED' && result.coversFinalCsharp);
-      const built = (results || []).some(result => result && result.status === 'PASSED' && result.coversFinalCsharp && commandCovers(result.command, 'dotnet build native/Planwharf.Engine -c Release'));
-      // The full suite gate is valid only together with a Release build of the same final sources.
-      if (current && (gate.id !== 'test' || built)) {
-        row.disposition = 'recovered';
-        row.attemptId = current.attemptId;
-        row.evidence = current.evidence;
-      }
+      const latest = lastOf(matches.filter(result => result.coversFinalCsharp));
+      // Suite and scenario results are valid only with the latest Release build of the same sources.
+      if (latest && latest.status === 'PASSED' && (gate.id === 'build' || built)) take(row, latest, 'recovered');
     } else if (inputsUnchanged(gate.kind, finalChangedPaths)) {
-      const passed = matches.find(result => result.status === 'PASSED');
-      if (passed) {
-        row.disposition = 'recovered';
-        row.attemptId = passed.attemptId;
-        row.evidence = passed.evidence;
-      }
+      const latest = lastOf(matches);
+      if (latest && latest.status === 'PASSED') take(row, latest, 'recovered');
     }
     rows.push(row);
   }
