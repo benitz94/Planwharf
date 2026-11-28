@@ -84,7 +84,8 @@ function resultLines(results) {
 function evaluationPrompt({ name, goal, results, checks }) {
   const lines = resultLines(results);
   return [`Autonomous review of project ${name}. The current MegaTask finished.`, `Goal: ${goal || 'not recorded'}`, 'Recorded results:', ...(lines.length ? lines : ['- none recorded']), ...checksText(checks),
-    'A worker that did part of the goal is not the end of it: if the goal is not met, put all the remaining work in next, so the crew continues.', leadInstructions()].join('\n');
+    'A worker that did part of the goal is not the end of it: if the goal is not met, put all the remaining work in next, so the crew continues.',
+    'Criteria the crew cannot meet here (a test the owner runs, a CI run on another system, a tool missing on this computer) do not send finished work back: if everything else is met, set done to true and list them in summary as checks for the owner.', leadInstructions()].join('\n');
 }
 
 // Work that stopped part way (a step blocked, failed or reported partial) goes back to the lead with its

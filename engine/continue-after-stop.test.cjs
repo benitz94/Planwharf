@@ -157,3 +157,27 @@ test('a step limited to some files is told that failing tests outside them are n
   const source = require('node:fs').readFileSync(require('node:path').join(__dirname, 'execution.cjs'), 'utf8');
   assert.match(source, /Tests or checks that fail outside your scope are not yours to fix: if your own work is done and its tests pass, finish with status COMPLETE/);
 });
+
+test('a lead that sends finished work back three times stops the crew; accepting it ends the work', async () => {
+  const run = harness({
+    // Every step finishes; a note keeps the review from accepting it without the lead.
+    worker: info => ({ status: 'COMPLETE', summary: 'Done by ' + info.worker.id, filesChanged: ['src/x.cs'], blockers: ['The owner still has to run it on Windows.'] }),
+    lead: info => splitQuestion(info) ? oneBuild : '{"done":false,"next":"Close the remaining acceptance-evidence gap.","assumptions":[]}' });
+  try {
+    const { api, projectId, until } = await run.start();
+    const view = await until(view => view.autonomy?.[projectId]?.stopReason);
+    const timeline = view.execution.timeline.filter(event => event.projectId === projectId).map(event => event.type + ' ' + event.summary);
+    assert.equal(view.autonomy[projectId].stopReason, 'REVIEW_LOOP', JSON.stringify(timeline));
+    assert.equal(view.execution.megaTasks.filter(mega => mega.projectId === projectId).length, 3, 'three works, then the stop');
+    assert.match(run.asks.find(info => /current MegaTask finished/.test(info.question)).question, /do not send finished work back: if everything else is met, set done to true/);
+    const inbox = await api('/api/decisions');
+    const decision = inbox.open.find(item => item.projectId === projectId);
+    assert.match(decision.text, /sent each back as not done\. It now asks: Close the remaining acceptance-evidence gap\./);
+    const launched = run.launches.length;
+    assert.equal((await api('/api/decisions/answer', { projectId, decisionId: decision.id, answer: 'accepted' })).ok, true);
+    const after = await until(view => view.autonomy?.[projectId]?.stopReason === 'GOAL_REACHED');
+    assert.equal(after.autonomy[projectId].stopReason, 'GOAL_REACHED');
+    await new Promise(resolve => setTimeout(resolve, 500));
+    assert.equal(run.launches.length, launched, 'accepting starts no new work');
+  } finally { await run.close(); }
+});

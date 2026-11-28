@@ -884,6 +884,8 @@ public static class Strings
         "Worktree cleanup path escaped its work",
         "Worktree has recoverable changes: {0}",
         "HttpJson is required",
+        "Stopped: finished work sent back three times",
+        "The lead sent finished work back three times in a row. Answer in Decisions: accept it as it is, or say what is really missing.",
     };
     // The catalog of keys, for the check that every text on screen is listed here.
     static readonly Dictionary<string, string> English = Keys.ToDictionary(key => key, key => key, StringComparer.Ordinal);

@@ -3046,6 +3046,20 @@ function createOrchestrator(options) {
     if (decision.assumptions.length) { settings.assumptions = [...settings.assumptions, ...decision.assumptions].slice(-50); note(projectId, 'Lead assumptions: ' + decision.assumptions.join('; ')); }
     if (decision.done) { stopAutonomy(projectId, settings, 'GOAL_REACHED'); return; }
     if (!decision.next) { persist(); return; }
+    // Finished work the lead sends back again and again is a loop (job 52 on 2026-11-28: each round finished,
+    // the review named more "acceptance evidence"). After three finished works in a row judged not done, the
+    // crew stops and asks the owner in Decisions; the answer starts it again.
+    let finished = false;
+    try { finished = Boolean(evalMegaTaskId) && String(bridge.target(projectId, evalMegaTaskId)?.status || '').toUpperCase() === 'COMPLETE'; } catch { finished = false; }
+    settings.reviewRounds = finished ? (settings.reviewRounds || 0) + 1 : 0;
+    if (settings.reviewRounds >= 3) {
+      const decisions = store.execution && Array.isArray(store.execution.decisions) ? store.execution.decisions : null;
+      if (decisions) decisions.push({ id: 'review-loop-' + evalMegaTaskId, kind: 'no-progress', projectId, megaTaskId: evalMegaTaskId, breaks: true, at: now(), answer: '',
+        text: `The crew finished three works in a row and the lead sent each back as not done. It now asks: ${String(decision.next).slice(0, 400)} Accept the work as it is, or say what is really missing.`,
+        suggestion: 'Accept the work as it is' });
+      note(projectId, 'The lead sent finished work back three times in a row. Planwharf stopped and asks you in Decisions.');
+      return stopAutonomy(projectId, settings, 'REVIEW_LOOP');
+    }
     if (settings.approved.length >= autonomy.LIMITS.maxMegaTasks) { stopAutonomy(projectId, settings, 'MEGATASK_LIMIT'); return; }
     const prepared = typeof opts.prepareTask === 'function' ? await opts.prepareTask(projectId, decision.next, () => autonomyActive(projectId)) : { ok: false, reason: 'task preparation is unavailable' };
     if (!prepared?.ok) note(projectId, 'Autonomous next step was not prepared: ' + (prepared?.reason || 'unknown reason'));
@@ -4866,6 +4880,13 @@ Orchestrator: ${turn.answer}`).join('\n\n').slice(-24000);
   // The owner answered how to continue work that made no progress: the crew starts again from that answer.
   function resumeAfterStall(projectId, decision) {
     const previous = store.autonomy[projectId] || {};
+    // Accepting work the lead kept sending back ends it: the goal is reached as the owner says.
+    if (String(decision.id).startsWith('review-loop-') && decision.answer === decision.suggestion) {
+      note(projectId, 'You accepted the work as it is.');
+      store.autonomy[projectId] = { ...previous, enabled: true, stopReason: 'GOAL_REACHED' };
+      persist();
+      return;
+    }
     // Until the new work is prepared the crew takes no other step: an alert about the stopped work must
     // not reach the lead meanwhile.
     const settings = store.autonomy[projectId] = { ...autonomy.createSettings(sessionId, now()), started: true, continued: previous.continued || [], approved: previous.approved || [], preparing: true };

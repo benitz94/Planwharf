@@ -254,6 +254,7 @@ public static class Autonomy
         }
 
         parts.Add("A worker that did part of the goal is not the end of it: if the goal is not met, put all the remaining work in next, so the crew continues.");
+        parts.Add("Criteria the crew cannot meet here (a test the owner runs, a CI run on another system, a tool missing on this computer) do not send finished work back: if everything else is met, set done to true and list them in summary as checks for the owner.");
         parts.Add(LeadInstructions());
         return string.Join("\n", parts);
     }
