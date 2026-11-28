@@ -15,7 +15,7 @@ numbers below.
 |---|---|---|
 | Engine modules ported to C# | **69 of 72** | 72 |
 | JavaScript engine lines ported | **about 11,500 of 14,000** (82%) | all; the orchestrator alone is about 3,800 |
-| Phases done | 0 (foundations), 1 (test bench), 2 (modules with no dependencies), 3 (first level, job 40), comparison cases for jobs 24 and 40 (job 41), plus the pipeline (jobs 32 to 34), the pipeline drawn (job 38) and the decisions inbox (job 39), 4 (processes and providers, job 43), 5 (execution and project home, job 45); phase 6 (orchestrator): job 46 sheets merged (#244), job 47 order parsing merged (#245), job 48 team models merged (#246), job 49 job building merged (#247), job 50 lead questions merged (#248), job 51 orchestrator state complete on `port/51-orchestrator-state` | 0 to 8 |
+| Phases done | 0 (foundations), 1 (test bench), 2 (modules with no dependencies), 3 (first level, job 40), comparison cases for jobs 24 and 40 (job 41), plus the pipeline (jobs 32 to 34), the pipeline drawn (job 38) and the decisions inbox (job 39), 4 (processes and providers, job 43), 5 (execution and project home, job 45); phase 6 (orchestrator): job 46 sheets merged (#244), job 47 order parsing merged (#245), job 48 team models merged (#246), job 49 job building merged (#247), job 50 lead questions merged (#248), job 51 orchestrator state merged (#250) | 0 to 8 |
 | C# engine tests | 2992, plus 1309 comparison cases with the JavaScript across 47 modules and 138 scenario parity cases | |
 
 Ported so far: `account-folders`, `activity`, `activity-events`, `activity-evidence`, `activity-sessions`,
@@ -34,7 +34,7 @@ Ported so far: `account-folders`, `activity`, `activity-events`, `activity-evide
 
 ## Job 51 port complete, closeout validated locally
 
-The Job 51 port of orchestrator state from sheet 46d is complete on `port/51-orchestrator-state`.
+The Job 51 port of orchestrator state from sheet 46d is complete and merged as pull request #250.
 The final repair includes JavaScript-compatible premium team-weight normalization, preservation of
 unknown state fields and explicit null execution input, folderless alive/dead restart reconciliation
 without double collection, research v1/v2 lifecycle and shared-row behavior, detached lifecycle
