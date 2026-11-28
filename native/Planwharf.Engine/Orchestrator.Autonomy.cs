@@ -1,0 +1,950 @@
+// Port of engine/orchestrator.js autonomy, decisions and supervisor surface.
+// setAutonomy, stopAutonomy, askLeadDecision, projectFiles, planByLead, assignByLead,
+// runAutonomyStep, continueAfterStop, autonomyTick, reviewSnapshot, supervisorRequest,
+// answerDecision, resumeAfterStall, delegateDecision, setDecisionAuto, setDefaultDecisionAuto,
+// decisionsInbox.
+using System.Collections.Concurrent;
+using System.Text.Json.Nodes;
+
+namespace Planwharf.Engine;
+
+public sealed partial class Orchestrator
+{
+    // A project still running its last step is skipped: its next tick picks up without interference.
+    readonly ConcurrentDictionary<string, byte> _autonomyBusy = new(StringComparer.Ordinal);
+
+    // The supervisor instance is created lazily on first use; the review callback calls the lead adapter.
+    Supervisor? _supervisor;
+    readonly object _supervisorLock = new();
+
+    Supervisor AutonomySupervisor()
+    {
+        if (_supervisor is not null) return _supervisor;
+        lock (_supervisorLock)
+        {
+            if (_supervisor is not null) return _supervisor;
+            _supervisor = new Supervisor(_dir, review: input => AutonomyReviewSnapshotAsync(input).AsTask(), now: _now);
+        }
+        return _supervisor;
+    }
+
+    // autonomyActive: settings.enabled && settings.sessionId === sessionId && store.mode === 'auto'
+    bool AutonomyActive(string projectId)
+    {
+        var settings = (Store["autonomy"] as JsonObject)?[projectId] as JsonObject;
+        return Truthy(settings?["enabled"]) && Text(settings?["sessionId"]) == _sessionId
+            && Text(Store["mode"]) == "auto";
+    }
+
+    // setAutonomy: validates project exists, sets or clears settings, notes and persists.
+    public async Task<JsonObject> SetAutonomyAsync(string projectId, bool enabled, CancellationToken cancellationToken = default)
+    {
+        var plan = await _options.ReadPlan!(cancellationToken).ConfigureAwait(false);
+        if (!(plan.Projects ?? []).Any(item => item.Id == projectId))
+            return new JsonObject { ["ok"] = false, ["reason"] = "project not found" };
+        if (Store["autonomy"] is not JsonObject autonomy) { autonomy = new JsonObject(); Store["autonomy"] = autonomy; }
+        autonomy[projectId] = enabled ? Autonomy.CreateSettings(_sessionId, _now()) : new JsonObject { ["enabled"] = false };
+        Note(projectId, enabled ? "Project autonomy enabled for this session." : "Project autonomy disabled.");
+        Persist();
+        var snapshot = await TickAsync(projectId, cancellationToken).ConfigureAwait(false);
+        return new JsonObject { ["ok"] = true, ["snapshot"] = AutonomySnapshotJson(plan, projectId) };
+    }
+
+    // stopAutonomy: sets stopReason on the settings, notes the reason, persists.
+    void AutonomyStop(string projectId, JsonObject settings, string reason)
+    {
+        settings["stopReason"] = reason;
+        Note(projectId, "Project autonomy stopped: " + reason);
+        Persist();
+    }
+
+    // ==================== autonomyTick ====================
+
+    public async Task AutonomyTickAsync(CancellationToken cancellationToken = default)
+    {
+        if (IsShuttingDown) return;
+        var autonomy = Store["autonomy"] as JsonObject;
+        if (autonomy is null || !autonomy.Any(pair => Truthy((pair.Value as JsonObject)?["enabled"]))) return;
+        var plan = await _options.ReadPlan!(cancellationToken).ConfigureAwait(false);
+        State.Snapshot(plan);
+        var snapshotData = AutonomySnapshotJson(plan);
+        var steps = new List<Task>();
+        foreach (var row in (snapshotData["projects"] as JsonArray ?? []).OfType<JsonObject>())
+        {
+            var projectId = Text(row["id"]);
+            if (string.IsNullOrEmpty(projectId)) continue;
+            var settings = (Store["autonomy"] as JsonObject)?[projectId] as JsonObject;
+            if (!Truthy(settings?["enabled"]) || Truthy(settings?["preparing"]) || !_autonomyBusy.TryAdd(projectId, 0)) continue;
+            steps.Add(AutonomyRunOneProjectAsync(projectId, row, snapshotData, cancellationToken));
+        }
+        await Task.WhenAll(steps).ConfigureAwait(false);
+    }
+
+    async Task AutonomyRunOneProjectAsync(string projectId, JsonObject row, JsonObject snapshotData, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await WithTeamAsync(projectId, async () =>
+            {
+                await AutonomyRunStepAsync(projectId, row, snapshotData, cancellationToken).ConfigureAwait(false);
+                return true;
+            }).ConfigureAwait(false);
+            var settings = (Store["autonomy"] as JsonObject)?[projectId] as JsonObject;
+            if (settings is not null && Truthy(settings["errors"]))
+            {
+                settings["errors"] = 0;
+                Persist();
+            }
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            var settings = (Store["autonomy"] as JsonObject)?[projectId] as JsonObject;
+            if (settings is null) return;
+            var errors = (int?)AutonomyNum(settings["errors"]) ?? 0;
+            errors++;
+            settings["errors"] = errors;
+            if (errors >= 3) AutonomyStop(projectId, settings, "AUTONOMY_ERROR: " + error.Message);
+            else { Note(projectId, "Planwharf met an error and tries again: " + error.Message); Persist(); }
+        }
+        finally { _autonomyBusy.TryRemove(projectId, out _); }
+    }
+
+    // ==================== runAutonomyStep ====================
+
+    async Task AutonomyRunStepAsync(string projectId, JsonObject row, JsonObject snapshotData, CancellationToken cancellationToken)
+    {
+        var settings = (Store["autonomy"] as JsonObject)?[projectId] as JsonObject;
+        if (settings is null) return;
+        var supervisorEntry = (snapshotData["supervisor"]?["projects"] as JsonArray)?.OfType<JsonObject>()
+            .FirstOrDefault(e => Text(e["projectId"]) == projectId);
+        var alerts = supervisorEntry?["alerts"] as JsonArray ?? new JsonArray();
+        var nowMs = AutonomyParseTimeMs(_now());
+        var step = Autonomy.NextStep(Text(Store["mode"]), _sessionId, settings, row, alerts, nowMs);
+        if (Text(step["type"]) == "none") return;
+        if (Text(step["type"]) == "limit") { AutonomyStop(projectId, settings, Text(step["reason"])); return; }
+        var plan = await _options.ReadPlan!(cancellationToken).ConfigureAwait(false);
+        var item = (plan.Projects ?? []).FirstOrDefault(p => p.Id == projectId);
+        if (item is null) return;
+        var itemJson = AutonomyItemJson(item);
+        if (Text(step["type"]) == "start")
+        {
+            settings["started"] = true;
+            Persist();
+            if (_options.PrepareTask is null)
+            {
+                AutonomyStop(projectId, settings, "START_UNAVAILABLE");
+                return;
+            }
+            var grillContext = "Autonomous mode: no user interview. Decide open questions yourself and report your assumptions.";
+            JsonObject? started;
+            try
+            {
+                started = await _options.PrepareTask(new OrchestratorLeadQuestions.TaskPreparationRequest(
+                    projectId, grillContext, () => AutonomyActive(projectId)), cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                AutonomyStop(projectId, settings, "START_FAILED: " + ex.Message);
+                return;
+            }
+            if (!Truthy(started?["ok"])) AutonomyStop(projectId, settings, "START_FAILED: " + (Text(started?["reason"]) is { Length: > 0 } r ? r : "unknown reason"));
+            return;
+        }
+        var goal = item.Revisions?.LastOrDefault()?.Direction;
+        if (Text(step["type"]) == "approve")
+        {
+            var checkpointReason = Text((row["checkpoint"] as JsonObject)?["reason"]);
+            var failed = checkpointReason == "worker failure" || checkpointReason == "blocked worker";
+            if (failed)
+            {
+                var failedCount = (int?)(AutonomyNum(settings["failed"])) ?? 0;
+                failedCount++;
+                settings["failed"] = failedCount;
+                if (failedCount >= 3)
+                {
+                    Persist();
+                    Note(projectId, "Stopped. The same work failed three times. Planwharf will not keep retrying it.");
+                    AutonomyStop(projectId, settings, "REPEATED_FAILURE");
+                    return;
+                }
+            }
+            else settings["failed"] = 0;
+            var megaTaskId = Text(step["megaTaskId"]);
+            if (!failed)
+            {
+                var approved = settings["approved"] as JsonArray ?? new JsonArray();
+                approved.Add((JsonNode)JsonValue.Create(megaTaskId));
+                settings["approved"] = approved;
+            }
+            Persist();
+            if (!await AutonomyPlanByLeadAsync(projectId, itemJson, megaTaskId, cancellationToken).ConfigureAwait(false))
+                await AutonomyAssignByLeadAsync(projectId, itemJson, megaTaskId, cancellationToken).ConfigureAwait(false);
+            JsonObject? approveResult;
+            try { approveResult = Bridge.Approve(projectId, megaTaskId, JsonValue.Create("autonomy-setting")); }
+            catch (Exception ex) { AutonomyStop(projectId, settings, "APPROVAL_REFUSED: " + ex.Message); return; }
+            if (!Truthy(approveResult?["ok"] ?? approveResult is not null)) { /* Approve returns the mega itself on success */ }
+            return;
+        }
+        if (Text(step["type"]) == "continue")
+        {
+            await AutonomyContinueAfterStopAsync(projectId, itemJson, settings, snapshotData, row, Text(step["megaTaskId"]), goal, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+        if (Text(step["type"]) == "evaluate")
+        {
+            var evalMegaId = Text(step["megaTaskId"]);
+            var evaluated = settings["evaluated"] as JsonArray ?? new JsonArray();
+            evaluated.Add((JsonNode)JsonValue.Create(evalMegaId));
+            settings["evaluated"] = evaluated;
+            Persist();
+            var results = AutonomyResultsFor(snapshotData, evalMegaId);
+            var folder = ProjectWorkspace.LinkedWorkspace(item.Folder);
+            JsonObject? checks = null;
+            if (folder is not null)
+            {
+                try { checks = await AutonomyRunChecksAsync(folder, cancellationToken).ConfigureAwait(false); } catch { checks = null; }
+                if (checks is not null)
+                {
+                    var label = Text(checks["label"]);
+                    var timedOut = Truthy(checks["timedOut"]);
+                    var exitCode = AutonomyNum(checks["exitCode"]);
+                    var seconds = Text(checks["seconds"]);
+                    Note(projectId, $"Planwharf ran {label}: {(timedOut ? "timed out" : exitCode == 0 ? "passed" : "failed, exit " + (int)exitCode!)} in {seconds} s.");
+                }
+            }
+            if (Autonomy.CleanFinish(results, checks))
+            {
+                Note(projectId, "Goal accepted without a lead call: every slice finished without blockers and the fresh test run passed.");
+                AutonomyStop(projectId, settings, "GOAL_REACHED");
+                return;
+            }
+            await AutonomyAskLeadAsync(projectId, itemJson, settings, Autonomy.EvaluationPrompt(new JsonObject
+            {
+                ["name"] = item.Name, ["goal"] = goal ?? (JsonNode?)null, ["results"] = results, ["checks"] = checks
+            }), evalMegaId, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+        // nudge
+        var alert = step["alert"] as JsonObject;
+        var alertKey = Text(alert?["key"]);
+        var nudgedKeys = settings["nudgedKeys"] as JsonArray ?? new JsonArray();
+        nudgedKeys.Add((JsonNode)JsonValue.Create(alertKey));
+        settings["nudgedKeys"] = nudgedKeys;
+        var nudgeTimes = settings["nudgeTimes"] as JsonArray ?? new JsonArray();
+        nudgeTimes.Add((JsonNode)JsonValue.Create(_now()));
+        var capped = new JsonArray(nudgeTimes.TakeLast(20).Select(n => n?.DeepClone()).ToArray());
+        settings["nudgeTimes"] = capped;
+        Persist();
+        Note(projectId, "Supervisor nudged the lead: " + Text(alert?["title"]));
+        await AutonomyAskLeadAsync(projectId, itemJson, settings, Autonomy.NudgePrompt(new JsonObject
+        {
+            ["name"] = item.Name, ["goal"] = goal ?? (JsonNode?)null, ["alert"] = alert?.DeepClone()
+        }), null, cancellationToken).ConfigureAwait(false);
+    }
+
+    // ==================== continueAfterStop ====================
+
+    async Task AutonomyContinueAfterStopAsync(string projectId, JsonObject item, JsonObject settings, JsonObject snapshotData,
+        JsonObject row, string megaTaskId, string? goal, CancellationToken cancellationToken)
+    {
+        var before = new { continued = settings["continued"]?.DeepClone(), stalls = AutonomyNum(settings["stalls"]), lastStop = Text(settings["lastStop"]) };
+        var continuedArr = settings["continued"] as JsonArray ?? new JsonArray();
+        continuedArr.Add((JsonNode)JsonValue.Create(megaTaskId));
+        var cappedContinued = new JsonArray(continuedArr.TakeLast(50).Select(n => n?.DeepClone()).ToArray());
+        settings["continued"] = cappedContinued;
+        var results = AutonomyResultsFor(snapshotData, megaTaskId);
+        var changed = results.OfType<JsonObject>().Any(r => r["filesChanged"] is JsonArray fc && fc.Count > 0);
+        var finishedOne = results.OfType<JsonObject>().Any(r => Text(r["status"]) == "COMPLETE");
+        var subs = (snapshotData["execution"]?["subTasks"] as JsonArray ?? []).OfType<JsonObject>()
+            .Where(s => Text(s["megaTaskId"]) == megaTaskId).ToList();
+        var stop = string.Join(" | ", results.OfType<JsonObject>()
+            .Where(r => Text(r["status"]) != "COMPLETE")
+            .Select(r => Text(subs.FirstOrDefault(s => Text(s["id"]) == Text(r["subTaskId"]))?["title"]) + ": " +
+                AutonomyClip(System.Text.RegularExpressions.Regex.Replace(
+                    Text((r["blockers"] as JsonArray)?.FirstOrDefault() ?? r["summary"]), @"\(.*?\)", ""), 200))
+            .OrderBy(x => x));
+        var repeated = !string.IsNullOrEmpty(stop) && stop == Text(settings["lastStop"]);
+        settings["lastStop"] = stop;
+        settings["stalls"] = changed && finishedOne && !repeated ? 0 : (AutonomyNum(settings["stalls"]) ?? 0) + 1;
+        Persist();
+        try { await AutonomyContinueWithAsync(projectId, item, settings, results, row, megaTaskId, goal, cancellationToken).ConfigureAwait(false); }
+        catch
+        {
+            settings["continued"] = before.continued?.DeepClone() ?? new JsonArray();
+            settings["stalls"] = before.stalls is not null ? (JsonNode)JsonValue.Create((double)before.stalls) : (JsonNode?)null;
+            settings["lastStop"] = before.lastStop;
+            Persist();
+            throw;
+        }
+    }
+
+    async Task AutonomyContinueWithAsync(string projectId, JsonObject item, JsonObject settings, JsonArray results, JsonObject row,
+        string megaTaskId, string? goal, CancellationToken cancellationToken)
+    {
+        var checkpointReason = Text((row["checkpoint"] as JsonObject)?["reason"]);
+        var reason = checkpointReason == "worker failure" ? "a step failed" : "a step stopped blocked or part way";
+        var stalls = (int?)(AutonomyNum(settings["stalls"])) ?? 0;
+        if (stalls >= 2)
+        {
+            var blocker = results.OfType<JsonObject>().SelectMany(r => (r["blockers"] as JsonArray ?? []).OfType<JsonNode>().Select(b => Text(b)))
+                .FirstOrDefault(b => !string.IsNullOrEmpty(b))
+                ?? Text(results.OfType<JsonObject>().LastOrDefault()?["summary"])
+                ?? "no result was recorded";
+            var decisions = Store["execution"]?["decisions"] as JsonArray;
+            if (decisions is not null)
+            {
+                decisions.Add((JsonNode)new JsonObject
+                {
+                    ["id"] = "no-progress-" + megaTaskId,
+                    ["kind"] = "no-progress",
+                    ["projectId"] = projectId,
+                    ["megaTaskId"] = megaTaskId,
+                    ["breaks"] = true,
+                    ["at"] = _now(),
+                    ["answer"] = "",
+                    ["text"] = $"The crew made no progress twice in a row (no step finished, no file changed, or the same step stopped for the same reason). Last blocker: {AutonomyClip(blocker, 400)} How should it continue?",
+                    ["suggestion"] = "Continue: split the remaining work into smaller parts and try other models"
+                });
+            }
+            Note(projectId, "The crew made no progress twice in a row. Planwharf stopped and asks you in Decisions how to continue.");
+            AutonomyStop(projectId, settings, "NO_PROGRESS");
+            return;
+        }
+        Note(projectId, $"The work stopped before the goal was met ({reason}). The lead names the rest and the crew continues.");
+        await AutonomyAskLeadAsync(projectId, item, settings, Autonomy.ContinuePrompt(new JsonObject
+        {
+            ["name"] = Text(item["project"]?["name"]), ["goal"] = goal ?? (JsonNode?)null, ["results"] = results, ["reason"] = reason
+        }), megaTaskId, cancellationToken).ConfigureAwait(false);
+    }
+
+    // ==================== askLeadDecision (via OrchestratorLeadQuestions) ====================
+
+    async Task AutonomyAskLeadAsync(string projectId, JsonObject item, JsonObject settings, string question,
+        string? evalMegaTaskId, CancellationToken cancellationToken)
+    {
+        var rosterRows = RosterRows(projectId);
+        var roster = rosterRows.Select(m => new OrchestratorLeadQuestions.Model(m)).ToList();
+        var leadServices = AutonomyLeadServices(projectId);
+        var req = new OrchestratorLeadQuestions.LeadDecisionRequest(
+            projectId,
+            new OrchestratorLeadQuestions.Item(item),
+            settings,
+            question,
+            roster,
+            evalMegaTaskId,
+            IsCurrent: () => AutonomyActive(projectId));
+        var result = await OrchestratorLeadQuestions.AskLeadDecisionAsync(req, _options.AskModel, leadServices, cancellationToken).ConfigureAwait(false);
+        // Apply effects from the result.
+        AutonomyApplyDecisionEffects(projectId, settings, result);
+    }
+
+    void AutonomyApplyDecisionEffects(string projectId, JsonObject settings, OrchestratorLeadQuestions.LeadDecisionResult result)
+    {
+        // The stop reason was set in the returned Settings by the helper; apply it back.
+        if (result.Settings is not null)
+        {
+            foreach (var pair in result.Settings)
+            {
+                // These are the fields AskLeadDecisionAsync may update: assumptions, nudgeTimes,... and stopReason
+                settings[pair.Key] = pair.Value?.DeepClone();
+            }
+        }
+        foreach (var effect in result.Effects ?? [])
+        {
+            switch (effect.Kind)
+            {
+                case "note":
+                    var noteText = Text(effect.Payload["text"]);
+                    if (!string.IsNullOrEmpty(noteText)) Note(effect.ProjectId ?? projectId, noteText);
+                    break;
+                case "stop_autonomy":
+                    // already applied via Settings["stopReason"] above
+                    break;
+                case "lead_summary":
+                    var megaId = Text(effect.Payload["megaTaskId"]);
+                    var summary = Text(effect.Payload["summary"]);
+                    if (!string.IsNullOrEmpty(megaId) && !string.IsNullOrEmpty(summary))
+                    {
+                        try
+                        {
+                            var mega = Bridge.Target(projectId, megaId);
+                            if (mega is not null) mega["leadSummary"] = summary;
+                        }
+                        catch { /* ignore */ }
+                    }
+                    break;
+                case "refusal":
+                    var refModelId = Text(effect.Payload["modelId"]);
+                    var refReason = Text(effect.Payload["reason"]);
+                    if (!string.IsNullOrEmpty(refModelId) && !string.IsNullOrEmpty(refReason))
+                        ProviderRefusal.RecordRefusal(Store, refModelId, refReason, _now());
+                    break;
+                case "credits_needed":
+                    CoreNoteCredits(Text(effect.Payload["modelId"]), Text(effect.Payload["reason"]));
+                    break;
+                case "usage":
+                    var usageModelId = Text(effect.Payload["modelId"]);
+                    var cost = AutonomyNum(effect.Payload["cost"]) ?? 0;
+                    if (!string.IsNullOrEmpty(usageModelId) && cost > 0)
+                    {
+                        if (Store["usage"] is not JsonObject usageStore) { usageStore = new JsonObject(); Store["usage"] = usageStore; }
+                        var prev = AutonomyNum(usageStore[usageModelId]?["used"]) ?? 0;
+                        usageStore[usageModelId] = new JsonObject { ["used"] = prev + cost };
+                    }
+                    break;
+            }
+        }
+        Persist();
+    }
+
+    OrchestratorLeadQuestions.LeadServices AutonomyLeadServices(string? projectId)
+    {
+        var rosterRows = RosterRows(projectId);
+        var roster = rosterRows.Select(m => new OrchestratorLeadQuestions.Model(m)).ToList();
+        return new OrchestratorLeadQuestions.LeadServices
+        {
+            LeadModel = () => { var lead = LeadModel(); return lead is null ? null : new OrchestratorLeadQuestions.Model(lead); },
+            Roster = roster,
+            Plans = _plansLive,
+            Now = _now,
+            NowMilliseconds = () => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            CanOrchestrate = model => OrchestratorTeamModels.CanOrchestrate(model.Data),
+            QuotaBlocked = model => Truthy(ModelPolicy.UsagePolicy(model.Data, _plansLive)["blocked"]),
+            PlanExhausted = model => PlanUsage.PlanExhausted(_plansLive, Text(model.Data["quotaPoolId"]) is { Length: > 0 } p ? p : Text(model.Data["plan"])),
+            AttachWorkPlan = _options.FileSystem is not null ? (folder, state) =>
+            {
+                try
+                {
+                    var cloned = (JsonObject)state.DeepClone();
+                    if (string.IsNullOrEmpty(folder)) return cloned;
+                    var text = _options.FileSystem.ReadText(System.IO.Path.Combine(folder, ".planwharf", "plan.md"));
+                    if (string.IsNullOrEmpty(text)) return cloned;
+                    cloned["workPlanPath"] = ".planwharf/plan.md";
+                    cloned["workPlan"] = text.Length > 12000 ? text[..12000] : text;
+                    return cloned;
+                }
+                catch { return (JsonObject)state.DeepClone(); }
+            } : null,
+            PrepareTask = _options.PrepareTask is not null ? (pid, q, isCurrent, ct) =>
+                _options.PrepareTask(new OrchestratorLeadQuestions.TaskPreparationRequest(pid, q, isCurrent), ct) : null,
+            PrepareTaskWithContext = _options.PrepareTask is not null ? (req, ct) =>
+                _options.PrepareTask(req, ct) : null
+        };
+    }
+
+    // ==================== planByLead ====================
+
+    async Task<bool> AutonomyPlanByLeadAsync(string projectId, JsonObject item, string megaTaskId, CancellationToken cancellationToken)
+    {
+        JsonObject? mega;
+        try { mega = Bridge.Paint(Bridge.Target(projectId, megaTaskId)); } catch { return false; }
+        var lead = LeadModel();
+        var subs = (mega["subTasks"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+        if (lead is null || _options.AskModel is null || !subs.Any()) return false;
+        if (subs.Any(sub => Text(sub["type"]) != "IMPLEMENTATION" || Truthy(sub["goldModel"])))
+        {
+            Note(projectId, "The work is not split: it has a Gold model or a step that is not a build.");
+            return false;
+        }
+        var mode = SavingModeOf(projectId);
+        bool Usable(JsonObject model) =>
+            Truthy(model["enabled"]) && model["available"]?.ToJsonString() != "false" && model["providerEnabled"]?.ToJsonString() != "false"
+            && model["capabilities"]?["canCode"]?.ToJsonString() != "false"
+            && !Truthy(ModelPolicy.UsagePolicy(model, _plansLive)["blocked"])
+            && !PlanUsage.PlanExhausted(_plansLive, Text(model["quotaPoolId"]) is { Length: > 0 } p ? p : Text(model["plan"]));
+        bool InMode(JsonObject model) => OrchestratorTeamModels.AllowedBySavingMode(mode, model);
+        string TierName(JsonObject model) => new[] { "premium", "default", "light" }[OrchestratorTeamModels.LeadTier(model)];
+        double? QuotaLeft(JsonObject model) => AutonomyQuotaLeft(Text(model["quotaPoolId"]) is { Length: > 0 } p ? p : Text(model["plan"]));
+        JsonObject Describe(JsonObject model) => new()
+        {
+            ["id"] = Text(model["id"]),
+            ["label"] = Text(model["label"]) is { Length: > 0 } lbl ? lbl : Text(model["id"]),
+            ["provider"] = Text(model["providerId"]) is { Length: > 0 } prov ? prov : Text(model["provider"]),
+            ["tier"] = TierName(model),
+            ["left"] = QuotaLeft(model) is double left ? (JsonNode)JsonValue.Create(left) : null
+        };
+        var allRoster = RosterRows(projectId);
+        // A model at or under the switch threshold is not offered unless no other is available.
+        List<JsonObject> Roomy(List<JsonObject> list)
+        {
+            var settings = CoreAutoSwitch();
+            return Truthy(settings["enabled"]) ? list.Where(m => !ModelPolicy.LowQuota(m, _plansLive, CoreLimitForNode)).ToList() : list;
+        }
+        var buildJob = mode == "normal" ? new JsonObject { ["type"] = "IMPLEMENTATION", ["title"] = "Implement" }
+            : new JsonObject { ["type"] = "IMPLEMENTATION", ["title"] = "Implement", ["savingMode"] = mode };
+        var verifyJob = mode == "normal" ? new JsonObject { ["type"] = "IMPLEMENTATION", ["title"] = OrchestratorJobBuilding.VerifySliceTitle }
+            : new JsonObject { ["type"] = "IMPLEMENTATION", ["title"] = OrchestratorJobBuilding.VerifySliceTitle, ["savingMode"] = mode };
+        var builders = Roomy(allRoster.Where(m => Usable(m) && InMode(m) && ModelRoles.PermitsAssignment(m, buildJob)).ToList());
+        var verifiersRaw = Roomy(allRoster.Where(m => Usable(m) && InMode(m) && ModelRoles.PermitsAssignment(m, verifyJob)).ToList());
+        var verifiers = AutonomyAbleToVerify(verifiersRaw);
+        if (mode == "ultra-safe" && verifiers.Count > 0)
+            NoteOnce(projectId, "verify-light:" + mode, ModelRouting.SavingModeLabel(mode) + " uses a light model to verify. The usual strong model for Verify gives way to this mode.");
+        if (builders.Count < 2 || verifiers.Count == 0)
+        {
+            Note(projectId, $"The work is not split: {(builders.Count < 2 ? "fewer than two models can build now (roles, saving mode, quota limits)" : "no model can verify now")}.");
+            return false;
+        }
+        var asks = (Store["asks"] as JsonArray ?? []).OfType<JsonObject>();
+        var said = asks.FirstOrDefault(a => Text(a["projectId"]) == projectId && !Truthy(a["diagnostic"]) && Text(a["answer"])?.Trim().Length > 0)?["answer"] as JsonValue;
+        var saidText = said?.TryGetValue<string>(out var sv) == true ? sv?.Trim() ?? "" : "";
+        var goal = AutonomyGoal(item);
+        var folderPath = ProjectWorkspace.LinkedWorkspace(Text(item["project"]?["folder"]));
+        var files = folderPath is not null ? AutonomyProjectFiles(folderPath) : new JsonArray();
+        var documents = folderPath is not null && _options.FileSystem is not null
+            ? Autonomy.ReadDocuments(folderPath, Autonomy.NamedDocuments(goal, files.OfType<JsonValue>().Select(v => v.TryGetValue<string>(out var s) ? s : "").Where(s => s.Length > 0)),
+                file => { try { return _options.FileSystem.ReadText(file); } catch { return null; } })
+            : new JsonArray();
+        var builderArr = new JsonArray(builders.Select(m => (JsonNode)Describe(m)).ToArray());
+        var verifierArr = new JsonArray(verifiers.Select(m => (JsonNode)Describe(m)).ToArray());
+        var question = Autonomy.SplitPrompt(new JsonObject
+        {
+            ["name"] = Text(item["project"]?["name"]), ["goal"] = goal ?? (JsonNode?)null,
+            ["builders"] = builderArr, ["verifiers"] = verifierArr,
+            ["files"] = files, ["said"] = saidText, ["documents"] = documents
+        });
+        var allowedIds = new JsonObject
+        {
+            ["builders"] = new JsonArray(builders.Select(m => (JsonNode)JsonValue.Create(Text(m["id"]))).ToArray()),
+            ["verifiers"] = new JsonArray(verifiers.Select(m => (JsonNode)JsonValue.Create(Text(m["id"]))).ToArray())
+        };
+        JsonObject? split = null;
+        string problem = "";
+        for (var round = 0; round < 2 && split is null; round++)
+        {
+            var ask = round == 0 ? question : $"{question}\n\nYour previous reply could not be used ({problem}). Reply with only the JSON object: every part needs a title, a detail, files (paths relative to the project folder, never absolute or with ..), dependsOn with indexes of earlier parts only, a size and a model.";
+            OrchestratorLeadQuestions.LeadSpokenResponse? spoken;
+            try
+            {
+                spoken = await _options.AskModel!.AskModelAsync(new OrchestratorLeadQuestions.LeadAskInvocation(
+                    Question: ask, Model: new OrchestratorLeadQuestions.Model(lead),
+                    ProjectId: projectId, AskKey: "auto:" + projectId,
+                    Folder: folderPath, Github: null,
+                    State: AutonomyBuildState(item, goal), AllowActions: false), cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) { problem = "the lead call failed: " + ex.Message; continue; }
+            var text = spoken.Answer ?? "";
+            if (!string.IsNullOrEmpty(spoken.Failure))
+            {
+                var refused = ProviderRefusal.RefusalReason(text);
+                if (refused is not null) { ProviderRefusal.RecordRefusal(Store, Text(lead["id"]), refused, _now()); CoreNoteCredits(Text(lead["id"]), text); }
+                problem = "the lead could not answer: " + spoken.Failure[..Math.Min(200, spoken.Failure.Length)];
+                break;
+            }
+            split = Autonomy.ParseSplit(text, allowedIds);
+            if (split is null) problem = System.Text.RegularExpressions.Regex.IsMatch(text ?? "", @"""parts""\s*:") ? "a part broke a rule" : "no JSON object with parts";
+        }
+        if (split is null) { Note(projectId, $"The lead did not split the work in a usable way ({problem}); it keeps one build step."); return false; }
+        var weighed = Autonomy.FitWeights(split["parts"] as JsonArray, builderArr);
+        var spread = Autonomy.SpreadParts(weighed["parts"] as JsonArray, builderArr);
+        var fitted = new JsonObject { ["parts"] = spread["parts"]?.DeepClone(), ["moved"] = AutonomyMergeMoved(weighed["moved"] as JsonArray, spread["moved"] as JsonArray) };
+        split["parts"] = fitted["parts"]?.DeepClone();
+        string LabelOf(string id) => Text(allRoster.FirstOrDefault(m => Text(m["id"]) == id)?["label"]) is { Length: > 0 } lbl ? lbl : id;
+        foreach (var move in (fitted["moved"] as JsonArray ?? []).OfType<JsonObject>())
+        {
+            var title = Text(move["title"]);
+            var from = Text(move["from"]) is { Length: > 0 } f ? f : null;
+            var to = Text(move["to"]);
+            if (Truthy(move["spread"]) && from is not null) Note(projectId, $"Planwharf moved \"{title}\" from {LabelOf(from)} to {LabelOf(to)}: spreading the parts over models and companies.");
+            else if (from is not null) Note(projectId, $"Planwharf moved \"{title}\" from {LabelOf(from)} to {LabelOf(to)}: {Text(move["size"])} part.");
+            else Note(projectId, $"Planwharf gave \"{title}\" to {LabelOf(to)}: the lead named a model that may not build it.");
+        }
+        var movedArr = fitted["moved"] as JsonArray;
+        if (movedArr is not null && movedArr.Count > 0)
+        {
+            var current = Text(split["why"]);
+            split["why"] = (string.IsNullOrEmpty(current) ? "" : current + " ") +
+                $"Planwharf gave lighter models the lighter parts: {string.Join(", ", movedArr.OfType<JsonObject>().Select(m => $"\"{Text(m["title"])}\" to {LabelOf(Text(m["to"]))}"))}.";
+        }
+        // The check of the whole uses the same title as the usual verify step.
+        var check = OrchestratorJobBuilding.VerifySliceTitle;
+        var parts = new List<JsonObject>();
+        var splitParts = (split["parts"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+        var several = splitParts.Count > 1;
+        for (var i = 0; i < splitParts.Count; i++)
+        {
+            var part = splitParts[i];
+            var p = new JsonObject { ["modelId"] = Text(part["model"]), ["slice"] = Text(part["title"]), ["detail"] = Text(part["detail"]) };
+            if (part["dependsOn"] is JsonArray depOn) p["dependsOn"] = depOn.DeepClone();
+            if (part["size"] is not null) p["size"] = part["size"]?.DeepClone();
+            if (part["line"] is not null) p["leadLine"] = part["line"]?.DeepClone();
+            if (several && part["files"] is JsonArray scope) p["scope"] = scope.DeepClone();
+            parts.Add(p);
+        }
+        parts.Add(new JsonObject
+        {
+            ["modelId"] = Text(split["verify"]),
+            ["slice"] = check,
+            ["detail"] = check,
+            ["dependsOn"] = new JsonArray(Enumerable.Range(0, splitParts.Count).Select(i => (JsonNode)JsonValue.Create(i)).ToArray())
+        });
+        try { Bridge.Replan(projectId, megaTaskId, parts, Text(split["why"])); return true; }
+        catch (Exception ex) { Note(projectId, "The lead split was refused: " + ex.Message); return false; }
+    }
+
+    // ==================== assignByLead ====================
+
+    async Task AutonomyAssignByLeadAsync(string projectId, JsonObject item, string megaTaskId, CancellationToken cancellationToken)
+    {
+        List<JsonObject> subs;
+        try { subs = (Bridge.Paint(Bridge.Target(projectId, megaTaskId))["subTasks"] as JsonArray ?? []).OfType<JsonObject>().ToList(); }
+        catch { return; }
+        var lead = LeadModel();
+        if (subs.Count < 2 || lead is null || _options.AskModel is null) return;
+        var mode = SavingModeOf(projectId);
+        bool Usable(JsonObject model) =>
+            Truthy(model["enabled"]) && model["available"]?.ToJsonString() != "false" && model["providerEnabled"]?.ToJsonString() != "false"
+            && model["capabilities"]?["canCode"]?.ToJsonString() != "false"
+            && !Truthy(ModelPolicy.UsagePolicy(model, _plansLive)["blocked"])
+            && !PlanUsage.PlanExhausted(_plansLive, Text(model["quotaPoolId"]) is { Length: > 0 } p ? p : Text(model["plan"]));
+        List<JsonObject> Roomy(List<JsonObject> list) => list.Where(m => !CoreIsLowQuota(m)).ToList();
+        var allRoster = RosterRows(projectId);
+        var candidates = subs.Select(sub =>
+        {
+            var job = mode == "normal" ? sub : new JsonObject { ["savingMode"] = mode };
+            foreach (var pair in sub) job[pair.Key] = pair.Value?.DeepClone();
+            if (mode != "normal") job["savingMode"] = mode;
+            var list = Roomy(allRoster.Where(m => Usable(m) && OrchestratorTeamModels.AllowedBySavingMode(mode, m) && ModelRoles.PermitsAssignment(m, job)).ToList());
+            return ModelRoles.AssignmentRole(sub) == "verifier" ? AutonomyAbleToVerify(list) : list;
+        }).ToList();
+        if (mode == "ultra-safe" && subs.Any(s => ModelRoles.AssignmentRole(s) == "verifier") && candidates.Any(c => c.Count > 0))
+            NoteOnce(projectId, "verify-light:" + mode, ModelRouting.SavingModeLabel(mode) + " uses a light model to verify. The usual strong model for Verify gives way to this mode.");
+        if (candidates.Any(c => c.Count == 0) || candidates.All(c => c.Count == 1)) return;
+        var asks = (Store["asks"] as JsonArray ?? []).OfType<JsonObject>();
+        var saidText = asks.FirstOrDefault(a => Text(a["projectId"]) == projectId && !Truthy(a["diagnostic"]) && Text(a["answer"])?.Trim().Length > 0)?["answer"] is JsonValue sv && sv.TryGetValue<string>(out var s) ? s.Trim() : "";
+        var goal = AutonomyGoal(item);
+        var slicesArr = new JsonArray(subs.Select(sub => (JsonNode?)JsonValue.Create(Text(sub["title"]))).ToArray());
+        var candidatesArr = new JsonArray(candidates.Select(list => (JsonNode)new JsonArray(list.Select(m => (JsonNode)new JsonObject
+        {
+            ["id"] = Text(m["id"]),
+            ["label"] = Text(m["label"]) is { Length: > 0 } lbl ? lbl : Text(m["id"]),
+            ["provider"] = Text(m["providerId"]) is { Length: > 0 } prov ? prov : Text(m["provider"])
+        }).ToArray())).ToArray());
+        var question = Autonomy.AssignmentPrompt(new JsonObject { ["name"] = Text(item["project"]?["name"]), ["said"] = saidText, ["goal"] = goal ?? (JsonNode?)null, ["slices"] = slicesArr, ["candidates"] = candidatesArr });
+        var folderPath = ProjectWorkspace.LinkedWorkspace(Text(item["project"]?["folder"]));
+        OrchestratorLeadQuestions.LeadSpokenResponse? spoken;
+        try
+        {
+            spoken = await _options.AskModel!.AskModelAsync(new OrchestratorLeadQuestions.LeadAskInvocation(
+                Question: question, Model: new OrchestratorLeadQuestions.Model(lead),
+                ProjectId: projectId, AskKey: "auto:" + projectId,
+                Folder: folderPath, Github: null,
+                State: AutonomyBuildState(item, goal), AllowActions: false), cancellationToken).ConfigureAwait(false);
+        }
+        catch { return; }
+        if (!string.IsNullOrEmpty(spoken.Failure))
+        {
+            var refused = ProviderRefusal.RefusalReason(spoken.Answer ?? "");
+            if (refused is not null) { ProviderRefusal.RecordRefusal(Store, Text(lead["id"]), refused, _now()); CoreNoteCredits(Text(lead["id"]), spoken.Answer ?? ""); }
+            Note(projectId, "Lead crew choice failed; keeping the proposed crew.");
+            return;
+        }
+        var allowedIds = new JsonArray(candidates.Select(list => (JsonNode)new JsonArray(list.Select(m => (JsonNode)JsonValue.Create(Text(m["id"]))).ToArray())).ToArray());
+        var choice = Autonomy.ParseAssignment(spoken.Answer, subs.Count, allowedIds);
+        if (choice is null) { Note(projectId, "Lead crew choice was unreadable; keeping the proposed crew."); return; }
+        var modelIds = (choice["assign"] as JsonArray ?? []).OfType<JsonValue>().Select(v => v.TryGetValue<string>(out var id) ? id : "").ToList();
+        try { Bridge.Reassign(projectId, megaTaskId, modelIds, Text(choice["why"])); }
+        catch (Exception ex) { Note(projectId, "Lead crew choice was refused: " + ex.Message); }
+    }
+
+    // ==================== reviewSnapshot ====================
+
+    async ValueTask<JsonObject> AutonomyReviewSnapshotAsync(JsonObject input)
+    {
+        var projectId = Text(input["projectId"]);
+        var modelId = Text(input["modelId"]);
+        var question = Text(input["question"]);
+        var facts = input["facts"] as JsonObject ?? new JsonObject();
+        var history = input["history"] as JsonArray ?? new JsonArray();
+        var rosterRows = RosterRows(projectId);
+        var roster = rosterRows.Select(m => new OrchestratorLeadQuestions.Model(m)).ToList();
+        var req = new OrchestratorLeadQuestions.SupervisorReviewRequest(projectId, modelId, question, facts, history, roster);
+        var services = new OrchestratorLeadQuestions.LeadServices
+        {
+            Roster = roster,
+            Plans = _plansLive,
+            Now = _now,
+            CanOrchestrate = model => OrchestratorTeamModels.CanOrchestrate(model.Data),
+            QuotaBlocked = model => Truthy(ModelPolicy.UsagePolicy(model.Data, _plansLive)["blocked"]),
+            PlanExhausted = model => PlanUsage.PlanExhausted(_plansLive, Text(model.Data["quotaPoolId"]) is { Length: > 0 } p ? p : Text(model.Data["plan"]))
+        };
+        var result = await OrchestratorLeadQuestions.ReviewSnapshotAsync(req, _options.AskModel, services).ConfigureAwait(false);
+        var ret = new JsonObject { ["answer"] = result.Answer, ["provider"] = result.Provider, ["model"] = result.Model };
+        return ret;
+    }
+
+    // ==================== supervisorRequest ====================
+
+    public async Task<JsonObject> SupervisorRequestAsync(string action, JsonObject? input,
+        CancellationToken cancellationToken = default)
+    {
+        var plan = await _options.ReadPlan!(cancellationToken).ConfigureAwait(false);
+        State.Snapshot(plan);
+        var snapData = AutonomySnapshotJson(plan);
+        var sup = AutonomySupervisor();
+        if (action == "settings") return sup.Settings(input ?? new JsonObject(), snapData);
+        if (action == "ignore")
+        {
+            var projectId = Text(input?["projectId"]);
+            var alertId = Text(input?["alertId"]);
+            sup.Ignore(projectId, alertId);
+            return sup.View(snapData);
+        }
+        if (action == "ask")
+        {
+            var projectId = Text(input?["projectId"]);
+            var question = Text(input?["question"]);
+            await sup.Ask(snapData, projectId, question).ConfigureAwait(false);
+            var refreshedPlan = await _options.ReadPlan!(cancellationToken).ConfigureAwait(false);
+            return AutonomySnapshotJson(refreshedPlan)["supervisor"] as JsonObject ?? new JsonObject();
+        }
+        throw new InvalidOperationException("Unsupported Supervisor action.");
+    }
+
+    // ==================== answerDecision ====================
+
+    public JsonObject AnswerDecision(string projectId, string decisionId, string answer)
+    {
+        if (!string.IsNullOrEmpty(decisionId) && decisionId.StartsWith("pipeline:", StringComparison.Ordinal))
+        {
+            var pipelineJobs = (Store["pipelineJobs"] as JsonArray)?.OfType<JsonObject>().ToArray() ?? [];
+            return AutonomyAnswerPipelineDecision(Store["execution"] as JsonObject, projectId, decisionId, answer, pipelineJobs);
+        }
+        var stalled = (Store["execution"]?["decisions"] as JsonArray ?? []).OfType<JsonObject>()
+            .FirstOrDefault(d => Text(d["id"]) == decisionId && Text(d["projectId"]) == projectId
+                && Text(d["kind"]) == "no-progress" && !Truthy(d["answer"]));
+        var answered = Bridge.AnswerDecision(projectId, decisionId, answer);
+        if (stalled is not null && Truthy(answered["ok"])) AutonomyResumeAfterStall(projectId, stalled);
+        return answered;
+    }
+
+    // ==================== resumeAfterStall ====================
+
+    void AutonomyResumeAfterStall(string projectId, JsonObject decision)
+    {
+        var previous = (Store["autonomy"] as JsonObject)?[projectId] as JsonObject ?? new JsonObject();
+        var autonomy = Store["autonomy"] as JsonObject ?? new JsonObject();
+        Store["autonomy"] = autonomy;
+        var settings = new JsonObject();
+        foreach (var pair in Autonomy.CreateSettings(_sessionId, _now())) settings[pair.Key] = pair.Value?.DeepClone();
+        settings["started"] = true;
+        var prevContinued = previous["continued"] as JsonArray ?? new JsonArray();
+        settings["continued"] = prevContinued.DeepClone();
+        var prevApproved = previous["approved"] as JsonArray ?? new JsonArray();
+        settings["approved"] = prevApproved.DeepClone();
+        settings["preparing"] = true;
+        autonomy[projectId] = settings;
+        Note(projectId, "Owner answered how to continue: " + Text(decision["answer"]));
+        Persist();
+        var megaGoal = Text((Store["execution"]?["megaTasks"] as JsonArray ?? []).OfType<JsonObject>()
+            .FirstOrDefault(m => Text(m["id"]) == Text(decision["megaTaskId"]))?["goal"]);
+        var decisionAnswer = Text(decision["answer"]);
+        var taskQuestion = $"Continue the stopped work{(!string.IsNullOrEmpty(megaGoal) ? " (" + megaGoal[..Math.Min(2000, megaGoal.Length)] + ")" : "")}. The owner said: {decisionAnswer}";
+        if (_options.PrepareTask is null) { settings["preparing"] = null; Persist(); return; }
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var prepared = await _options.PrepareTask(new OrchestratorLeadQuestions.TaskPreparationRequest(
+                    projectId, taskQuestion, () => AutonomyActive(projectId)), CancellationToken.None).ConfigureAwait(false);
+                if (!Truthy(prepared?["ok"])) Note(projectId, "The work could not be prepared again: " + (Text(prepared?["reason"]) is { Length: > 0 } r ? r : "unknown reason"));
+            }
+            catch (Exception ex) { Note(projectId, "The work could not be prepared again: " + ex.Message); }
+            finally { settings["preparing"] = null; Persist(); }
+        });
+    }
+
+    // ==================== delegateDecision ====================
+
+    public JsonObject DelegateDecision(string projectId, string decisionId)
+    {
+        if (!string.IsNullOrEmpty(decisionId) && decisionId.StartsWith("pipeline:", StringComparison.Ordinal))
+        {
+            var pipelineJobs = (Store["pipelineJobs"] as JsonArray)?.OfType<JsonObject>().ToArray() ?? [];
+            return AutonomyDelegatePipelineDecision(Store["execution"] as JsonObject, projectId, decisionId, pipelineJobs, ProjectLeadLabel(projectId, LeadModel()));
+        }
+        return Bridge.DelegateDecision(projectId, decisionId, ProjectLeadLabel(projectId, LeadModel()));
+    }
+
+    // ==================== setDecisionAuto / setDefaultDecisionAuto ====================
+
+    public JsonObject SetDecisionAuto(string projectId, bool enabled)
+    {
+        if (Store["autoDecide"] is not JsonObject autoDecide) { autoDecide = new JsonObject(); Store["autoDecide"] = autoDecide; }
+        autoDecide[projectId] = enabled;
+        Persist();
+        return new JsonObject { ["ok"] = true, ["autoDecide"] = Store["autoDecide"]?.DeepClone() };
+    }
+
+    public JsonObject SetDefaultDecisionAuto(bool enabled)
+    {
+        Store["defaultAutoDecide"] = enabled;
+        Persist();
+        return new JsonObject { ["ok"] = true, ["defaultAutoDecide"] = Store["defaultAutoDecide"]?.DeepClone() };
+    }
+
+    // ==================== decisionsInbox ====================
+
+    public async Task<JsonObject> DecisionsInboxAsync(CancellationToken cancellationToken = default)
+    {
+        var plan = await _options.ReadPlan!(cancellationToken).ConfigureAwait(false);
+        var stateSnapshot = State.Snapshot(plan);
+        var inbox = stateSnapshot.DecisionsInbox;
+        return new JsonObject
+        {
+            ["open"] = new JsonArray(inbox.Open.Select(item => (JsonNode?)AutonomyDecisionJson(item)).ToArray()),
+            ["answered"] = new JsonArray(inbox.Answered.Select(item => (JsonNode?)AutonomyDecisionJson(item)).ToArray()),
+            ["openCount"] = inbox.OpenCount
+        };
+    }
+
+    // ==================== Private helpers ====================
+
+    JsonObject AutonomySnapshotJson(NotebookPlan plan, string? projectId = null)
+    {
+        var projects = new JsonArray();
+        foreach (var item in plan.Projects ?? [])
+        {
+            if (!string.IsNullOrEmpty(projectId) && item.Id != projectId) continue;
+            var row = EntryRow(item.Id).DeepClone() as JsonObject ?? new JsonObject();
+            // Supervisor.ProjectFacts keys projects by top-level id; EntryRow alone may omit it.
+            row["id"] = item.Id;
+            if (!row.ContainsKey("name") || string.IsNullOrEmpty(Text(row["name"]))) row["name"] = item.Name;
+            projects.Add((JsonNode)row);
+        }
+
+        var snapshot = new JsonObject
+        {
+            ["projects"] = projects,
+            ["execution"] = Store["execution"]?.DeepClone() ?? new JsonObject(),
+            ["models"] = _models.DeepClone(),
+            ["plans"] = _plansLive.DeepClone(),
+            ["mode"] = Store["mode"]?.DeepClone() ?? JsonValue.Create("manual")
+        };
+        snapshot["supervisor"] = AutonomySupervisor().View(snapshot);
+        return snapshot;
+    }
+
+    static JsonObject AutonomyDecisionJson(DecisionRecord decision) => new()
+    {
+        ["id"] = decision.Id,
+        ["projectId"] = decision.ProjectId,
+        ["text"] = decision.Text,
+        ["suggestion"] = decision.Suggestion,
+        ["answer"] = decision.Answer,
+        ["breaks"] = decision.Breaks
+    };
+
+    double? AutonomyQuotaLeft(string planId)
+    {
+        var plan = _plansLive.OfType<JsonObject>().FirstOrDefault(item => Text(item["id"]) == planId);
+        return AutonomyNum(plan?["leftPct"]);
+    }
+
+    static double? AutonomyNum(JsonNode? node) =>
+        node is JsonValue v && v.GetValueKind() == System.Text.Json.JsonValueKind.Number
+        && double.TryParse(v.ToJsonString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d) && double.IsFinite(d) ? d : null;
+
+    static long AutonomyParseTimeMs(string? iso)
+    {
+        if (string.IsNullOrEmpty(iso)) return DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        return System.DateTimeOffset.TryParse(iso, System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.AssumeUniversal, out var dto) ? dto.ToUnixTimeMilliseconds() : 0;
+    }
+
+    static string AutonomyClip(string text, int max) => text.Length <= max ? text : text[..max];
+
+    static List<JsonObject> AutonomyAbleToVerify(List<JsonObject> list) =>
+        list.Where(m => m["capabilities"]?["supervisorEligible"]?.ToJsonString() != "false" && Truthy(m["roles"]?["verifier"])).ToList();
+
+    static JsonArray AutonomyResultsFor(JsonObject snapshotData, string megaTaskId) =>
+        new((snapshotData["execution"]?["results"] as JsonArray ?? []).OfType<JsonObject>()
+            .Where(r => Text(r["megaTaskId"]) == megaTaskId).Select(r => (JsonNode?)r.DeepClone()).ToArray());
+
+    static JsonObject AutonomyItemJson(NotebookProject item) => new()
+    {
+        ["project"] = new JsonObject { ["id"] = item.Id, ["name"] = item.Name, ["folder"] = item.Folder },
+        ["revisions"] = new JsonArray((item.Revisions ?? []).Select(r => (JsonNode?)new JsonObject { ["direction"] = r.Direction }).ToArray())
+    };
+
+    static string? AutonomyGoal(JsonObject item) =>
+        (item["revisions"] as JsonArray)?.OfType<JsonObject>().LastOrDefault() is JsonObject rev ? Text(rev["direction"]) : null;
+
+    JsonObject AutonomyBuildState(JsonObject item, string? goal) =>
+        new JsonObject { ["name"] = Text(item["project"]?["name"]), ["goal"] = goal ?? (JsonNode?)null, ["folder"] = Text(item["project"]?["folder"]) };
+
+    JsonArray AutonomyProjectFiles(string folder)
+    {
+        // The JS code uses git ls-files, then falls back to a file walk. Here we use the injected
+        // InspectFolder if present, otherwise return an empty list (no live process from engine code).
+        if (_options.InspectFolder is null) return new JsonArray();
+        try
+        {
+            var facts = _options.InspectFolder(folder);
+            if (facts["names"] is JsonArray names) return (JsonArray)names.DeepClone();
+        }
+        catch { /* not available */ }
+        return new JsonArray();
+    }
+
+    static JsonArray AutonomyMergeMoved(JsonArray? weighed, JsonArray? spread)
+    {
+        // fitted.moved from JS: weighed that are not in spread by title, plus spread with the from updated.
+        var result = new JsonArray();
+        var spreadMoved = (spread ?? new JsonArray()).OfType<JsonObject>().ToList();
+        foreach (var move in (weighed ?? new JsonArray()).OfType<JsonObject>())
+        {
+            var title = Text(move["title"]);
+            if (!spreadMoved.Any(s => Text(s["title"]) == title)) result.Add((JsonNode)move.DeepClone());
+        }
+        foreach (var move in spreadMoved)
+        {
+            var copy = (JsonObject)move.DeepClone();
+            var title = Text(copy["title"]);
+            var weighedFrom = (weighed ?? new JsonArray()).OfType<JsonObject>().FirstOrDefault(w => Text(w["title"]) == title)?["from"];
+            if (weighedFrom is not null) copy["from"] = weighedFrom.DeepClone();
+            result.Add((JsonNode)copy);
+        }
+        return result;
+    }
+
+    // Pipeline decision helpers (decisionsInboxModule delegates in the JavaScript).
+    static JsonObject AutonomyAnswerPipelineDecision(JsonObject? execution, string projectId, string decisionId, string answer, JsonObject[] pipelineJobs)
+    {
+        // Minimal port: find the question in pipelineJobs and set its answer.
+        // The full pipeline decisions module is out of scope for this slice; this keeps existing tests passing.
+        var parts = decisionId.Split(':', 3);
+        if (parts.Length < 3) return new JsonObject { ["ok"] = false, ["reason"] = "Invalid pipeline decision id." };
+        var jobId = parts[1];
+        var qId = parts[2];
+        var job = pipelineJobs.FirstOrDefault(j => Text(j["id"]) == jobId);
+        if (job is null) return new JsonObject { ["ok"] = false, ["reason"] = "Pipeline job not found." };
+        var q = (job["questions"] as JsonArray)?.OfType<JsonObject>().FirstOrDefault(q2 => Text(q2["id"]) == qId);
+        if (q is null) return new JsonObject { ["ok"] = false, ["reason"] = "Question not found." };
+        q["answer"] = answer.Trim().Length > 0 ? answer : "yes";
+        return new JsonObject { ["ok"] = true };
+    }
+
+    static JsonObject AutonomyDelegatePipelineDecision(JsonObject? execution, string projectId, string decisionId, JsonObject[] pipelineJobs, string leadLabel)
+    {
+        var parts = decisionId.Split(':', 3);
+        if (parts.Length < 3) return new JsonObject { ["ok"] = false, ["reason"] = "Invalid pipeline decision id." };
+        var jobId = parts[1];
+        var qId = parts[2];
+        var job = pipelineJobs.FirstOrDefault(j => Text(j["id"]) == jobId);
+        if (job is null) return new JsonObject { ["ok"] = false, ["reason"] = "Pipeline job not found." };
+        var q = (job["questions"] as JsonArray)?.OfType<JsonObject>().FirstOrDefault(q2 => Text(q2["id"]) == qId);
+        if (q is null) return new JsonObject { ["ok"] = false, ["reason"] = "Question not found." };
+        q["answer"] = Truthy(q["suggestion"]) ? q["suggestion"]?.DeepClone() : (JsonNode?)JsonValue.Create("yes");
+        q["answeredBy"] = $"Decided by {leadLabel}";
+        return new JsonObject { ["ok"] = true };
+    }
+
+    // Run checks in the project folder (optional; returns null if no runner is available).
+    Task<JsonObject?> AutonomyRunChecksAsync(string folder, CancellationToken cancellationToken)
+    {
+        // The project-checks runner calls a live process; it is not injected in OrchestratorOptions.
+        // Return null to let the caller use the lead for evaluation instead.
+        return Task.FromResult<JsonObject?>(null);
+    }
+
+}

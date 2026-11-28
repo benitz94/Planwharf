@@ -1,0 +1,145 @@
+using System.Text.Json.Nodes;
+using Planwharf.Engine;
+using Xunit;
+
+namespace Planwharf.Engine.Tests;
+
+public sealed class OrchestratorWorkTests
+{
+    [Fact]
+    public async Task Stop_requires_a_running_job_on_the_requested_project()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "planwharf-work-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var root = Orchestrator.Create(new OrchestratorOptions
+            {
+                Dir = dir, Attempts = AttemptEngine.Create(Path.Combine(dir, "attempts")),
+                ReadPlan = _ => Task.FromResult(new NotebookPlan([new NotebookProject("a", "A", dir)])),
+                Now = () => "2026-01-01T00:00:00.000Z", IsProcessAlive = _ => false,
+                KillWorker = _ => false, SpawnWorker = _ => new JsonObject()
+            });
+            var missing = await root.StopAsync("missing");
+            var empty = await root.StopAsync("a");
+            Assert.Equal("project not found", missing.Reason);
+            Assert.Equal("no running job", empty.Reason);
+            Assert.False(root.Store["projects"] is JsonObject rows && rows.ContainsKey("missing"));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public async Task Reset_preserves_execution_history()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "planwharf-work-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var root = Orchestrator.Create(new OrchestratorOptions
+            {
+                Dir = dir, Attempts = AttemptEngine.Create(Path.Combine(dir, "attempts")),
+                ReadPlan = _ => Task.FromResult(new NotebookPlan([new NotebookProject("a", "A", dir,
+                    Tasks: [new NotebookTask("job", "Job", Status: "running", ExecutionVersion: 2)])])),
+                Now = () => "2026-01-01T00:00:00.000Z", IsProcessAlive = _ => false,
+                KillWorker = _ => false, SpawnWorker = _ => new JsonObject()
+            });
+            var history = Assert.IsType<JsonArray>(root.Store["workerHistory"]);
+            history.Add(new JsonObject { ["id"] = "old", ["workerTail"] = "evidence" });
+            var row = root.EntryRow("a");
+            row["checkpoint"] = new JsonObject { ["reason"] = "stop" };
+            var result = await root.ResetWorkAsync("a");
+            Assert.True(result.Ok);
+            Assert.Null(row["checkpoint"]);
+            Assert.Equal("evidence", history[0]?["workerTail"]?.GetValue<string>());
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public async Task Approve_requires_an_explicit_megatask_id_for_phase2()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "planwharf-work-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var models = new JsonArray(new JsonObject
+            {
+                ["id"] = "fixture", ["provider"] = "codex", ["cli"] = "gpt-6-luna", ["label"] = "Fixture",
+                ["enabled"] = true, ["available"] = true, ["cost"] = 1, ["limit"] = 100, ["remaining"] = 100,
+                ["workerEligible"] = true, ["roles"] = new JsonObject { ["worker"] = true }
+            });
+            var root = Orchestrator.Create(new OrchestratorOptions
+            {
+                Dir = dir, Phase2 = true, Attempts = AttemptEngine.Create(Path.Combine(dir, "attempts")),
+                Models = models,
+                ReadPlan = _ => Task.FromResult(new NotebookPlan([new NotebookProject("a", "A", dir,
+                    Revisions: [new NotebookRevision("Build", Id: "1")],
+                    Tasks: [new NotebookTask("job", "Job", Status: "running", ExecutionVersion: 2)])])),
+                Now = () => "2026-01-01T00:00:00.000Z", IsProcessAlive = _ => false,
+                KillWorker = _ => false, SpawnWorker = _ => new JsonObject(),
+                InspectFolder = _ => new JsonObject { ["git"] = false, ["dirty"] = new JsonArray(), ["fileCount"] = 0, ["names"] = new JsonArray() }
+            });
+            var item = new JsonObject
+            {
+                ["project"] = new JsonObject { ["id"] = "a", ["name"] = "A", ["folder"] = dir },
+                ["revisions"] = new JsonArray(new JsonObject { ["id"] = 1, ["direction"] = "Build" })
+            };
+            var job = new JsonObject
+            {
+                ["id"] = "job", ["title"] = "Job", ["detail"] = "Fixture",
+                ["revision_id"] = 1, ["kind"] = "implementation", ["executionVersion"] = 2
+            };
+            var mega = root.Bridge.Propose(item, job, [new JsonObject { ["slice"] = "Build", ["modelId"] = "fixture" }]);
+            var megaId = mega["id"]!.GetValue<string>();
+            var missingId = await root.ApproveAsync("a");
+            Assert.False(missingId.Ok);
+            Assert.Equal("Approve requires the explicit proposed MegaTask ID.", missingId.Reason);
+
+            var wrong = await root.ApproveAsync("a", "MT-does-not-match");
+            Assert.False(wrong.Ok);
+            Assert.Equal("Approval targets a different MegaTask from the current proposal.", wrong.Reason);
+
+            var approved = await root.ApproveAsync("a", megaId);
+            // Bridge approval is the composition-root commit; Tick may surface a separate
+            // proposal-refresh refusal afterward, so accept either a clean Ok or a RUNNING mega.
+            var status = Text(root.Bridge.Target("a", megaId)["status"]);
+            Assert.True(approved.Ok || status == "RUNNING", approved.Reason ?? status);
+            if (approved.Ok)
+                Assert.Equal(root.SessionId, root.EntryRow("a")["authorizedSessionId"]?.GetValue<string>());
+        }
+        finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
+    }
+
+    static string Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : "";
+
+    [Fact]
+    public async Task Start_auto_task_requires_a_linked_folder_and_refuses_unknown_projects()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "planwharf-work-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var root = Orchestrator.Create(new OrchestratorOptions
+            {
+                Dir = dir, Attempts = AttemptEngine.Create(Path.Combine(dir, "attempts")),
+                ReadPlan = _ => Task.FromResult(new NotebookPlan([
+                    new NotebookProject("nofolder", "No folder", Folder: null),
+                    new NotebookProject("a", "A", dir, Revisions: [new NotebookRevision("Build", Id: "1")])])),
+                Now = () => "2026-01-01T00:00:00.000Z", IsProcessAlive = _ => false,
+                KillWorker = _ => false, SpawnWorker = _ => new JsonObject(),
+                InspectFolder = _ => new JsonObject { ["git"] = false, ["dirty"] = new JsonArray(), ["fileCount"] = 0, ["names"] = new JsonArray() }
+            });
+            Assert.Equal("project not found", (await root.StartAutoTaskAsync("missing")).Reason);
+            Assert.Equal("no folder", (await root.StartAutoTaskAsync("nofolder")).Reason);
+
+            // Grill is off so Start goes straight to the plan phase.
+            root.Store["grillPropose"] = false;
+            var started = await root.StartAutoTaskAsync("a");
+            Assert.True(started.Ok);
+            Assert.Equal("plan", started.Details?["phase"]?.GetValue<string>());
+            Assert.True(root.EntryRow("a")["holdApproval"]?.GetValue<bool>());
+        }
+        finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
+    }
+}

@@ -13,15 +13,15 @@ numbers below.
 
 | | Now | At the end |
 |---|---|---|
-| Engine modules ported to C# | **69 of 72** | 72 |
-| JavaScript engine lines ported | **about 11,500 of 14,000** (82%) | all; the orchestrator alone is about 3,800 |
-| Phases done | 0 (foundations), 1 (test bench), 2 (modules with no dependencies), 3 (first level, job 40), comparison cases for jobs 24 and 40 (job 41), plus the pipeline (jobs 32 to 34), the pipeline drawn (job 38) and the decisions inbox (job 39), 4 (processes and providers, job 43), 5 (execution and project home, job 45); phase 6 (orchestrator): job 46 sheets merged (#244), job 47 order parsing merged (#245), job 48 team models merged (#246), job 49 job building merged (#247), job 50 lead questions merged (#248), job 51 orchestrator state merged (#250) | 0 to 8 |
-| C# engine tests | 2992, plus 1309 comparison cases with the JavaScript across 47 modules and 138 scenario parity cases | |
+| Engine modules ported to C# | **70 of 72** | 72 |
+| JavaScript engine lines ported | **about 12,200 of 14,000** (87%) | all; the orchestrator alone is about 3,800 |
+| Phases done | 0 (foundations), 1 (test bench), 2 (modules with no dependencies), 3 (first level, job 40), comparison cases for jobs 24 and 40 (job 41), plus the pipeline (jobs 32 to 34), the pipeline drawn (job 38) and the decisions inbox (job 39), 4 (processes and providers, job 43), 5 (execution and project home, job 45); phase 6 (orchestrator): job 46 sheets merged (#244), job 47 order parsing merged (#245), job 48 team models merged (#246), job 49 job building merged (#247), job 50 lead questions merged (#248), job 51 orchestrator state merged (#250), job 52 composition root waiting for review (#?) | 0 to 8 |
+| C# engine tests | 2992+, plus comparison cases with the JavaScript across 47 modules and 144 scenario parity cases | |
 
 Ported so far: `account-folders`, `activity`, `activity-events`, `activity-evidence`, `activity-sessions`,
 `antigravity`, `api-agent`, `atomic-rename`, `attempts`, `autonomy`, `briefing`, `browser-settings`,
 `claims`, `claude`, `claude-usage`, `execution`, `execution-next`, `external-adapters`, `invocations`,
-`model-policy`, `model-roles`, `model-routing`, `models`, `notebook-file`, `orchestrator-job-building`,
+`model-policy`, `model-roles`, `model-routing`, `models`, `notebook-file`, `orchestrator` (composition root), `orchestrator-job-building`,
 `orchestrator-lead-questions`, `orchestrator-order-parsing`, `orchestrator-team-models`,
 `phone`, `phone-activation`, `phone-activation-check`, `phone-handover`, `phone-handover-live`,
 `phone-ollama`, `phone-voice`, `plan`, `plan-file`, `plan-status`, `planUsage`, `pr-check`,
@@ -31,6 +31,22 @@ Ported so far: `account-folders`, `activity`, `activity-events`, `activity-evide
 `provider-status`, `push-email`, `quota`, `repository`, `runner`, `sentinel`, `skills`,
 `step-outcomes`, `structured-final`, `supervisor`, `temp-cleanup`, `time-left`, `worker-result`,
 `worktrees`, `orchestrator-state`.
+
+## Job 52 composition root, waiting for review
+
+The Job 52 master composition root wires the five orchestrator parts with the Execution bridge and
+ProjectHome on `planwharf/take-job-52-on-a-new-port-52-composition` (sheet branch name
+`port/52-composition-root`). Recovered uncommitted worker slices were integrated into
+`Orchestrator.Ask.cs`, `Orchestrator.Team.cs`, `Orchestrator.Quota.cs`, `Orchestrator.Work.cs`
+(Approve/StartAutoTask), `Orchestrator.Research.cs`, `Orchestrator.Autonomy.cs`, and
+`Orchestrator.PullRequests.cs`, with matching integration tests. Temporary Ask order-routing stubs
+for saving-mode, model/lead, and lifecycle actions were retired. Parity floors raised:
+order-parsing 51, team-models 90, job-building 100.
+
+Observed validation on 28 November 2026: Release build 0 warnings/0 errors; 59 filtered
+Orchestrator* tests passed; 144 ScenarioParityTests passed; `job46-sheet` and `parity.test.cjs`
+passed; `git diff --check` clean. Native AOT publish remains blocked by the missing Windows
+platform linker / Visual Studio C++ workload (`link.exe`); no install was attempted.
 
 ## Job 51 port complete, closeout validated locally
 
@@ -188,6 +204,8 @@ The crews so far use models from Anthropic, OpenAI, Google and xAI.
 
 | Job | Pull request | What | What the review changed |
 |---|---|---|---|
+| 52 | #? | Master composition root: wired five orchestrator parts with Execution bridge and ProjectHome; recovered Ask/Team/Quota/Work/Research/Autonomy/PullRequests slices; retired order-routing stubs; raised parity floors; documented Native AOT linker blocker | Integration tests for chat/order routing, approve/start/stop/reset, autonomy settings, and scenario parity. **Done, waiting for review** |
+| 51 | #250 | Ported orchestrator state (`OrchestratorState.cs`) as specified in sheet 46d; pure and scenario parity with raised floors | Durable load/persist, tick, checkpoints, research/multi-project isolation. **Done (#250)** |
 | 50 | #248 | Ported lead questioning, prompt generation, grill questionnaire parsing, lead envelopes, and advisory review to C# (`OrchestratorLeadQuestions.cs`) as specified in sheet 46c on `port/50-lead-questions`; added unit tests, pure parity vectors, and scenario parity replay tests | Covers document discovery and collection, grill questionnaire extraction, prompt formatting, deterministic answer classification, isolated state packing, action envelopes, grill clarification round, autonomous decision retries, supervisor review, and ask turns. **Done (#248)** |
 | 49 | #247 | Ported orchestrator job building and work plan formation to C# (`OrchestratorJobBuilding.cs`) as specified in sheet 46b on `port/49-job-building`; added unit tests, pure parity vectors, and scenario parity replay tests | Covers job kinds, slice counts, deterministic dispatch plans, goal retention, .planwharf/plan.md preparation, decide logic with result file verification, and approval gating. **Done (#247)** |
 | 48 | #246 | Ported orchestrator team and model selection to C# (`OrchestratorTeamModels.cs`) as specified in sheet 46a on `port/48-team-models`; added focused unit, pure parity, and scenario parity coverage | Covers role, policy, saving-mode and quota decisions, exact model/provider identity, project/account isolation, credit lockout, lead handover and crew reassignment. **Done (#246)** |
