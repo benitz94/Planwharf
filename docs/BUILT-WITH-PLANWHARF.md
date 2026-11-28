@@ -16,7 +16,7 @@ numbers below.
 | Engine modules ported to C# | **70 of 72** | 72 |
 | JavaScript engine lines ported | **about 12,200 of 14,000** (87%) | all; the orchestrator alone is about 3,800 |
 | Phases done | 0 (foundations), 1 (test bench), 2 (modules with no dependencies), 3 (first level, job 40), comparison cases for jobs 24 and 40 (job 41), plus the pipeline (jobs 32 to 34), the pipeline drawn (job 38) and the decisions inbox (job 39), 4 (processes and providers, job 43), 5 (execution and project home, job 45); phase 6 (orchestrator): job 46 sheets merged (#244), job 47 order parsing merged (#245), job 48 team models merged (#246), job 49 job building merged (#247), job 50 lead questions merged (#248), job 51 orchestrator state merged (#250), job 52 composition root waiting for review (#?) | 0 to 8 |
-| C# engine tests | 2992+, plus comparison cases with the JavaScript across 47 modules and 144 scenario parity cases | |
+| C# engine tests | 3061, plus comparison cases with the JavaScript across 47 modules and 144 scenario parity cases | |
 
 Ported so far: `account-folders`, `activity`, `activity-events`, `activity-evidence`, `activity-sessions`,
 `antigravity`, `api-agent`, `atomic-rename`, `attempts`, `autonomy`, `briefing`, `browser-settings`,
@@ -43,10 +43,28 @@ ProjectHome on `planwharf/take-job-52-on-a-new-port-52-composition` (sheet branc
 for saving-mode, model/lead, and lifecycle actions were retired. Parity floors raised:
 order-parsing 51, team-models 90, job-building 100.
 
-Observed validation on 28 November 2026: Release build 0 warnings/0 errors; 59 filtered
-Orchestrator* tests passed; 144 ScenarioParityTests passed; `job46-sheet` and `parity.test.cjs`
-passed; `git diff --check` clean. Native AOT publish remains blocked by the missing Windows
-platform linker / Visual Studio C++ workload (`link.exe`); no install was attempted.
+Acceptance evidence for the final changes in `33353093948c87b55725a37c92d9a8d5b7c3b28c` was
+recovered from worker results. That commit changes only the Job 52 C# repair and `.planwharf/plan.md`,
+so JavaScript, sheet, and parity inputs are the same bytes attempt-358 checked. The fresh JavaScript
+result and the Native AOT linker exception were kept and were not run again.
+
+| §5.3 gate | Evidence against the final changes |
+|---|---|
+| `node --test engine/job46-sheet.test.cjs` | Recovered from attempt-358. The same `node --test` invocation also ran the earlier sheet files: 41 passed, 0 failed. |
+| `node --test engine/job44-sheet.test.cjs engine/job42-sheet.test.cjs engine/job37-sheet.test.cjs engine/job23-sheet.test.cjs` | Recovered from that same attempt-358 invocation: 41 passed, 0 failed. |
+| `node native/porting/parity/record.cjs` | Re-run on the final tree. Exit 0. The write touched four orchestrator vector files in line endings only; the content diff was empty and those files were restored. |
+| `node native/porting/parity/record.cjs --check` | Recovered from attempt-358: exit 0, no differences. Checked again after the recording restore: exit 0. |
+| `node native/porting/parity/scenarios.cjs` | Re-run on the final tree. Exit 0. 13 suites, no scenario file changes: provider-models 19, provider-adapters 11, api-agent 27, worktrees 16, pr-check 18, phone-activation-check 12, execution 11, project-home 2, orchestrator-team-models 4, orchestrator-job-building 5, orchestrator-lead-questions 6, orchestrator-state 7. |
+| `node native/porting/parity/scenarios.cjs --check` | Recovered from attempt-358: exit 0. |
+| `node --test engine/parity.test.cjs` | Recovered from attempt-358: 5 passed, 0 failed. |
+| `dotnet build native/Planwharf.Engine -c Release` | Recovered from attempt-358 on the final C# sources: exit 0, 0 warnings, 0 errors. |
+| `dotnet test native/Planwharf.Engine.Tests -c Release` | Recovered from attempt-358 on those sources: 3061 passed, 0 failed. |
+| `dotnet test native/Planwharf.Engine.Tests -c Release --filter ScenarioParityTests` | Recovered from attempt-358: 144 passed, 0 failed. |
+| `dotnet publish native/Planwharf.Engine -c Release -r win-x64 -p:PublishAot=true -p:NativeLib=Shared` | Preserved from attempt-358. Exit 1: Native AOT platform linking failed because the Visual Studio Desktop Development for C++ linker is not installed. No toolchain was installed. |
+| `node scripts/engineering/ci.cjs` | Preserved fresh JavaScript result from attempt-358. Exit 0. Logs remain in `engineering-logs/job52-verify-358`. Not re-run. |
+| `git diff --check` | Re-run on the clean tree at `33353093948c87b55725a37c92d9a8d5b7c3b28c`. Exit 0. `git diff --check e89277a HEAD` on that commit was also exit 0. |
+
+The earlier 59-test Orchestrator filter from attempt-357 predates this commit's C# repair and is not the evidence for the final tree. Native AOT publish remains blocked by the missing Windows platform linker / Visual Studio C++ workload (`link.exe`); no install was attempted.
 
 ## Job 51 port complete, closeout validated locally
 
