@@ -110,7 +110,10 @@ public sealed partial class Orchestrator
         if (route.Order is not null)
         {
             orderAction = route.Order.Action;
-            answer = await AskApplyOrderAsync(route.Order, q, goldModel, cancellationToken).ConfigureAwait(false);
+            var routedOrder = route.Order is LifecycleOrder { Action: "approve" } approval
+                ? approval with { MegaTaskId = snapTyped.Projects?.FirstOrDefault(p => p.Id == approval.ProjectId)?.MegaTaskId }
+                : route.Order;
+            answer = await AskApplyOrderAsync(routedOrder, q, goldModel, cancellationToken).ConfigureAwait(false);
         }
         else if (!string.IsNullOrEmpty(route.GrillKind) && _options.AskModel is null)
         {
@@ -619,7 +622,7 @@ public sealed partial class Orchestrator
                 {
                     "stop" => await StopAsync(projectId, cancellationToken: cancellationToken).ConfigureAwait(false),
                     "resume" => await ResumeAsync(projectId, cancellationToken: cancellationToken).ConfigureAwait(false),
-                    "approve" => await ApproveAsync(projectId, cancellationToken: cancellationToken).ConfigureAwait(false),
+                    "approve" => await ApproveAsync(projectId, (order as LifecycleOrder)?.MegaTaskId, cancellationToken: cancellationToken).ConfigureAwait(false),
                     _ => await StartAutoTaskAsync(projectId, goldModel: order.GoldModel, cancellationToken: cancellationToken).ConfigureAwait(false)
                 };
                 if (!work.Ok) return $"{who}: could not {order.Action}: {work.Reason}.";
@@ -686,7 +689,7 @@ public sealed partial class Orchestrator
         }
         if (order.Action is "approve")
         {
-            var approved = await ApproveAsync(order.ProjectId, cancellationToken: cancellationToken).ConfigureAwait(false);
+            var approved = await ApproveAsync(order.ProjectId, (order as LifecycleOrder)?.MegaTaskId, cancellationToken: cancellationToken).ConfigureAwait(false);
             return WorkResultJson(approved);
         }
         if (order.Action is "skip")

@@ -697,7 +697,7 @@ public sealed partial class Orchestrator
             var refreshedPlan = await _options.ReadPlan!(cancellationToken).ConfigureAwait(false);
             return AutonomySnapshotJson(refreshedPlan)["supervisor"] as JsonObject ?? new JsonObject();
         }
-        throw new InvalidOperationException("Unsupported Supervisor action.");
+        throw new InvalidOperationException(Strings.T("Unsupported Supervisor action."));
     }
 
     // ==================== answerDecision ====================

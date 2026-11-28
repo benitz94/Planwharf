@@ -65,10 +65,13 @@ public sealed record LeadSelectOrder(string Id, string Label)
 public sealed record LifecycleOrder(string Action, string? ProjectId, string? Name)
     : ParsedOrder(Action, ProjectId) // "start", "stop", "resume", "approve"
 {
+    public string? MegaTaskId { get; init; }
+
     public override JsonObject ToJsonObject()
     {
         var obj = base.ToJsonObject();
         if (Name != null) obj["name"] = Name;
+        if (MegaTaskId != null) obj["megaTaskId"] = MegaTaskId;
         return obj;
     }
 }

@@ -18,12 +18,12 @@ public sealed partial class Orchestrator
             var projectId = ResearchText(action, "projectId");
             var plan = await Options.ReadPlan!(cancellationToken).ConfigureAwait(false);
             var project = plan.Projects.FirstOrDefault(item => item.Id == projectId);
-            if (project is null) throw new InvalidOperationException("Research project not found: " + projectId);
+            if (project is null) throw new InvalidOperationException(Strings.Format("Research project not found: {0}", projectId));
 
             await RefreshPlansAsync(false, cancellationToken).ConfigureAwait(false);
             var worker = OrchestratorTeamModels.ResearchModel(RosterContext(projectId), ResearchText(action, "modelId"));
             if (string.IsNullOrWhiteSpace(Dir) || Options.SpawnWorker is null)
-                throw new InvalidOperationException("Research worker launcher or attempt storage is unavailable.");
+                throw new InvalidOperationException(Strings.T("Research worker launcher or attempt storage is unavailable."));
 
             var duplicate = ResearchRows().OfType<JsonObject>().FirstOrDefault(record =>
                 ResearchText(record, "status") == "watching" && ResearchText(record, "projectId") == projectId &&
@@ -31,7 +31,7 @@ public sealed partial class Orchestrator
                 ResearchText(record, "title") == ResearchText(action, "title") &&
                 ResearchText(record, "detail") == ResearchText(action, "detail"));
             if (!(stillAuthorized ?? (() => true))())
-                throw new InvalidOperationException("Research request was cancelled before worker launch.");
+                throw new InvalidOperationException(Strings.T("Research request was cancelled before worker launch."));
             if (duplicate is not null)
                 return new JsonObject { ["ok"] = true, ["duplicate"] = true, ["research"] = duplicate.DeepClone() };
 
@@ -81,12 +81,12 @@ public sealed partial class Orchestrator
         ArgumentNullException.ThrowIfNull(action);
         if (action.Any(pair => pair.Key is not ("type" or "projectId" or "modelId" or "title" or "detail")) ||
             ResearchText(action, "type") != "dispatch_research")
-            throw new InvalidOperationException("Invalid research dispatch action.");
+            throw new InvalidOperationException(Strings.T("Invalid research dispatch action."));
         foreach (var key in new[] { "projectId", "modelId", "title", "detail" })
             if (action[key] is not JsonValue value || !value.TryGetValue<string>(out var text) || string.IsNullOrWhiteSpace(text))
-                throw new InvalidOperationException("Research action requires " + key + ".");
+                throw new InvalidOperationException(Strings.Format("Research action requires {0}.", key));
         if (ResearchText(action, "title").Length > 200 || ResearchText(action, "detail").Length > 12000)
-            throw new InvalidOperationException("Research instructions are too large (title 200, detail 12000 characters).");
+            throw new InvalidOperationException(Strings.T("Research instructions are too large (title 200, detail 12000 characters)."));
     }
 
     private static string ResearchText(JsonObject? node, string key)
@@ -136,7 +136,7 @@ public sealed partial class Orchestrator
 
     private void ResearchLaunch(JsonObject record, JsonObject worker)
     {
-        if (IsShuttingDown) throw new InvalidOperationException("The notebook is shutting down.");
+        if (IsShuttingDown) throw new InvalidOperationException(Strings.T("The notebook is shutting down."));
         var modelId = ResearchText(record, "modelId");
         var claimInput = new JsonObject
         {
@@ -147,8 +147,8 @@ public sealed partial class Orchestrator
         };
         var claim = Options.AttemptAdapter?.Claim(claimInput) ?? Options.Attempts!.Claim(claimInput);
         if (claim["ok"]?.GetValueKind() != System.Text.Json.JsonValueKind.True)
-            throw new InvalidOperationException(ResearchText(claim, "reason") is { Length: > 0 } reason ? reason : "Research attempt claim failed.");
-        var attempt = claim["attempt"] as JsonObject ?? throw new InvalidOperationException("Research attempt claim failed.");
+            throw new InvalidOperationException(ResearchText(claim, "reason") is { Length: > 0 } reason ? reason : Strings.T("Research attempt claim failed."));
+        var attempt = claim["attempt"] as JsonObject ?? throw new InvalidOperationException(Strings.T("Research attempt claim failed."));
         var attemptId = ResearchText(attempt, "id");
         var id = ResearchText(record, "id");
         var folder = Path.Combine(Dir!, "research", id, attemptId);
@@ -177,7 +177,7 @@ public sealed partial class Orchestrator
             ["slice"] = "Research only; report.md; no source changes"
         });
         var pid = launch?["pid"]?.GetValue<int>() ?? 0;
-        if (pid <= 0) throw new InvalidOperationException("Research worker did not return a process ID.");
+        if (pid <= 0) throw new InvalidOperationException(Strings.T("Research worker did not return a process ID."));
         record["pid"] = pid; record["alive"] = true; record["reportAvailable"] = false;
         var usage = (JsonObject)(Store["usage"] ??= new JsonObject());
         var usageRow = (JsonObject)(usage[modelId] ??= new JsonObject { ["used"] = 0 });

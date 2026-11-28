@@ -88,13 +88,13 @@ public sealed partial class Orchestrator
         if (item is null) return new(false, "project not found");
         if (string.IsNullOrEmpty(item.Folder)) return new(false, "no folder");
         var row = EntryRow(projectId);
-        row["authorizedSessionId"] = SessionId;
         var source = request is not null && request.ContainsKey("timing") ? request
             : row["pendingAutoStart"] as JsonObject ?? request;
         var timing = WorkReadTiming(source);
         if (!timing.Ok) return new(false, timing.Reason);
         var facts = Inspect(item.Folder);
         if (facts["error"] is not null) return new(false, Text(facts["error"]));
+        row["authorizedSessionId"] = SessionId;
         var clearJob = WorkReleaseRunningJob(projectId, item, facts);
         var latest = item.Revisions?.LastOrDefault();
         var continuing = row["pendingAutoStart"] is JsonObject;

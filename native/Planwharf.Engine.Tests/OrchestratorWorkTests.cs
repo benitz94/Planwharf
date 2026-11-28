@@ -99,6 +99,18 @@ public sealed class OrchestratorWorkTests
             var wrong = await root.ApproveAsync("a", "MT-does-not-match");
             Assert.False(wrong.Ok);
             Assert.Equal("Approval targets a different MegaTask from the current proposal.", wrong.Reason);
+            var staleOrder = await root.RunOrderAsync(new LifecycleOrder("approve", "a", "A")
+            {
+                MegaTaskId = "MT-old-proposal"
+            });
+            Assert.False(staleOrder["ok"]?.GetValue<bool>());
+            Assert.Equal("Approval targets a different MegaTask from the current proposal.", Text(staleOrder["reason"]));
+
+            // Chat approval is tied to the proposal visible when the order was routed.
+            var fromChat = await root.AskAsync("approve", "a");
+            Assert.True(fromChat["ok"]?.GetValue<bool>());
+            Assert.DoesNotContain("could not approve", Text(fromChat["answer"]), StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("RUNNING", Text(root.Bridge.Target("a", megaId)["status"]));
 
             var approved = await root.ApproveAsync("a", megaId);
             // Bridge approval is the composition-root commit; Tick may surface a separate
@@ -112,6 +124,37 @@ public sealed class OrchestratorWorkTests
     }
 
     static string Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : "";
+
+    [Fact]
+    public async Task Invalid_auto_start_deadline_does_not_authorize_the_session()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "planwharf-work-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var root = Orchestrator.Create(new OrchestratorOptions
+            {
+                Dir = dir, SessionId = "new-session",
+                Attempts = AttemptEngine.Create(Path.Combine(dir, "attempts")),
+                ReadPlan = _ => Task.FromResult(new NotebookPlan([
+                    new NotebookProject("a", "A", dir, Revisions: [new NotebookRevision("Build", Id: "1")])])),
+                Now = () => "2026-01-01T00:00:00.000Z",
+                InspectFolder = _ => new JsonObject { ["git"] = false, ["dirty"] = new JsonArray(),
+                    ["fileCount"] = 0, ["names"] = new JsonArray() }
+            });
+            var row = root.EntryRow("a");
+            row["authorizedSessionId"] = "old-session";
+            var result = await root.StartAutoTaskAsync("a", new JsonObject
+            {
+                ["timing"] = "deadline", ["deadlineAt"] = "not-a-date"
+            });
+            Assert.False(result.Ok);
+            Assert.Equal("deadline required", result.Reason);
+            Assert.Equal("old-session", Text(row["authorizedSessionId"]));
+            Assert.Null(row["pendingAutoStart"]);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
 
     [Fact]
     public async Task Start_auto_task_requires_a_linked_folder_and_refuses_unknown_projects()
