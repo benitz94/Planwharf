@@ -369,6 +369,30 @@ public class ClearerScreensTests
     }
 
     [AvaloniaFact]
+    public void Work_is_not_finished_while_the_lead_is_still_checking_it()
+    {
+        var window = new MainWindow("v0.2.24");
+        window.Show();
+        try
+        {
+            // Every step is done, but the crew is still on: the lead checks the result and may send it back.
+            window.Show(SampleState.Finished(stopReason: null));
+            window.UpdateLayout();
+            Assert.Contains("Planwharf is checking the result", Texts(window));
+            Assert.DoesNotContain("Work finished", Texts(window));
+            Assert.DoesNotContain(Texts(window), text => text.StartsWith("Push ") || text.StartsWith("Commit"));
+            Assert.Null(ButtonNamed(window, "Open project folder"));
+
+            // The lead said the goal is reached: now it is finished.
+            window.Show(SampleState.Finished());
+            window.UpdateLayout();
+            Assert.Contains("Work finished", Texts(window));
+            Assert.DoesNotContain("Planwharf is checking the result", Texts(window));
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
     public void The_top_bar_has_no_pull_requests_button()
     {
         var window = new MainWindow("v0.2.24");

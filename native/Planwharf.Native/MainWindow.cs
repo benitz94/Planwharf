@@ -425,8 +425,11 @@ public sealed partial class MainWindow : Window
         return new Border { BorderBrush = Palette.Warn, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(14), Padding = new Thickness(18, 14), Child = panel };
     }
 
-    Control WorkCard(string projectId, WorkView work, TeamView team, CardData card, string savingMode = SavingModes.Normal)
+    // checking: every step is done but the crew is still on, so the lead is still checking the result and may
+    // send it back. It is not finished yet: no "Work finished", no commit or push until the checks end.
+    Control WorkCard(string projectId, WorkView work, TeamView team, CardData card, string savingMode = SavingModes.Normal, bool checking = false)
     {
+        if (work.Status == "COMPLETE" && checking) return CheckingCard(work, team);
         var done = work.Status == "COMPLETE";
         var stopped = !done && IsStopped(work);
         var proposal = work.Status == "READY_FOR_APPROVAL";
@@ -608,6 +611,22 @@ public sealed partial class MainWindow : Window
             box.Background = new LinearGradientBrush { StartPoint = new RelativePoint(0, 0, RelativeUnit.Absolute), EndPoint = new RelativePoint(0, 90, RelativeUnit.Absolute),
                 GradientStops = { new GradientStop(top.Color, 0), new GradientStop(((ISolidColorBrush)Palette.Card).Color, 1) } };
         return box;
+    }
+
+    Control CheckingCard(WorkView work, TeamView team)
+    {
+        var panel = new StackPanel { Spacing = 8, Children = { Look.Head("lead", Palette.Lead, Palette.LeadSoft, Strings.T("Planwharf is checking the result"), 17) } };
+        var said = work.PlainSummary.Length > 0 ? work.PlainSummary : work.Title;
+        if (said.Length > 0) panel.Children.Add(Line(said, Palette.Text, 15));
+        panel.Children.Add(Line(Strings.T("The crew finished its steps. The lead is checking whether the goal is reached; the work is finished only when it says so. Nothing to do for now."), Palette.Muted, 14));
+        if (work.OpenDecisions.Count > 0) panel.Children.Add(DecisionBox(work.OpenDecisions));
+        var details = new StackPanel { Spacing = 8 };
+        foreach (var step in work.Steps) details.Children.Add(StepRow(step, team, editable: false));
+        if (work.Results.Count > 0) details.Children.Add(List(Strings.T("What each worker reported"), work.Results));
+        var fold = Fold(Strings.T("Steps and results"), details);
+        fold.IsExpanded = false;
+        panel.Children.Add(fold);
+        return Look.Card(panel, Palette.Lead);
     }
 
     Control StepRow(WorkStep step, TeamView team, bool editable)

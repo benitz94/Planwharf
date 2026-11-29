@@ -896,6 +896,8 @@ public static class Strings
         "The lead sent finished work back twice in a row. Answer in Decisions: accept it as it is, or say what is really missing.",
         "Answer the decision below to go on.",
         "Answer the decisions below to go on.",
+        "Planwharf is checking the result",
+        "The crew finished its steps. The lead is checking whether the goal is reached; the work is finished only when it says so. Nothing to do for now.",
     };
     // The catalog of keys, for the check that every text on screen is listed here.
     static readonly Dictionary<string, string> English = Keys.ToDictionary(key => key, key => key, StringComparer.Ordinal);
