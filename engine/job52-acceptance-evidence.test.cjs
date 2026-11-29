@@ -331,3 +331,71 @@ test('parallel classifications keep each input set and do not change it', async 
     }
   }
 });
+
+const CURRENT = '3e28720f2465d247ee7d66d93c6575ad04f047df';
+// Files that differ from the §5.3 evidence commit 3335309 through 3e28720.
+const SINCE_FINAL = [
+  '.planwharf/plan.md',
+  'docs/BUILT-WITH-PLANWHARF.md',
+  'docs/NEXT-WORK.md',
+  'engine/job52-acceptance-evidence.cjs',
+  'engine/job52-acceptance-evidence.test.cjs',
+  'engine/provider-transport.test.cjs',
+  'engine/push-email.test.cjs',
+  'engine/runner-stdin.test.cjs',
+  'engine/runner.cjs',
+  'native/porting/PLAN.md'
+];
+const CURRENT_OPTIONS = { finalCommit: CURRENT, finalChangedPaths: SINCE_FINAL };
+
+test('3335309 evidence does not cover the runner.cjs change, and the fresh suite is not the CI gate', () => {
+  const stale = classifyGates(RECOVERED, CURRENT_OPTIONS);
+  const lacking = lackingGates(stale);
+  for (const id of ['record', 'record-check', 'scenarios', 'scenarios-check', 'parity-test', 'ci', 'diff-check']) {
+    assert.ok(lacking.includes(id), id);
+  }
+  for (const id of ['sheet-job46', 'sheet-earlier', 'build', 'test', 'scenario-tests']) {
+    assert.equal(lacking.includes(id), false, id);
+  }
+  assert.equal(stale.find(row => row.id === 'aot').disposition, 'preserved');
+  assert.equal(commandCovers('node --test', 'node scripts/engineering/ci.cjs'), false);
+  assert.equal(commandCovers('node --test', 'node --test engine/parity.test.cjs'), false);
+});
+
+test('only an explicit final-source pass clears a gate after runner.cjs changed', () => {
+  const failed = [...RECOVERED, {
+    attemptId: 'attempt-365', command: 'node --test engine/parity.test.cjs', status: 'FAILED',
+    evidence: 'vector drift', coversFinalSources: true, tree: CURRENT
+  }];
+  assert.equal(gateRow(failed, 'parity-test', CURRENT_OPTIONS).disposition, 'lacking');
+  const passed = [...failed, {
+    attemptId: 'attempt-365', command: 'node --test engine/parity.test.cjs', status: 'PASSED',
+    evidence: '5 passed on 3e28720', coversFinalSources: true, tree: CURRENT
+  }, {
+    attemptId: 'attempt-365', command: 'node scripts/engineering/ci.cjs', status: 'PASSED',
+    evidence: 'not run; this fixture must not be produced from node --test', tree: CURRENT
+  }];
+  assert.equal(gateRow(passed, 'parity-test', CURRENT_OPTIONS).disposition, 'recovered');
+  assert.equal(gateRow(passed, 'parity-test', CURRENT_OPTIONS).attemptId, 'attempt-365');
+  assert.equal(gateRow(passed, 'ci', CURRENT_OPTIONS).disposition, 'lacking');
+  const flaggedCi = [...passed, {
+    attemptId: 'attempt-365', command: 'node scripts/engineering/ci.cjs', status: 'PASSED',
+    evidence: 'Exit 0 on the final sources', coversFinalSources: true, tree: CURRENT
+  }];
+  assert.equal(gateRow(flaggedCi, 'ci', CURRENT_OPTIONS).disposition, 'recovered');
+});
+
+test('coversFinalSources does not bypass the build, the linker, or the commit-bound whitespace check', () => {
+  const flagged = [
+    { attemptId: 'attempt-365', command: 'dotnet test native/Planwharf.Engine.Tests -c Release', status: 'PASSED', evidence: 'suite', coversFinalSources: true, tree: CURRENT },
+    { attemptId: 'attempt-365', command: PUBLISH, status: 'PASSED', evidence: 'Exit 0. Shared native library published.', coversFinalSources: true, tree: CURRENT },
+    { attemptId: 'attempt-365', command: 'git diff --check', status: 'PASSED', evidence: 'exit 0', coversFinalSources: true, tree: 'other' },
+    { attemptId: 'attempt-365', command: 'node native/porting/parity/record.cjs --check', status: 'PASSED', evidence: 'exit 0', coversFinalSources: 'true', tree: CURRENT }
+  ];
+  const rows = classifyGates(flagged, CURRENT_OPTIONS);
+  const byId = Object.fromEntries(rows.map(row => [row.id, row.disposition]));
+  assert.equal(byId.test, 'lacking');
+  assert.equal(byId.aot, 'lacking');
+  assert.equal(byId['diff-check'], 'lacking');
+  assert.equal(byId['record-check'], 'lacking');
+});

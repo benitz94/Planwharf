@@ -63,6 +63,13 @@ function filterToken(command) {
   return raw;
 }
 
+// True when this result was run on the final sources, or those sources did not change the gate's inputs.
+// coversFinalSources is explicit: a matching commit id alone cannot hide a later edit.
+function seesFinalSources(result, kind, finalChangedPaths) {
+  if (result && result.coversFinalSources === true) return true;
+  return inputsUnchanged(kind, finalChangedPaths);
+}
+
 function inputsUnchanged(kind, finalChangedPaths) {
   // A non-list is not evidence that the inputs were left alone.
   if (!Array.isArray(finalChangedPaths)) return false;
@@ -110,7 +117,10 @@ function classifyGates(results, options) {
       else if (latest && latest.status === 'FAILED' && LINKER.test(evidence)) take(row, latest, 'preserved');
     } else if (gate.kind === 'javascript') {
       const latest = lastOf(matches);
-      if (latest && latest.status === 'PASSED' && inputsUnchanged('javascript', finalChangedPaths)) take(row, latest, 'preserved');
+      // A run marked on the final sources counts after JavaScript changed. An older pass does not.
+      if (latest && latest.status === 'PASSED' && seesFinalSources(latest, 'javascript', finalChangedPaths)) {
+        take(row, latest, latest.coversFinalSources === true ? 'recovered' : 'preserved');
+      }
     } else if (gate.kind === 'whitespace') {
       const latest = lastOf(matches.filter(result => result.tree === finalCommit));
       if (latest && latest.status === 'PASSED') take(row, latest, 'recovered');
@@ -118,9 +128,9 @@ function classifyGates(results, options) {
       const latest = lastOf(matches.filter(result => result.coversFinalCsharp));
       // Suite and scenario results are valid only with the latest Release build of the same sources.
       if (latest && latest.status === 'PASSED' && (gate.id === 'build' || built)) take(row, latest, 'recovered');
-    } else if (inputsUnchanged(gate.kind, finalChangedPaths)) {
+    } else {
       const latest = lastOf(matches);
-      if (latest && latest.status === 'PASSED') take(row, latest, 'recovered');
+      if (latest && latest.status === 'PASSED' && seesFinalSources(latest, gate.kind, finalChangedPaths)) take(row, latest, 'recovered');
     }
     rows.push(row);
   }
@@ -139,4 +149,4 @@ function commandsInSection53(sheetText) {
   return body.split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#'));
 }
 
-module.exports = { GATES, LINKER, normalize, commandCovers, inputsUnchanged, classifyGates, lackingGates, commandsInSection53 };
+module.exports = { GATES, LINKER, normalize, commandCovers, inputsUnchanged, seesFinalSources, classifyGates, lackingGates, commandsInSection53 };
