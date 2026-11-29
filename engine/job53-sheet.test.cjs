@@ -34,8 +34,13 @@ function sections(text) {
   }));
 }
 
+function sheetText(input) {
+  if (typeof input !== 'string') return '';
+  return input.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+}
+
 function assessStructure(input) {
-  const text = typeof input === 'string' ? input : '';
+  const text = sheetText(input);
   const errors = [];
   if (!/^# Job 53\b/m.test(text)) errors.push('structure: job 53 title missing');
   const found = sections(text);
@@ -57,8 +62,19 @@ function assessStructure(input) {
 }
 
 function assessFile(file) {
-  if (!fs.existsSync(file)) return ['file: sheet missing'];
-  return assess(fs.readFileSync(file, 'utf8'));
+  let stat;
+  try {
+    stat = fs.statSync(file);
+  } catch (err) {
+    if (err.code === 'ENOENT') return ['file: sheet missing'];
+    return [`file: unreadable (${err.code || 'error'})`];
+  }
+  if (!stat.isFile()) return ['file: sheet is not a file'];
+  try {
+    return assess(fs.readFileSync(file, 'utf8'));
+  } catch (err) {
+    return [`file: unreadable (${err.code || 'error'})`];
+  }
 }
 
 function table(body, expected, minimum, label, errors) {
@@ -144,7 +160,7 @@ function assessInventories(byName) {
 }
 
 function assess(input) {
-  const text = typeof input === 'string' ? input : '';
+  const text = sheetText(input);
   const byName = Object.fromEntries(sections(text).map(section => [section.name, section.body]));
   return [...assessStructure(text), ...assessInventories(byName), ...assessContent(byName)];
 }
@@ -190,8 +206,14 @@ const contentRequirements = {
 
 function assessDecision(body) {
   const errors = [];
-  const plain = body.replaceAll('*', '');
-  if (/\b(?:is|remaining C#)\s+(?:still\s+)?large\b/i.test(plain) && !/\bnot large\b/i.test(plain)) {
+  const plain = String(body ?? '').replaceAll('*', '');
+  const saysLarge = /\b(?:is|remaining C#)\s+(?:still\s+)?large\b/i.test(plain);
+  const saysNotLarge = /\bnot large\b/i.test(plain);
+  if (saysLarge && saysNotLarge) {
+    errors.push('job 54: decision contradicts itself');
+    return errors;
+  }
+  if (saysLarge) {
     const rows = plain.split(/\r?\n/).filter(line => /^\|\s*54[a-z]\s*\|/.test(line));
     if (rows.length < 2 || rows.some(row => !/`[^`\s]+\/[^`\s]+`/.test(row) || !/\bTo do\b/.test(row))) {
       errors.push('job 54: a large remainder needs numbered branch rows with To do');
@@ -202,18 +224,19 @@ function assessDecision(body) {
 
 function assessRounds(body) {
   const errors = [];
-  const rounds = [...body.matchAll(/^(?:#{3,6}\s+|\*\*)Round\s+(\d+)\b.*$/gmi)];
+  const source = typeof body === 'string' ? body : '';
+  const rounds = [...source.matchAll(/^(?:#{3,6}\s+|\*\*)Round\s+(\d+)\b.*$/gmi)];
   if (JSON.stringify(rounds.map(round => Number(round[1]))) !== JSON.stringify([1, 2, 3, 4, 5, 6, 7, 8, 9])) {
     errors.push('owner test: all nine rounds must appear in order');
   }
   for (const [index, round] of rounds.entries()) {
-    const text = body.slice(round.index, rounds[index + 1]?.index);
+    const text = source.slice(round.index, rounds[index + 1]?.index);
     if (!/success|passed/i.test(text) || !/failure|failed/i.test(text)) {
       errors.push(`owner test: round ${round[1]} needs success and failure records`);
     }
     if (!/\[ \]|\[x\]|☐/i.test(text)) errors.push(`owner test: round ${round[1]} needs a tick box`);
   }
-  if (!/\[ \]|\[x\]|☐|tick|check.?box/i.test(body)) errors.push('owner test: tick boxes or tick instruction missing');
+  if (!/\[ \]|\[x\]|☐|tick|check.?box/i.test(source)) errors.push('owner test: tick boxes or tick instruction missing');
   return errors;
 }
 
@@ -395,4 +418,66 @@ test('LF, CRLF and interleaved assessments stay independent', async () => {
   const results = await Promise.all(Array.from({ length: 20 }, (_, index) =>
     Promise.resolve().then(() => assess(index % 2 ? '' : original))));
   results.forEach((errors, index) => assert.equal(errors.length === 0, index % 2 === 0));
+});
+
+function roundBlock(number) {
+  return `### Round ${number}\nSuccess: [ ] Expected result. Failure: [ ] Unexpected result.`;
+}
+
+test('sheet read errors, odd line endings and contradictory decisions fail closed', async () => {
+  const original = completeFixture();
+  assert.deepEqual(assess(`\uFEFF${original.replaceAll('\n', '\r')}`), []);
+  for (const value of [5, {}, Buffer.from('nope')]) {
+    assert.doesNotThrow(() => assess(value));
+    assert.ok(assess(value).length > 0);
+  }
+  assert.doesNotThrow(() => assessDecision(undefined));
+  assert.deepEqual(assessDecision(undefined), []);
+  assert.doesNotThrow(() => assessRounds(undefined));
+  assert.ok(assessRounds(undefined).includes('owner test: all nine rounds must appear in order'));
+  const decision = sections(original).find(section => section.name === headings[7]).body;
+  const conflicted = replaceSection(original, headings[7], `${decision}\nThe remainder is large.`);
+  assert.ok(assess(conflicted).includes('job 54: decision contradicts itself'));
+  assert.ok(assessRounds([2, 1, 3, 4, 5, 6, 7, 8, 9].map(roundBlock).join('\n'))
+    .includes('owner test: all nine rounds must appear in order'));
+  assert.ok(assessRounds([1, 2, 3, 4, 6, 7, 8, 9].map(roundBlock).join('\n'))
+    .includes('owner test: all nine rounds must appear in order'));
+  const swapped = original
+    .replace('## Goal\n', '## __SWAP__\n')
+    .replace('## Hand over\n', '## Goal\n')
+    .replace('## __SWAP__\n', '## Hand over\n');
+  assert.ok(assess(swapped).some(error => error.includes('expected fifteen unique headings')));
+  const duplicated = original.replace('`/test-fixture-only/route-10`', '`/api/projects`');
+  assert.ok(assess(duplicated).some(error => error.includes('duplicate method/path')));
+  const outOfRange = original.replace('| 910 |', '| 100 |');
+  assert.ok(assess(outOfRange).some(error => error.includes('outside its line range')));
+  const traced = original.replace('| POST | `/api/projects`', '| TRACE | `/api/projects`');
+  assert.ok(assess(traced).some(error => error.includes('invalid method/path')));
+  const blankCell = original.replace('| Test fixture |', '|  |');
+  assert.ok(assess(blankCell).some(error => error.includes('damaged table row')));
+
+  const dir = fs.mkdtempSync(path.join(__dirname, '.job53-sheet-edge-'));
+  try {
+    assert.deepEqual(assessFile(dir), ['file: sheet is not a file']);
+    const good = path.join(dir, 'good.md');
+    const bad = path.join(dir, 'bad.md');
+    fs.writeFileSync(good, `\uFEFF${original.replaceAll('\n', '\r')}`);
+    fs.writeFileSync(bad, '');
+    const results = await Promise.all([
+      Promise.resolve().then(() => assessFile(good)),
+      Promise.resolve().then(() => assessFile(bad)),
+      Promise.resolve().then(() => assessFile(path.join(dir, 'missing.md'))),
+    ]);
+    assert.deepEqual(results[0], []);
+    assert.ok(results[1].includes('Hand over: empty or missing section'));
+    assert.deepEqual(results[2], ['file: sheet missing']);
+    fs.writeFileSync(good, original.slice(0, 40));
+    assert.ok(assessFile(good).length > 0);
+    fs.writeFileSync(good, original);
+    assert.deepEqual(assessFile(good), [], 'rewriting the copy must restore a passing sheet');
+    assert.deepEqual(assessFile(bad), results[1], 'the empty copy must stay failed on its own');
+    assert.deepEqual(assess(original), []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
