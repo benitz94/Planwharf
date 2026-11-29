@@ -866,8 +866,6 @@ public static class Strings
         "Review the changed files and commit when you are happy.",
         "Try the result in the project folder.",
         "Open project folder",
-        "Answer the open decision to proceed.",
-        "Answer decision",
         "Fix the failed check or tell the lead to fix it.",
         "Fix the failed check.",
         "Work completed.",
@@ -894,8 +892,10 @@ public static class Strings
         "Worktree cleanup path escaped its work",
         "Worktree has recoverable changes: {0}",
         "HttpJson is required",
-        "Stopped: finished work sent back three times",
-        "The lead sent finished work back three times in a row. Answer in Decisions: accept it as it is, or say what is really missing.",
+        "Stopped: finished work sent back twice",
+        "The lead sent finished work back twice in a row. Answer in Decisions: accept it as it is, or say what is really missing.",
+        "Answer the decision below to go on.",
+        "Answer the decisions below to go on.",
     };
     // The catalog of keys, for the check that every text on screen is listed here.
     static readonly Dictionary<string, string> English = Keys.ToDictionary(key => key, key => key, StringComparer.Ordinal);

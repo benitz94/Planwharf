@@ -344,13 +344,41 @@ public class ClearerScreensTests
             Assert.Contains("Verification failed: Time zone tests failed.", Texts(window));
             Assert.NotNull(ButtonNamed(window, "Tell the lead to fix it"));
 
+            // A decision the worker named but Planwharf or the lead already answered is not asked again.
+            var answered = SampleState.Finished();
+            ((JsonArray)answered["projects"]![0]!["results"]!).Add(JsonNode.Parse("""{ "subTaskId": "s2", "status": "COMPLETE", "summary": "Covered time zones.\nNeeds your decision: keep the sample charts? | suggestion: yes | breaks: no" }""")!);
+            window.Show(answered);
+            window.UpdateLayout();
+            Assert.DoesNotContain("Needs your decision", Texts(window));
+            Assert.Contains("Try the result in the project folder.", Texts(window));
+
+            // An open decision is answered on the card itself, with buttons, not by pasting it into the chat.
             var decided = SampleState.Finished();
-            ((JsonArray)decided["projects"]![0]!["results"]!).Add(JsonNode.Parse("""{ "subTaskId": "s2", "status": "COMPLETE", "summary": "Covered time zones.\nNeeds your decision: keep the sample charts?" }""")!);
+            decided["projects"]![0]!["openDecisions"] = JsonNode.Parse("""[{ "id": "d1", "text": "Keep the sample charts?", "suggestion": "Keep them" }]""");
             window.Show(decided);
             window.UpdateLayout();
-            Assert.Contains("Answer the open decision to proceed.", Texts(window));
-            Assert.Contains(Texts(window), text => text.Contains("keep the sample charts?"));
-            Assert.NotNull(ButtonNamed(window, "Answer decision"));
+            Assert.Contains("Answer the decision below to go on.", Texts(window));
+            Assert.Contains("Keep the sample charts?", Texts(window));
+            Assert.Contains("Suggestion: Keep them", Texts(window));
+            Assert.NotNull(ButtonNamed(window, "Yes"));
+            Assert.NotNull(ButtonNamed(window, "No"));
+            Assert.NotNull(ButtonNamed(window, "Let the lead decide"));
+            Assert.Null(ButtonNamed(window, "Answer decision"));
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void The_top_bar_has_no_pull_requests_button()
+    {
+        var window = new MainWindow("v0.2.24");
+        window.Show();
+        try
+        {
+            window.Show(SampleState.Finished());
+            window.UpdateLayout();
+            Assert.NotNull(ButtonNamed(window, "Decisions"));
+            Assert.Null(ButtonNamed(window, "Pull requests"));
         }
         finally { window.Close(); }
     }

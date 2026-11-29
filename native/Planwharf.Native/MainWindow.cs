@@ -41,7 +41,7 @@ public sealed partial class MainWindow : Window
     readonly TextBlock now = new() { FontSize = 12, Foreground = Palette.Muted, Margin = new Thickness(0, 0, 0, 8) };
     readonly TextBlock sideTitle = new() { FontSize = 17, FontWeight = FontWeight.Bold, Foreground = Palette.Text, VerticalAlignment = VerticalAlignment.Center };
     // The panels on the right, as in the chat page.
-    static (string Mode, string Label, string Icon)[] Panels => [("team", Strings.T("Team"), "team"), ("progress", Strings.T("Progress"), "progress"), ("usage", Strings.T("Usage"), "usage"), ("files", Strings.T("Files"), "file"), ("pulls", Strings.T("Pull requests"), "git"), ("decisions", Strings.T("Decisions"), "check"), ("settings", Strings.T("Settings"), "settings")];
+    static (string Mode, string Label, string Icon)[] Panels => [("team", Strings.T("Team"), "team"), ("progress", Strings.T("Progress"), "progress"), ("usage", Strings.T("Usage"), "usage"), ("files", Strings.T("Files"), "file"), ("decisions", Strings.T("Decisions"), "check"), ("settings", Strings.T("Settings"), "settings")];
     readonly Dictionary<string, ToggleButton> sideButtons = Panels.ToDictionary(panel => panel.Mode, panel => { var tab = Look.Tab(panel.Label, panel.Icon); tab.Margin = new Thickness(6, 0, 0, 0); return tab; });
     readonly Dictionary<string, (JsonNode? Json, string? Error)> repoRaw = new();
     readonly StackPanel side = new() { Spacing = 10, Margin = new Thickness(16) };
@@ -476,9 +476,10 @@ public sealed partial class MainWindow : Window
             panel.Children.Add(Line(doesItWorkText, doesItWorkColor, 14, FontWeight.SemiBold));
 
             // --- Line 3: What to do now + button ---
-            var decisions = ProjectViews.Decisions(work.Results);
+            // Only decisions still open in the engine: one the lead or Planwharf already answered is not asked again.
+            var decisions = work.OpenDecisions;
             string whatNowText;
-            Button whatNowButton;
+            Button? whatNowButton;
             var folder = Str(work.Row?["folder"]);
 
             if (problems.Count > 0 || verifyStep?.Status is "failed" or "blocked")
@@ -493,13 +494,8 @@ public sealed partial class MainWindow : Window
             }
             else if (decisions.Count > 0)
             {
-                whatNowText = Strings.T("Answer the open decision to proceed.");
-                whatNowButton = Look.Button(Strings.T("Answer decision"), "alert", Look.Kind.Small);
-                whatNowButton.Click += (_, _) =>
-                {
-                    input.Text = decisions[0];
-                    input.Focus();
-                };
+                whatNowText = decisions.Count == 1 ? Strings.T("Answer the decision below to go on.") : Strings.T("Answer the decisions below to go on.");
+                whatNowButton = null;
             }
             else if (card.Repo is { Git: true } repo && repo.Ahead > 0)
             {
@@ -529,18 +525,12 @@ public sealed partial class MainWindow : Window
 
             var line3 = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
             line3.Children.Add(new TextBlock { Text = whatNowText, Foreground = Palette.Text, FontSize = 14, VerticalAlignment = VerticalAlignment.Center });
-            line3.Children.Add(whatNowButton);
+            if (whatNowButton != null) line3.Children.Add(whatNowButton);
             panel.Children.Add(line3);
+            if (decisions.Count > 0) panel.Children.Add(DecisionBox(decisions));
 
             // --- Details fold closed by default ---
             var details = new StackPanel { Spacing = 8 };
-
-            if (decisions.Count > 0)
-            {
-                var asks = new StackPanel { Spacing = 3, Children = { Line(Strings.T("Needs your decision"), Palette.Warn, 14, FontWeight.SemiBold) } };
-                foreach (var decision in decisions) asks.Children.Add(Line("• " + decision, Palette.Text, 14));
-                details.Children.Add(new Border { Background = Palette.WarnSoft, CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 8), Child = asks });
-            }
 
             foreach (var step in work.Steps) details.Children.Add(StepRow(step, team, editable: false));
 
@@ -578,12 +568,7 @@ public sealed partial class MainWindow : Window
         else
         {
             panel.Children.Add(Line(stopped && work.NextAction.Length > 0 ? work.NextAction : work.Title));
-            if (stopped && ProjectViews.Decisions(work.Results) is { Count: > 0 } decisions)
-            {
-                var asks = new StackPanel { Spacing = 3, Children = { Line(Strings.T("Needs your decision"), Palette.Warn, 14, FontWeight.SemiBold) } };
-                foreach (var decision in decisions) asks.Children.Add(Line("• " + decision, Palette.Text, 14));
-                panel.Children.Add(new Border { Background = Palette.WarnSoft, CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 8), Child = asks });
-            }
+            if (stopped && !proposal && work.OpenDecisions.Count > 0) panel.Children.Add(DecisionBox(work.OpenDecisions));
             if (card.Summary.Count > 0) panel.Children.Add(List(Strings.T("Summary"), card.Summary));
             if (!proposal)
             {
@@ -704,6 +689,14 @@ public sealed partial class MainWindow : Window
         return panel;
     }
 
+
+    // Open decisions with their answer buttons, where the owner sees them (not folded away, not pasted into the chat).
+    Control DecisionBox(IReadOnlyList<(string Id, string Text, string Suggestion)> decisions)
+    {
+        var asks = new StackPanel { Spacing = 8, Children = { Line(Strings.T("Needs your decision"), Palette.Warn, 14, FontWeight.SemiBold) } };
+        foreach (var decision in decisions) asks.Children.Add(DecisionCard(decision.Id, decision.Text, decision.Suggestion));
+        return new Border { Background = Palette.WarnSoft, CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 8), Child = asks };
+    }
 
     Control DecisionCard(string id, string text, string suggestion = "")
     {

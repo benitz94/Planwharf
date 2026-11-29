@@ -158,7 +158,7 @@ test('a step limited to some files is told that failing tests outside them are n
   assert.match(source, /Tests or checks that fail outside your scope are not yours to fix: if your own work is done and its tests pass, finish with status COMPLETE/);
 });
 
-test('a lead that sends finished work back three times stops the crew; accepting it ends the work', async () => {
+test('a lead that sends finished work back twice stops the crew; accepting it ends the work', async () => {
   const run = harness({
     // Every step finishes; a note keeps the review from accepting it without the lead.
     worker: info => ({ status: 'COMPLETE', summary: 'Done by ' + info.worker.id, filesChanged: ['src/x.cs'], blockers: ['The owner still has to run it on Windows.'] }),
@@ -168,7 +168,7 @@ test('a lead that sends finished work back three times stops the crew; accepting
     const view = await until(view => view.autonomy?.[projectId]?.stopReason);
     const timeline = view.execution.timeline.filter(event => event.projectId === projectId).map(event => event.type + ' ' + event.summary);
     assert.equal(view.autonomy[projectId].stopReason, 'REVIEW_LOOP', JSON.stringify(timeline));
-    assert.equal(view.execution.megaTasks.filter(mega => mega.projectId === projectId).length, 3, 'three works, then the stop');
+    assert.equal(view.execution.megaTasks.filter(mega => mega.projectId === projectId).length, 2, 'two works, then the stop');
     assert.match(run.asks.find(info => /current MegaTask finished/.test(info.question)).question, /do not send finished work back: if everything else is met, set done to true/);
     const inbox = await api('/api/decisions');
     const decision = inbox.open.find(item => item.projectId === projectId);

@@ -46,7 +46,6 @@ public class PullPanelWindowTests
             window.OpenSide("pulls");
             window.ShowPullRequests(JsonNode.Parse(Payload)!);
             window.UpdateLayout();
-            Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(), block => block.Text == "Pull requests");
             Assert.DoesNotContain(window.GetVisualDescendants().OfType<Button>(), button =>
                 button.GetVisualDescendants().OfType<TextBlock>().Any(block => block.Text == "Check PRs"));
             Assert.True(Has(window, "#12 Add the chart"));
