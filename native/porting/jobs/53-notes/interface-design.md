@@ -44,7 +44,7 @@ Match `server.cjs`'s FIFO single-writer transaction: serialize the same mutation
 
 ## Choice and startup
 
-In `App.OnFrameworkInitializationCompleted`, after `Prefs.Load`, one `EngineFactory` resolves the folder via `ServerHost.ResolveDataFolder`, creates the selected connection and starts it before passing a `PlanwharfApi` built from it to `MainWindow.Connect`. Dispose that single connection on shutdown, including the existing process-exit path. A test constructs either connection with its own temporary data folder and injected fake providers, clock, processes and network; it must not use the owner's notebook. The choice takes effect only on a full app restart, not a window restyle. There is no fallback to Node if C# fails: show the error and keep the selected preference, so a failed test is visible and the owner can choose Node on the next start.
+In `App.OnFrameworkInitializationCompleted`, after `Prefs.Load`, one `EngineFactory` resolves the folder via `ServerHost.ResolveDataFolder`, creates the selected connection and starts it before passing a `PlanwharfApi` built from it to `MainWindow.Connect`. Dispose that single connection on shutdown, including the existing process-exit path. A test constructs either connection with its own temporary data folder and injected fake providers, clock, processes and network; it must not use the owner's notebook. The choice takes effect only on a full app restart, not a window restyle. After each engine change, restart Planwharf, confirm the active engine, and verify saved work before continuing or resuming. There is no fallback to Node if C# fails: show the error and keep the selected preference, so a failed test is visible and the owner can choose Node on the next start.
 
 Place the choice inside the existing closed-by-default **Advanced settings** section. Proposed exact labels:
 
@@ -79,9 +79,17 @@ On switching from Node, finish the clean shutdown and wait for the actual owner 
 
 ## Switching while work is active
 
+Owner-visible restart sequence, which rounds 2 and 9 of the owner test follow. The shutdown and lock steps below happen during that restart. They are not a live engine swap in the open window.
+
+While work or a reply is running, refuse the change. Do not restart, and do not change the active engine.
+After Stop has saved the work, choosing an engine saves the next start only. It does not change the engine that is running.
+After each engine change, restart Planwharf, confirm the active engine, and verify saved work before continuing or resuming.
+Resume is not automatic. The owner presses Resume only after that check.
+A confirm-stop-and-switch while work is running is not this rule. Cancel it. The active engine stays unchanged. Do not restart.
+
 Refuse the change while any project has running work, research, a spawned worker or other active background work, or while a chat request is in flight. Show: “Work or a reply is still running. Stop the work or wait for the reply, then change the engine.” Do not automatically stop, kill, transfer or resume anything. A worker remains with its original engine until the owner uses the normal Stop action and it has actually exited; a pending question remains recorded and unanswered for the other engine; an in-flight chat completes or is cancelled through the existing chat action before a switch. Recheck all projects and processes immediately before saving the choice and quiesce new dispatch, timers and incoming requests through shutdown, so a stale screen snapshot cannot start work during the transition. If the check or shutdown is uncertain, refuse the switch. This avoids pretending that two implementations can adopt a live worker or an unfinished reply.
 
-Stopped work is not automatically resumed. The owner may use the existing Resume action after restart, including the existing confirmation if files or plan changed. Safe resume requires a durably saved stopped checkpoint and complete notebook and attempt records, no old worker still running or able to write, all queued writes finished, matching project and worktree identities and accessible files, and the existing plan/version and file-change checks passing or the owner explicitly confirming changes where the normal flow permits. An unanswered question and its identity, context and answer state must survive intact; never invent an answer. If any prerequisite is missing, keep work stopped and explain the failure.
+Stopped work is not automatically resumed. After each engine change, restart Planwharf, confirm the active engine, and verify saved work before continuing or resuming. The owner may use the existing Resume action only after that check, including the existing confirmation if files or plan changed. Safe resume requires a durably saved stopped checkpoint and complete notebook and attempt records, no old worker still running or able to write, all queued writes finished, matching project and worktree identities and accessible files, and the existing plan/version and file-change checks passing or the owner explicitly confirming changes where the normal flow permits. An unanswered question and its identity, context and answer state must survive intact; never invent an answer. If any prerequisite is missing, keep work stopped and explain the failure.
 
 ## Comparison
 

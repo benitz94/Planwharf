@@ -440,8 +440,9 @@ installation and remains the everyday choice.
 Read the preference once during startup, after `Prefs.Load` and before creating
 the `PlanwharfApi` passed to `MainWindow.Connect`. A choice does not restyle the
 current window: save it, show the restart message, and apply it only after a
-full clean restart. Show the test warning when C# is selected or active and
-show the active engine and which engine is actually running. If saving the preference fails, report
+full clean restart. After each engine change, restart Planwharf, confirm the active engine, and verify saved work before continuing or resuming.
+Show the test warning when C# is selected or active and
+show the active engine and which engine is actually running. The saved next-start choice can differ from the engine that is running; the active engine is the one the owner confirms after restart. If saving the preference fails, report
 the failure and do not claim that the choice was saved. If the selected engine
 fails to start, show that error, keep the preference, and do not silently fall
 back to Node; the owner can choose Node for the next start.
@@ -481,11 +482,19 @@ Implement this switch rule:
 3. Fail closed on a timeout, changed ownership, uncertain identity, or a live
    lock. Never delete a live lock or kill an unrelated process. Show: “Planwharf
    is already using this data. Close the other Planwharf and try again.”
-4. Start the selected side only after ownership is released. Stopped work is
-   not resumed automatically; after restart the owner uses Resume, with the
-   normal plan/version and changed-files confirmation. The notebook, question,
-   attempt and checkpoint records must remain intact so Resume continues from
-   the saved point.
+4. The selected side starts only when the owner restarts and ownership is
+   released. Stopped work is not resumed automatically. The owner presses Resume
+   only after the check below, with the normal plan/version and changed-files
+   confirmation. The notebook, question, attempt and checkpoint records must
+   remain intact so that later Resume continues from the saved point.
+
+Owner-visible restart sequence, which rounds 2 and 9 follow:
+
+While work or a reply is running, refuse the change. Do not restart, and do not change the active engine.
+After Stop has saved the work, choosing an engine saves the next start only. It does not change the engine that is running.
+After each engine change, restart Planwharf, confirm the active engine, and verify saved work before continuing or resuming.
+Resume is not automatic. The owner presses Resume only after that check.
+A confirm-stop-and-switch while work is running is not this rule. Cancel it. The active engine stays unchanged. Do not restart.
 
 ## The owner's test (job 55)
 
@@ -516,16 +525,29 @@ either “Welcome aboard, captain” or the project list.
 
 Write down the number of projects, the open project, one line of its last chat,
 and whether Resume or Let the crew do it is showing. Open Settings and find
-Engine, in Advanced settings if necessary. Choose **C# (test)** and read the
-warning. Check the same project, chat line and button. Choose **Node (default)**,
-check again, then choose C# (test) once more and leave it selected for the next
-rounds. The same projects, chat and past work must remain on both sides.
+Engine, in Advanced settings if necessary. Read the active engine before any
+change. Node is the first-time default. After each engine change, restart Planwharf, confirm the active engine, and verify saved work before continuing or resuming.
 
-- [ ] Success: both choices open, Node is the first-time default, and no work
-  disappears.
-- [ ] Failure: the choice will not stick, one side will not open, or any
-  project, chat line or Resume button vanishes. Screenshot Settings and the
-  project list before and after each choice; copy the warning.
+Choose **C# (test)** and read the warning. The running engine has not changed.
+Restart Planwharf: quit, confirm, and open it again. Confirm the active engine
+is C# (test). A saved next-start choice is not enough. Verify saved work before
+continuing or resuming. The same project, chat line and button must match.
+
+Choose **Node (default)**. Restart Planwharf. Confirm the active engine is Node
+(default). Verify saved work before continuing or resuming.
+
+Choose **C# (test)** again. Restart Planwharf. Confirm the active engine is
+C# (test). Verify saved work before continuing or resuming. Only then leave
+C# (test) as the active engine. The same projects, chat and past work must
+remain on both sides.
+
+- [ ] Success: after each engine change you restarted, confirmed the active
+  engine, and verified saved work before continuing. Node is the first-time
+  default, and no work disappears.
+- [ ] Failure: you continued before the restart, the active-engine check, or
+  the saved-work check. The choice will not stick, one side will not open, or
+  any project, chat line or Resume button vanishes. Screenshot Settings and
+  the project list after each restart; copy the warning.
 
 ### Round 3 — Team, accounts and quota
 
@@ -612,31 +634,46 @@ not set up” and skip it.
 
 ### Round 9 — refuse an active engine switch
 
-On C# (test), start the small goal until Crew at work is visible. Open Settings
-and try Node (default). The change must be refused with a work-still-running
-message and C# must remain active. Press Stop the crew and wait for Resume.
-Only then choose Node (default), check that the project and chat remain, choose
-C# (test) again, and press Resume. This is a stop-then-switch rule; the app
-must not silently stop work for the owner.
+On C# (test), start the small goal until Crew at work is visible. Confirm the
+active engine is C# (test). Open Settings and try to choose Node (default).
+The change must be refused with a work-still-running message, and the active
+engine must stay C# (test). Do not restart. A confirm-stop-and-switch while work is running is not this rule. Cancel it. The active engine stays unchanged. The choice must not stick. Press
+Stop the crew and wait until Resume is showing. Do not press Resume yet.
+After each engine change, restart Planwharf, confirm the active engine, and verify saved work before continuing or resuming.
 
-- [ ] Success: the active switch is refused, no work is lost, and Resume works
-  after the saved work is opened on the other side.
-- [ ] Failure: the engine changes while work runs, work vanishes or doubles,
-  or Resume fails. Screenshot Settings beside Crew at work and copy the message.
+Choose **Node (default)**. The running engine is still C# until you restart.
+Restart Planwharf. Confirm the active engine is Node (default). Verify saved work before continuing or resuming. The project, chat and Resume must remain.
+
+Choose **C# (test)** again. Restart Planwharf. Confirm the active engine is
+C# (test). Verify saved work before continuing or resuming. Only then
+Press **Resume**. Resume is not automatic. The app must not silently stop
+work for the owner.
+
+- [ ] Success: the active switch is refused and you did not restart for it.
+  After each engine change you restarted, confirmed the active engine, and
+  verified saved work before continuing or resuming. No work is lost, and
+  Resume works on the engine you confirmed.
+- [ ] Failure: the engine changes while work runs, you continued or pressed
+  Resume before the restart, the active-engine check, or the saved-work check,
+  work vanishes or doubles, or Resume fails. Screenshot Settings beside Crew
+  at work and copy the message.
 
 When any round fails, send the round number (and the program for Round 4), the
 exact on-screen words, the whole-window and panel screenshots, the work notes
 opened through Progress → Work plan, whether the engine was C# (test) or Node,
 and what was clicked last. Each failure becomes a job in the work list before
 before job 56, then the owner repeats the test. Passing means the same projects, chat,
-attempts and stopped work survive switching back to Node (default).
+attempts and stopped work survive switching back to Node (default). Passing
+also requires the owner-visible restart sequence: after each engine change,
+restart Planwharf, confirm the active engine, and verify saved work before
+continuing or resuming.
 
 ## Check
 
 Job 53 itself checks only the finished sheet and its evidence:
 
 ```text
-node --test engine/job53-sheet.test.cjs engine/job53-notes.test.cjs
+node --test engine/job53-sheet.test.cjs engine/job53-notes.test.cjs engine/job53-owner-restart.test.cjs
 git diff --check origin/main
 ```
 
