@@ -490,4 +490,4 @@ before Job 43 acceptance; no cross-platform CI result is claimed.
 | A pull request fix wrote its progress into the project's chat and Progress instead of the Pull requests panel, and when it gave up it did not say why the other models were left out | #242 |
 | Job 51 looped: each step stopped on tests outside its own files, the lead split the same parts again, and since files changed each round the crew never counted it as no progress | #249 |
 | Job 52 went round in circles: every work finished, and the lead's review sent it back for evidence the crew could not produce (an owner test, CI on other systems) | #252 |
-| Fix on a pull request never fixed a failing check: the model got only the check names and a `gh run view --log-failed` that fails with no terminal. Planwharf now reads each failing log and gives the model the lines that name the failure | #? |
+| Fix on a pull request never fixed a failing check: the model got only the check names and a `gh run view --log-failed` that fails with no terminal. Planwharf now reads each failing log and gives the model the lines that name the failure | #253 |
