@@ -49,7 +49,7 @@ test('the composition root still has one state, the execution bridge, and projec
   }
 });
 
-test('the progress notes record the review, the branch deviation, and the linker exception', () => {
+test('the progress log records the review, the branch deviation, and the linker exception', () => {
   const progress = read('docs/BUILT-WITH-PLANWHARF.md');
   const section = progress.split('## Job 52 composition root, waiting for review')[1].split('## Job 51 port complete')[0];
   assert.match(section, /Independent review of `3e28720f2465d247ee7d66d93c6575ad04f047df` by grok-4\.7: Approved, 0 blocking issues/);
@@ -59,8 +59,5 @@ test('the progress notes record the review, the branch deviation, and the linker
   assert.match(section, /844 passed, 0 failed/);
   assert.match(section, /No toolchain was installed/);
   assert.doesNotMatch(section, /Native AOT publish (passed|succeeded)/i);
-  const next = read('docs/NEXT-WORK.md');
-  assert.match(next, /Independent review by grok-4\.7 at `3e28720`/);
-  assert.match(next, /port\/52-composition-root/);
-  assert.match(read('native/porting/PLAN.md'), /independent review by grok-4\.7 at `3e28720`/);
+  // The work list and PLAN.md change when the job is merged: they are not locked here.
 });
