@@ -70,6 +70,67 @@ public sealed class PrCheck(PrCommand? command = null)
         }
         return result;
     }
+    // The failing checks with the GitHub Actions job that ran each, so their logs can be read.
+    public static JsonArray FailingJobs(JsonNode? rollup)
+    {
+        var result = new JsonArray();
+        foreach (var check in Checks(rollup).Where(check => Red.Contains(Conclusion(check)) && !NotRun.Contains(Conclusion(check))))
+        {
+            var name = Field(check, "name");
+            name = (name.Length == 0 ? Field(check, "context") : name).Trim();
+            if (name.Length == 0) continue;
+            var url = Field(check, "detailsUrl");
+            if (url.Length == 0) url = Field(check, "targetUrl");
+            var match = Regex.Match(url, @"/job/(\d+)", RegexOptions.ECMAScript);
+            result.Add((JsonNode)new JsonObject { ["name"] = name, ["jobId"] = match.Success ? match.Groups[1].Value : null });
+        }
+        return result;
+    }
+
+    // The lines of a failed log that name the failure, with the few lines after each (where test runners
+    // print what was expected and what came). Passing tests are left out even when their name says "fail".
+    static readonly Regex FailureLine = new(@"\b(fail(s|ed|ure|ing)?|errors?|not ok|assert\w*|expected|exception|panic)\b|✖|##\[error\]", RegexOptions.ECMAScript | RegexOptions.IgnoreCase);
+    // A fetch that lists branches named fix/failing-... is not a failure either.
+    static readonly Regex PassingLine = new(@"^\s*(passed\b|pass\b|ok \d|✔|\*?\s*\[new (branch|tag)\]|[+-]?\s*[0-9a-f]{7,}\.\.[0-9a-f]{7,}\s)", RegexOptions.ECMAScript | RegexOptions.IgnoreCase);
+    static readonly Regex ZeroLine = new(@"^\W*(fail|error)s?\s*[:=]?\s*0\b", RegexOptions.ECMAScript | RegexOptions.IgnoreCase);
+    public static string FailureExcerpt(string? log, int maxLines = 60, int maxChars = 6000)
+    {
+        // `gh run view --log-failed` starts each line with the job and step names, then a timestamp.
+        var lines = Regex.Split(log ?? "", "\r?\n").Select(line => Regex.Replace(Regex.Replace(line, "^[^\t]*\t[^\t]*\t", ""),
+            @"^\uFEFF?\d{4}-\d\d-\d\dT[\d:.]+Z ?", "").TrimEnd()).ToArray();
+        var keep = new SortedSet<int>();
+        for (var index = 0; index < lines.Length; index++)
+        {
+            var line = lines[index];
+            if (!FailureLine.IsMatch(line) || PassingLine.IsMatch(line) || ZeroLine.IsMatch(line)) continue;
+            for (var next = index; next < Math.Min(lines.Length, index + 5); next++) keep.Add(next);
+        }
+        var picked = new List<string>();
+        int size = 0, last = -2;
+        foreach (var index in keep)
+        {
+            var line = (index > last + 1 && picked.Count > 0 ? "...\n" : "") + lines[index];
+            if (picked.Count >= maxLines || size + line.Length > maxChars) { picked.Add("... (cut; read the whole log)"); break; }
+            picked.Add(line); size += line.Length + 1; last = index;
+        }
+        return string.Join("\n", picked).Trim();
+    }
+
+    // Read the log of each failing check (four at most) so the model is told what failed, not only its name.
+    public async Task<JsonArray> ReadFailingLogs(string folder, JsonNode? jobs)
+    {
+        var result = new JsonArray();
+        foreach (var job in Checks(jobs).Take(4))
+        {
+            var name = Field(job, "name");
+            var jobId = Field(job, "jobId");
+            if (jobId.Length == 0) { result.Add((JsonNode)new JsonObject { ["name"] = name, ["jobId"] = null, ["excerpt"] = "" }); continue; }
+            var read = await Run(folder, "gh", "run", "view", "--job", jobId, "--log-failed");
+            result.Add((JsonNode)new JsonObject { ["name"] = name, ["jobId"] = jobId, ["excerpt"] = read.Status == 0 ? FailureExcerpt(read.Stdout) : "" });
+        }
+        return result;
+    }
+
     static JsonObject Error(string reason) => new() { ["ok"] = false, ["reason"] = reason };
     static string FirstLine(string text) => Regex.Split(text.Trim(), "\r?\n")[0];
     static JsonArray Lines(string text)
@@ -135,8 +196,12 @@ public sealed class PrCheck(PrCommand? command = null)
         if (baseBranch.Length == 0) baseBranch = "main";
         static bool Valid(string text) => Regex.IsMatch(text, @"^[A-Za-z0-9][A-Za-z0-9._/-]*$", RegexOptions.ECMAScript);
         if (!Valid(branch) || !Valid(baseBranch)) return Error("The pull request branch has an unusual name.");
-        var prepared = await PrepareWorktree(folder, branch, baseBranch, FailingNames(((JsonObject)pr)["statusCheckRollup"]), worktree);
-        if (prepared["ok"]?.ToString() == "true") prepared["notRun"] = NotRunChecks(((JsonObject)pr)["statusCheckRollup"]);
+        var rollup = ((JsonObject)pr)["statusCheckRollup"];
+        var failing = FailingNames(rollup);
+        var prepared = await PrepareWorktree(folder, branch, baseBranch, failing, worktree);
+        if (prepared["ok"]?.ToString() != "true") return prepared;
+        prepared["notRun"] = NotRunChecks(rollup);
+        prepared["logs"] = failing.Length > 0 ? await ReadFailingLogs(folder, FailingJobs(rollup)) : new JsonArray();
         return prepared;
     }
 

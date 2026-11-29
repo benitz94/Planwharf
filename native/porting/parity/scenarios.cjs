@@ -307,12 +307,18 @@ for (const mode of ['create', 'existing-branch', 'reuse', 'occupied', 'invalid-i
   });
 }
 
-for (const mode of ['list', 'malformed-list', 'list-failure', 'resolve-clean', 'resolve-conflict', 'prepare', 'closed', 'unusual-branch', 'fetch-failure', 'rerun', 'finish-noop', 'push-refused', 'push-success', 'markers']) {
+for (const mode of ['list', 'malformed-list', 'list-failure', 'resolve-clean', 'resolve-conflict', 'prepare', 'closed', 'unusual-branch', 'fetch-failure', 'rerun', 'finish-noop', 'push-refused', 'push-success', 'markers', 'prepare-failing-logs']) {
   scenario('pr-check', mode, { mode }, async ({ root, exchange }) => {
     const worktree = path.join(root, 'repair é'), branch = 'feature', base = 'main';
     fs.mkdirSync(worktree);
     const pr = { headRefName: branch, baseRefName: base, mergeable: mode === 'resolve-conflict' ? 'CONFLICTING' : 'MERGEABLE', state: mode === 'closed' ? 'CLOSED' : 'OPEN', statusCheckRollup: [] };
     if (mode === 'unusual-branch') pr.headRefName = '--bad';
+    // Red checks: the log of each job is read, one cannot be read, and a commit status has no job.
+    if (mode === 'prepare-failing-logs') pr.statusCheckRollup = [
+      { name: 'build (macos-latest, osx-arm64)', conclusion: 'FAILURE', detailsUrl: 'https://github.com/o/r/actions/runs/7/job/42' },
+      { name: 'offline', conclusion: 'FAILURE', detailsUrl: 'https://github.com/o/r/actions/runs/7/job/43' },
+      { context: 'ci/circleci', state: 'ERROR', targetUrl: 'https://circleci.com/x' },
+      { name: 'linux', conclusion: 'CANCELLED', detailsUrl: 'https://github.com/o/r/actions/runs/8/job/44' }];
     let script;
     if (mode.includes('list')) script = [{ args: ['pr', 'list', '--state', 'open', '--json', 'number,title,mergeable,headRefName,statusCheckRollup,url'], status: mode === 'list-failure' ? 1 : 0, stderr: 'Synthetic failure', stdout: mode === 'malformed-list' ? '{' : JSON.stringify([{ number: 7, title: 'Fixture', ...pr }]) }];
     else if (mode.startsWith('resolve')) {
@@ -330,6 +336,9 @@ for (const mode of ['list', 'malformed-list', 'list-failure', 'resolve-clean', '
       if (!['closed', 'unusual-branch'].includes(mode)) {
         script.push({ args: ['fetch', 'origin', '+refs/heads/feature:refs/remotes/origin/feature', '+refs/heads/main:refs/remotes/origin/main'], status: mode === 'fetch-failure' ? 1 : 0 });
         if (mode !== 'fetch-failure') script.push({ args: ['worktree', 'add', '--detach', worktree, 'origin/feature'] }, { args: ['rev-parse', 'HEAD'], stdout: 'before' }, { args: ['merge', 'origin/main', '--no-edit'] });
+        if (mode === 'prepare-failing-logs') script.push(
+          { args: ['run', 'view', '--job', '42', '--log-failed'], stdout: 'mac\tRun tests\t2026-11-29T08:14:29.7338550Z  * [new branch] fix/failing -> origin/fix/failing\nmac\tRun tests\t2026-11-29T08:14:29.7338550Z   Passed A_failed_fix_is_shown\nmac\tRun tests\t2026-11-29T08:14:29.7338550Z   Failed Inspection_refuses [10 ms]\nmac\tRun tests\t2026-11-29T08:14:29.7338550Z Expected: "/var/x"\nmac\tRun tests\t2026-11-29T08:14:29.7338550Z Actual:   "/private/var/x"\na\nb\nc\nd\n\u2139 fail 0\n##[error]Process completed with exit code 1.' },
+          { args: ['run', 'view', '--job', '43', '--log-failed'], status: 1, stderr: 'HTTP 404' });
       }
     }
     const fake = commands(exchange, script), api = sandbox(root, { builtins: { child_process: fake } }).load('pr-check.cjs');
@@ -425,6 +434,8 @@ function verify(module, rows) {
     assert.equal(get('push-refused').result.kept, true);
     assert.equal(get('push-success').result.changed, true);
     assert.equal(get('finish-noop').result.changed, false);
+    assert.deepEqual(get('prepare-failing-logs').result.logs.map(log => log.jobId), ['42', '43', null]);
+    assert.match(get('prepare-failing-logs').result.logs[0].excerpt, /private\/var/);
   } else if (module === 'execution') {
     assert.deepEqual(get('helpers-and-no-verdict-matrix').result.plans, ['retry-same', 'switch', 'stop']);
     assert.ok(get('helpers-and-no-verdict-matrix').result.delivered[0]);

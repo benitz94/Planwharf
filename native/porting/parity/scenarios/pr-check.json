@@ -363,7 +363,8 @@
         "before": "before",
         "conflicts": [],
         "failing": [],
-        "notRun": []
+        "notRun": [],
+        "logs": []
       }
     },
     {
@@ -890,6 +891,173 @@
       "result": {
         "ok": false,
         "reason": "Conflict markers are left in: bad.txt."
+      }
+    },
+    {
+      "name": "prepare-failing-logs",
+      "input": {
+        "mode": "prepare-failing-logs"
+      },
+      "requests": [
+        {
+          "kind": "process",
+          "command": "gh",
+          "args": [
+            "pr",
+            "view",
+            "7",
+            "--json",
+            "headRefName,baseRefName,mergeable,statusCheckRollup,state"
+          ],
+          "cwd": "<ROOT>"
+        },
+        {
+          "kind": "process",
+          "command": "git",
+          "args": [
+            "fetch",
+            "origin",
+            "+refs/heads/feature:refs/remotes/origin/feature",
+            "+refs/heads/main:refs/remotes/origin/main"
+          ],
+          "cwd": "<ROOT>"
+        },
+        {
+          "kind": "process",
+          "command": "git",
+          "args": [
+            "worktree",
+            "add",
+            "--detach",
+            "<ROOT>/repair é",
+            "origin/feature"
+          ],
+          "cwd": "<ROOT>"
+        },
+        {
+          "kind": "process",
+          "command": "git",
+          "args": [
+            "rev-parse",
+            "HEAD"
+          ],
+          "cwd": "<ROOT>/repair é"
+        },
+        {
+          "kind": "process",
+          "command": "git",
+          "args": [
+            "merge",
+            "origin/main",
+            "--no-edit"
+          ],
+          "cwd": "<ROOT>/repair é"
+        },
+        {
+          "kind": "process",
+          "command": "gh",
+          "args": [
+            "run",
+            "view",
+            "--job",
+            "42",
+            "--log-failed"
+          ],
+          "cwd": "<ROOT>"
+        },
+        {
+          "kind": "process",
+          "command": "gh",
+          "args": [
+            "run",
+            "view",
+            "--job",
+            "43",
+            "--log-failed"
+          ],
+          "cwd": "<ROOT>"
+        }
+      ],
+      "replies": [
+        {
+          "status": 0,
+          "stdout": "{\"headRefName\":\"feature\",\"baseRefName\":\"main\",\"mergeable\":\"MERGEABLE\",\"state\":\"OPEN\",\"statusCheckRollup\":[{\"name\":\"build (macos-latest, osx-arm64)\",\"conclusion\":\"FAILURE\",\"detailsUrl\":\"https://github.com/o/r/actions/runs/7/job/42\"},{\"name\":\"offline\",\"conclusion\":\"FAILURE\",\"detailsUrl\":\"https://github.com/o/r/actions/runs/7/job/43\"},{\"context\":\"ci/circleci\",\"state\":\"ERROR\",\"targetUrl\":\"https://circleci.com/x\"},{\"name\":\"linux\",\"conclusion\":\"CANCELLED\",\"detailsUrl\":\"https://github.com/o/r/actions/runs/8/job/44\"}]}",
+          "stderr": ""
+        },
+        {
+          "status": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "status": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "status": 0,
+          "stdout": "before",
+          "stderr": ""
+        },
+        {
+          "status": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "status": 0,
+          "stdout": "mac\tRun tests\t2026-11-29T08:14:29.7338550Z  * [new branch] fix/failing -> origin/fix/failing\nmac\tRun tests\t2026-11-29T08:14:29.7338550Z   Passed A_failed_fix_is_shown\nmac\tRun tests\t2026-11-29T08:14:29.7338550Z   Failed Inspection_refuses [10 ms]\nmac\tRun tests\t2026-11-29T08:14:29.7338550Z Expected: \"/var/x\"\nmac\tRun tests\t2026-11-29T08:14:29.7338550Z Actual:   \"/private/var/x\"\na\nb\nc\nd\nℹ fail 0\n##[error]Process completed with exit code 1.",
+          "stderr": ""
+        },
+        {
+          "status": 1,
+          "stdout": "",
+          "stderr": "HTTP 404"
+        }
+      ],
+      "events": [],
+      "fileEffects": [
+        {
+          "operation": "mkdir",
+          "path": "<ROOT>",
+          "ok": true
+        }
+      ],
+      "effects": {},
+      "result": {
+        "ok": true,
+        "branch": "feature",
+        "base": "main",
+        "before": "before",
+        "conflicts": [],
+        "failing": [
+          "build (macos-latest, osx-arm64)",
+          "offline",
+          "ci/circleci"
+        ],
+        "notRun": [
+          {
+            "name": "linux",
+            "runId": "8"
+          }
+        ],
+        "logs": [
+          {
+            "name": "build (macos-latest, osx-arm64)",
+            "jobId": "42",
+            "excerpt": "Failed Inspection_refuses [10 ms]\nExpected: \"/var/x\"\nActual:   \"/private/var/x\"\na\nb\nc\n...\n##[error]Process completed with exit code 1."
+          },
+          {
+            "name": "offline",
+            "jobId": "43",
+            "excerpt": ""
+          },
+          {
+            "name": "ci/circleci",
+            "jobId": null,
+            "excerpt": ""
+          }
+        ]
       }
     },
     {

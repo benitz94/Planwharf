@@ -4655,6 +4655,20 @@ Orchestrator: ${turn.answer}`).join('\n\n').slice(-24000);
   // model under its limit resolves what is left (conflicts, failing checks); the engine checks the result
   // and pushes to the same branch, so the same pull request updates. The chat shows a line when it starts
   // and one when it ends.
+  // What the fix model is told about red checks: the lines of each log that name the failure (Planwharf
+  // reads them; a model run with no terminal cannot use `gh run view` without a job id), how to read a
+  // whole log, and that a check on another operating system may not fail on this computer.
+  function failingChecksWork(number, fix) {
+    const here = { win32: 'Windows', darwin: 'macOS', linux: 'Linux' }[process.platform] || process.platform;
+    const parts = [`These checks fail on the pull request: ${fix.failing.join(', ')}.`];
+    for (const log of fix.logs || []) {
+      if (log.excerpt) parts.push(`Planwharf read the log of ${log.name}. The lines that name the failure:\n\`\`\`\n${log.excerpt}\n\`\`\`\nThe whole log: \`gh run view --job ${log.jobId} --log-failed\`.`);
+      else if (log.jobId) parts.push(`Planwharf could not read the log of ${log.name}: try \`gh run view --job ${log.jobId} --log-failed\`.`);
+      else parts.push(`${log.name} is not a GitHub Actions job: read it with \`gh pr checks ${number}\`.`);
+    }
+    parts.push(`Reproduce each failure on this computer (${here}), fix the cause (not the test, unless the test is wrong), and commit. A check that runs on another operating system can fail for a reason that does not show here, for example a temporary path compared before it is resolved (on macOS /var is a link to /private/var): find the cause in the code and the log, fix it, and say in your answer which check you could not run here.`);
+    return parts.join('\n\n');
+  }
   async function fixPullRequest(projectId, number) {
     if (!dir || typeof opts.spawnWorker !== 'function') return { ok: false, reason: 'Background fixes need the engine data folder.' };
     if (!Number.isInteger(number) || number <= 0) return { ok: false, reason: 'Pull request number required.' };
@@ -4744,7 +4758,7 @@ Orchestrator: ${turn.answer}`).join('\n\n').slice(-24000);
         say('PR_FIX_STARTED', started);
         const work = [];
         if (fix.conflicts.length) work.push(`The merge of origin/${fix.base} into this branch stopped on conflicts in: ${fix.conflicts.join(', ')}. Resolve each conflict keeping what both sides meant (the branch's own work and what ${fix.base} added since), remove every conflict marker, and finish the merge with git add and git commit --no-edit.`);
-        if (fix.failing.length) work.push(`These checks fail on the pull request: ${fix.failing.join(', ')}. Read their logs with \`gh pr checks ${number}\` and \`gh run view --log-failed\`, reproduce the failure locally, fix the cause (not the test, unless the test is wrong), and commit.`);
+        if (fix.failing.length) work.push(failingChecksWork(number, fix));
         work.push('Run the project\'s own checks before you finish. Commit on this branch; do not push, do not create branches, do not open pull requests: Planwharf pushes when you are done.');
         const results = path.join(dir, 'pr-fixes', projectId, fixId, String(attempt));
         fs.mkdirSync(results, { recursive: true });
