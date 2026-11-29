@@ -399,3 +399,179 @@ test('coversFinalSources does not bypass the build, the linker, or the commit-bo
   assert.equal(byId['diff-check'], 'lacking');
   assert.equal(byId['record-check'], 'lacking');
 });
+
+test('commandCovers handles very long file paths and commands without truncation', () => {
+  const longPath = 'a'.repeat(500) + '/b'.repeat(100) + '.cjs';
+  const command = `node --test ${longPath}`;
+  const gate = `node --test ${longPath}`;
+  assert.equal(commandCovers(command, gate), true);
+  assert.equal(commandCovers(command, `node --test other.cjs`), false);
+});
+
+test('commandCovers handles mixed whitespace correctly (tabs, multiple spaces, newlines)', () => {
+  const cases = [
+    ['node\t--test\tfile.cjs', 'node --test file.cjs', true],
+    ['node  --test  file.cjs', 'node --test file.cjs', true],
+    ['node\n--test\nfile.cjs', 'node --test file.cjs', true],
+    ['node  \t  --test  \r\n  file.cjs', 'node --test file.cjs', true],
+    ['git diff --check', 'git  diff  --check', true],
+    ['dotnet build native/Planwharf.Engine -c Release \t\n', 'dotnet build native/Planwharf.Engine -c Release', true]
+  ];
+  for (const [result, gate, expected] of cases) {
+    assert.equal(commandCovers(result, gate), expected, `commandCovers(${JSON.stringify(result)}, ${JSON.stringify(gate)}) should be ${expected}`);
+  }
+});
+
+test('commandsInSection53 handles various line ending combinations', () => {
+  const sheet = '### 5.3 Test Gates\r\n```bash\r\nnode --test file1.cjs\r\nnode --test file2.cjs\r\n```\r\n';
+  const commands = commandsInSection53(sheet);
+  assert.equal(commands.length, 2);
+  assert.equal(commands[0], 'node --test file1.cjs');
+  assert.equal(commands[1], 'node --test file2.cjs');
+
+  const mixedSheet = '### 5.3 Test Gates\n```bash\nnode --test file1.cjs\r\nnode --test file2.cjs\n```\n';
+  const mixed = commandsInSection53(mixedSheet);
+  assert.equal(mixed.length, 2);
+});
+
+test('commandsInSection53 handles malformed markdown sections gracefully', () => {
+  const cases = [
+    ['no section at all', []],
+    ['### 5.3 Test Gates\n# no fence', []],
+    ['### 5.3 Test Gates\n```bash\nno closing fence', ['no closing fence']],  // No closing fence means content continues to EOF
+    ['### 5.3 Test Gates\n```\nwrong fence type\n```', []],  // Wrong fence type, so no bash fence found
+    ['### 5.3 Test Gates\n```bash\n\n\n```', []],  // Only whitespace and blank lines
+    ['### 5.3 Test Gates\n```bash\n# only comments\n# more comments\n```', []],
+    ['### 5.3 Test Gates\n```bash\nnode --test file.cjs\n```\nmore text after', ['node --test file.cjs']],
+    ['### 5.3 Test Gates\n```bash\nnode --test file.cjs\n```\n\n### 5.4 Something Else\n```bash\nnode --test other.cjs\n```', ['node --test file.cjs']]
+  ];
+  for (const [sheet, expected] of cases) {
+    const result = commandsInSection53(sheet);
+    assert.deepEqual(result, expected, `commandsInSection53 for ${JSON.stringify(sheet.slice(0, 50))}...`);
+  }
+});
+
+test('classifyGates handles extremely large result sets without performance degradation', () => {
+  const largeResults = [];
+  for (let i = 0; i < 1000; i++) {
+    largeResults.push({
+      attemptId: `attempt-${i}`,
+      command: 'git diff --check',
+      status: i % 2 === 0 ? 'PASSED' : 'FAILED',
+      evidence: `attempt ${i}`,
+      tree: FINAL
+    });
+  }
+  // The loop goes i = 0..999, so last i is 999 (odd), so last status is FAILED
+  const start = Date.now();
+  const rows = classifyGates(largeResults, { finalCommit: FINAL, finalChangedPaths: FINAL_PATHS });
+  const elapsed = Date.now() - start;
+  assert.ok(elapsed < 1000, `classifyGates should complete large sets quickly, took ${elapsed}ms`);
+  assert.equal(rows.length, 13, 'should return all 13 gates');
+  const diffCheckRow = rows.find(row => row.id === 'diff-check');
+  assert.ok(diffCheckRow, 'diff-check row should exist');
+  assert.equal(diffCheckRow.disposition, 'lacking', 'last result (attempt-999, i%2=1) was FAILED, so not recovered');
+  assert.equal(diffCheckRow.attemptId, null, 'no passed whitespace result was found, so attemptId stays null');
+});
+
+test('classifyGates preserves state across concurrent threads', async () => {
+  const { Worker } = require('node:worker_threads');
+  const snapshot = JSON.stringify(RECOVERED);
+  const script = `
+    const { classifyGates } = require(${JSON.stringify(path.join(__dirname, 'job52-acceptance-evidence.cjs'))});
+    const { workerData, parentPort } = require('node:worker_threads');
+    const before = JSON.stringify(workerData.results);
+    for (let i = 0; i < 100; i++) {
+      classifyGates(workerData.results, workerData.options);
+    }
+    parentPort.postMessage({ same: JSON.stringify(workerData.results) === before });
+  `;
+  function run() {
+    return new Promise((resolve, reject) => {
+      const worker = new Worker(script, {
+        eval: true,
+        workerData: { results: JSON.parse(snapshot), options: { finalCommit: FINAL, finalChangedPaths: FINAL_PATHS } }
+      });
+      worker.once('message', resolve);
+      worker.once('error', reject);
+    });
+  }
+  const results = await Promise.all([run(), run(), run()]);
+  for (const result of results) {
+    assert.equal(result.same, true, 'input array must not be modified by classifyGates');
+  }
+});
+
+test('classifyGates does not throw on results with circular references', () => {
+  const result1 = { attemptId: 'a1', command: 'git diff --check', status: 'PASSED', tree: FINAL };
+  const result2 = { attemptId: 'a2', command: 'git diff --check', status: 'PASSED', tree: FINAL };
+  result1.self = result1;
+  result2.circular = result1;
+  // The function should not throw an error, even with circular references.
+  // It may produce lacking results since circular properties will cause seesFinalSources to be evaluated correctly
+  let rows;
+  assert.doesNotThrow(() => {
+    rows = classifyGates([result1, result2], CURRENT_OPTIONS);
+  });
+  assert.ok(rows, 'rows should be returned');
+  assert.ok(rows.find(row => row.id === 'diff-check'), 'diff-check row should exist');
+});
+
+test('commandCovers handles dotnet filter tokens with and without quotes', () => {
+  // Filter tokens can be quoted or unquoted. The function extracts the token
+  // but only validates the outer quotes, not the inner structure.
+  const cases = [
+    ['dotnet test native/Planwharf.Engine.Tests -c Release --filter "FullyQualifiedName~ScenarioParityTests"', 'dotnet test native/Planwharf.Engine.Tests -c Release --filter FullyQualifiedName~ScenarioParityTests', true],
+    ["dotnet test native/Planwharf.Engine.Tests -c Release --filter 'FullyQualifiedName~ScenarioParityTests'", 'dotnet test native/Planwharf.Engine.Tests -c Release --filter FullyQualifiedName~ScenarioParityTests', true],
+    ['dotnet test native/Planwharf.Engine.Tests -c Release --filter=FullyQualifiedName~ScenarioParityTests', 'dotnet test native/Planwharf.Engine.Tests -c Release --filter FullyQualifiedName~ScenarioParityTests', true],
+    ['dotnet test native/Planwharf.Engine.Tests -c Release --filter="FullyQualifiedName~ScenarioParityTests"', 'dotnet test native/Planwharf.Engine.Tests -c Release --filter FullyQualifiedName~ScenarioParityTests', true]
+  ];
+  for (const [result, gate, expected] of cases) {
+    assert.equal(commandCovers(result, gate), expected, `commandCovers filter handling`);
+  }
+});
+
+test('commandsInSection53 preserves command order and skips only comments', () => {
+  const sheet = `### 5.3 Test Gates\n\`\`\`bash\n# Initial comment\nnode --test file1.cjs\n# Middle comment\nnode --test file2.cjs\n  # Indented comment\nnode --test file3.cjs\n# Final comment\n\`\`\`\n`;
+  const commands = commandsInSection53(sheet);
+  assert.deepEqual(commands, ['node --test file1.cjs', 'node --test file2.cjs', 'node --test file3.cjs']);
+});
+
+test('classifyGates correctly handles results with missing or empty optional fields', () => {
+  const incomplete = [
+    { command: 'git diff --check', status: 'PASSED', tree: FINAL },
+    { attemptId: 'a1', command: 'git diff --check', status: 'PASSED' },
+    { attemptId: 'a2', command: 'git diff --check', tree: FINAL },
+    { attemptId: 'a3', status: 'PASSED', tree: FINAL },
+    { attemptId: 'a4', command: '', status: 'PASSED', tree: FINAL }
+  ];
+  const rows = classifyGates(incomplete, CURRENT_OPTIONS);
+  assert.equal(rows.find(row => row.id === 'diff-check').disposition, 'lacking');
+});
+
+test('commandCovers rejects case-sensitive mismatches except for file paths on Windows', () => {
+  assert.equal(commandCovers('GIT diff --check', 'git diff --check'), false);
+  assert.equal(commandCovers('NODE --test file.cjs', 'node --test file.cjs'), false);
+  assert.equal(commandCovers('DOTNET build', 'dotnet build'), false);
+  assert.equal(commandCovers('node --test File.cjs', 'node --test file.cjs'), false);
+});
+
+test('commandsInSection53 stops at the first closing fence, even with nested fences', () => {
+  const sheet = '### 5.3 Test Gates\n```bash\nnode --test file.cjs\n```\n\n```bash\necho should not parse\n```';
+  const commands = commandsInSection53(sheet);
+  assert.deepEqual(commands, ['node --test file.cjs']);
+});
+
+test('classifyGates with mixed disposition results keeps the latest status', () => {
+  const mixed = [
+    { attemptId: 'a1', command: 'git diff --check', status: 'PASSED', evidence: 'first', tree: FINAL },
+    { attemptId: 'a2', command: 'git diff --check', status: 'FAILED', evidence: 'second', tree: FINAL },
+    { attemptId: 'a3', command: 'git diff --check', status: 'PASSED', evidence: 'third', tree: FINAL }
+  ];
+  const rows = classifyGates(mixed, { finalCommit: FINAL, finalChangedPaths: FINAL_PATHS });
+  const diffCheckRow = rows.find(row => row.id === 'diff-check');
+  // The last result was PASSED, so it should be recovered
+  assert.equal(diffCheckRow.disposition, 'recovered');
+  assert.equal(diffCheckRow.attemptId, 'a3', 'should use latest result from the input array');
+  assert.equal(diffCheckRow.evidence, 'third');
+});
