@@ -1,0 +1,537 @@
+// Port of the createOrchestrator cases of engine/lifecycle.test.cjs, engine/worker-snapshot.test.cjs,
+// engine/parallel-projects.test.cjs, engine/activity-sessions.test.cjs, engine/project-tools.test.cjs,
+// engine/repository.test.cjs, engine/step-outcomes.test.cjs, engine/worker-containment.test.cjs and
+// engine/app-updates.test.cjs that the Job 52 composition root owns.
+using System.Text.Json.Nodes;
+using Planwharf.Engine;
+using Xunit;
+
+namespace Planwharf.Engine.Tests;
+
+public sealed class OrchestratorTests
+{
+    static string Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : "";
+
+    static JsonArray FixtureModels() => new(new JsonObject
+    {
+        ["id"] = "fixture", ["provider"] = "codex", ["cli"] = "gpt-6-luna", ["label"] = "Fixture",
+        ["enabled"] = true, ["available"] = true, ["cost"] = 1, ["limit"] = 100
+    });
+
+    // A deterministic world: a temp folder, a fixed clock, fake process liveness and an in-memory worker.
+    sealed class Harness : IDisposable
+    {
+        public string Dir { get; }
+        public List<string> Projects { get; } = [];
+        public int ExecutionVersion { get; set; } = 2;
+        // The folder facts the engine sees: the test decides them, never the computer.
+        public List<string> Names { get; } = [];
+        public HashSet<int> Live { get; } = [];
+        public bool KillAllowed { get; set; } = true;
+        public int Ticks { get; private set; }
+        public Orchestrator Orchestra { get; }
+        public List<JsonObject> Spawned { get; } = [];
+
+        public Harness(IEnumerable<string>? projects = null, bool withDir = true, Action<JsonObject>? seed = null)
+        {
+            Dir = Path.Combine(Path.GetTempPath(), "planwharf-orchestrator-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Dir);
+            Projects.AddRange(projects ?? ["alpha"]);
+            Orchestra = Orchestrator.Create(new OrchestratorOptions
+            {
+                Dir = withDir ? Dir : null,
+                Phase2 = true,
+                SessionId = "session-1",
+                Now = () => "2026-01-0" + (++Ticks % 9 + 1) + "T00:00:00.000Z",
+                ReadPlan = _ => Task.FromResult(Plan()),
+                Attempts = AttemptEngine.Create(Path.Combine(Dir, "attempts")),
+                Models = FixtureModels(),
+                InspectFolder = _ => new JsonObject
+                {
+                    ["git"] = false, ["dirty"] = new JsonArray(), ["fileCount"] = Names.Count,
+                    ["names"] = new JsonArray([.. Names.Select(name => (JsonNode?)JsonValue.Create(name))])
+                },
+                IsProcessAlive = pid => Live.Contains(pid),
+                KillWorker = pid => KillAllowed && Live.Remove(pid),
+                SpawnWorker = info => { var pid = 1000 + Live.Count; Live.Add(pid); Spawned.Add(info); return new JsonObject { ["pid"] = pid }; }
+            });
+            seed?.Invoke(Orchestra.Store);
+        }
+
+        public NotebookPlan Plan() => new([.. Projects.Select(id => new NotebookProject(id, id, Dir,
+            Revisions: [new NotebookRevision("Build it", Id: "1")],
+            Tasks: [new NotebookTask("job-" + id, "Isolated task", "Fixture", "running", "1", ExecutionVersion)]))]);
+
+        public JsonObject Item(string projectId) => new()
+        {
+            ["project"] = new JsonObject { ["id"] = projectId, ["name"] = projectId, ["folder"] = Dir },
+            ["revisions"] = new JsonArray(new JsonObject { ["id"] = 1, ["direction"] = "Build it" })
+        };
+
+        public JsonObject Job(string projectId) => new()
+        {
+            ["id"] = "job-" + projectId, ["title"] = "Isolated task", ["detail"] = "Fixture",
+            ["revision_id"] = 1, ["kind"] = "implementation", ["executionVersion"] = 2
+        };
+
+        public static JsonObject Part() => new() { ["slice"] = "Build", ["modelId"] = "fixture" };
+
+        // Propose, approve and advance one MegaTask through the one bridge the root created.
+        public JsonObject StartWork(string projectId)
+        {
+            var item = Item(projectId);
+            var job = Job(projectId);
+            var mega = Orchestra.Bridge.Propose(item, job, [Part()]);
+            Orchestra.Bridge.Approve(projectId, Text(mega["id"]));
+            Orchestra.Bridge.Advance(item, job, [Part()]);
+            return mega;
+        }
+
+        public void Dispose()
+        {
+            try { Directory.Delete(Dir, true); } catch (IOException) { /* the folder is already gone */ }
+            catch (UnauthorizedAccessException) { /* a worker log is still held */ }
+        }
+    }
+
+    [Fact]
+    public void Creation_wires_all_five_parts_and_the_bridge_over_one_store()
+    {
+        using var world = new Harness();
+        var orchestra = world.Orchestra;
+
+        // The bridge is built on the very store OrchestratorState loaded: one store, no split brain.
+        Assert.Same(orchestra.Store, orchestra.Bridge.Options.Store);
+        Assert.Same(orchestra.State.Store, orchestra.Store);
+
+        // OrchestratorTeamModels answers for the roster and the lead.
+        var roster = orchestra.Roster();
+        Assert.Equal("fixture", Text(Assert.IsType<JsonObject>(Assert.Single(roster))["id"]));
+
+        // OrchestratorLeadQuestions answers for the docs of the inspected folder.
+        world.Names.Add("README.md");
+        world.Names.Add("notes.txt");
+        Assert.Equal(["README.md"], orchestra.DocsFor(world.Dir));
+
+        // OrchestratorOrderParsing supplies the checkpoint words the root paints with.
+        var row = orchestra.EntryRow("alpha");
+        row["checkpoint"] = new JsonObject { ["reason"] = "stop" };
+        orchestra.CorePaintCheckpoint(row, "alpha", "Isolated task");
+        Assert.Equal("checkpointed", Text(row["status"]));
+        Assert.Equal("Stopped alpha · Isolated task. Checkpoint saved.", Text(row["doing"]));
+
+        // OrchestratorState owns the step and the pipeline of that row.
+        Assert.Equal("watch", OrchestratorState.StepOf(row));
+    }
+
+    [Fact]
+    public void Orchestrator_json_is_written_only_by_the_state_part_and_survives_a_reload()
+    {
+        using var world = new Harness();
+        var file = Path.Combine(world.Dir, "orchestrator.json");
+        Assert.False(File.Exists(file));
+
+        world.Orchestra.Note("alpha", "A note of the lead.");
+        world.Orchestra.Persist();
+        Assert.True(File.Exists(file));
+        Assert.Equal(file, world.Orchestra.State.StateFile);
+
+        var reloaded = OrchestratorState.Load(world.Dir, new OrchestratorStateCollaborators());
+        var log = Assert.IsType<JsonArray>(reloaded.EntryRow("alpha")["log"]);
+        Assert.Equal("A note of the lead.", Text(log[0]!["text"]));
+    }
+
+    [Fact]
+    public void Durable_rows_through_the_bridge_and_through_state_are_the_same_object()
+    {
+        using var world = new Harness();
+        var orchestra = world.Orchestra;
+
+        var fromState = orchestra.State.EntryRow("alpha");
+        var fromRoot = orchestra.EntryRow("alpha");
+        var fromBridge = orchestra.Bridge.Options.RowFor("alpha", null);
+        Assert.Same(fromState, fromRoot);
+        Assert.Same(fromState, fromBridge);
+
+        // A research row with the asked MegaTask wins over the project row, and is still one object.
+        var research = new JsonObject { ["id"] = "r1", ["projectId"] = "alpha", ["megaTaskId"] = "MT-1", ["status"] = "watching" };
+        ((JsonArray)orchestra.Store["researches"]!).Add(research);
+        Assert.Same(research, orchestra.Bridge.Options.RowFor("alpha", "MT-1"));
+        Assert.Same(research, orchestra.RowFor("alpha", "MT-1"));
+        Assert.Same(fromState, orchestra.RowFor("alpha", "MT-2"));
+
+        // A note taken through the root is visible on the row the bridge holds: no copy was made.
+        orchestra.Note("alpha", "Shared row.");
+        Assert.Equal("Shared row.", Text((fromBridge["log"] as JsonArray)![0]!["text"]));
+    }
+
+    [Fact]
+    public async Task Stopping_project_A_leaves_project_B_token_gate_and_row_untouched()
+    {
+        using var world = new Harness(["alpha", "beta"]);
+        var orchestra = world.Orchestra;
+
+        var alphaToken = orchestra.NewAskToken("alpha");
+        var betaToken = orchestra.NewAskToken("beta");
+        var alphaCancellation = orchestra.AskCancellation("alpha");
+        var betaCancellation = orchestra.AskCancellation("beta");
+        orchestra.Note("beta", "Beta keeps working.");
+
+        orchestra.CancelAsk("alpha");
+
+        Assert.False(orchestra.AskCurrent(alphaToken));
+        Assert.True(alphaCancellation.IsCancellationRequested);
+        Assert.True(orchestra.AskCurrent(betaToken));
+        Assert.False(betaCancellation.IsCancellationRequested);
+        Assert.Equal("Beta keeps working.", Text((orchestra.EntryRow("beta")["log"] as JsonArray)![0]!["text"]));
+        Assert.Empty(orchestra.EntryRow("alpha")["log"] as JsonArray ?? []);
+
+        // Beta's gate is free while alpha's is held: different projects run fully in parallel.
+        var betaRan = false;
+        await orchestra.WithProjectGateAsync("alpha", async () =>
+        {
+            var beta = orchestra.WithProjectGateAsync("beta", () => { betaRan = true; return Task.CompletedTask; });
+            Assert.Same(beta, await Task.WhenAny(beta, Task.Delay(TimeSpan.FromSeconds(5))));
+            await beta;
+        });
+        Assert.True(betaRan);
+    }
+
+    [Fact]
+    public async Task Orders_of_one_project_run_one_after_another()
+    {
+        using var world = new Harness();
+        var orchestra = world.Orchestra;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var order = new List<string>();
+        // The first order holds the gate in its own flow; the second is a different order of the project.
+        var holder = Task.Run(() => orchestra.WithProjectGateAsync("alpha", async () =>
+        {
+            order.Add("first");
+            entered.SetResult();
+            await release.Task;
+        }));
+        await entered.Task;
+        var second = orchestra.WithProjectGateAsync("alpha", () => { order.Add("second"); return Task.CompletedTask; });
+        Assert.NotSame(second, await Task.WhenAny(second, Task.Delay(TimeSpan.FromMilliseconds(250))));
+        Assert.Equal(["first"], order);
+        release.SetResult();
+        await holder;
+        Assert.Same(second, await Task.WhenAny(second, Task.Delay(TimeSpan.FromSeconds(5))));
+        await second;
+        Assert.Equal(["first", "second"], order);
+
+        // Re-entering the same project's gate inside its own order does not deadlock.
+        var nested = await orchestra.WithProjectGateAsync("alpha", () =>
+            orchestra.WithProjectGateAsync("alpha", () => Task.FromResult(orchestra.HoldsProjectGate("alpha"))));
+        Assert.True(nested);
+        Assert.False(orchestra.HoldsProjectGate("alpha"));
+    }
+
+    [Fact]
+    public void The_project_context_is_the_flow_s_own_and_leaves_no_trace()
+    {
+        using var world = new Harness(["alpha", "beta"]);
+        var orchestra = world.Orchestra;
+        Assert.Null(orchestra.CurrentProjectId);
+        var inside = orchestra.WithTeam("alpha", () => orchestra.CurrentProjectId);
+        Assert.Equal("alpha", inside);
+        Assert.Null(orchestra.CurrentProjectId);
+
+        ((JsonObject)orchestra.Store["savingModes"]!)["beta"] = "ultra-safe";
+        Assert.Equal("normal", orchestra.SavingModeOf("alpha"));
+        Assert.Equal("ultra-safe", orchestra.SavingModeOf("beta"));
+        Assert.Equal("plan", orchestra.ChatModeOf("alpha"));
+    }
+
+    [Fact]
+    public async Task Snapshot_refreshes_research_and_tick_persists_the_store()
+    {
+        using var world = new Harness();
+        var orchestra = world.Orchestra;
+        ((JsonArray)orchestra.Store["researches"]!).Add(new JsonObject
+        {
+            ["id"] = "r1", ["projectId"] = "alpha", ["status"] = "watching", ["pid"] = 4242
+        });
+
+        var snapshot = await orchestra.SnapshotAsync("alpha");
+        Assert.Equal("alpha", Assert.Single(snapshot.Projects).Id);
+        // A watched research whose process is gone is refreshed before the view is built.
+        Assert.Equal("failed", Text(((JsonArray)orchestra.Store["researches"]!)[0]!["status"]));
+
+        await orchestra.TickAsync("alpha");
+        var stored = JsonNode.Parse(File.ReadAllText(Path.Combine(world.Dir, "orchestrator.json")))!.AsObject();
+        Assert.Equal("failed", Text(stored["researches"]![0]!["status"]));
+        var sessions = stored["sessions"]!.AsArray();
+        Assert.Equal("session-1", Text(sessions[sessions.Count - 1]!["id"]));
+    }
+
+    [Fact]
+    public async Task Activity_session_page_refuses_an_unknown_project_and_an_invalid_page()
+    {
+        using var world = new Harness();
+        var orchestra = world.Orchestra;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => orchestra.ActivitySessionPageAsync("ghost"));
+        Assert.Equal("Invalid activity session page.",
+            (await Assert.ThrowsAsync<InvalidOperationException>(() => orchestra.ActivitySessionPageAsync("alpha", -1))).Message);
+        var page = await orchestra.ActivitySessionPageAsync("alpha");
+        Assert.Equal("alpha", page.ProjectId);
+        Assert.Equal(0, page.Offset);
+        Assert.Empty(page.Sessions);
+    }
+
+    [Fact]
+    public async Task Inspect_repository_keeps_the_repository_and_the_facts_on_the_project_row()
+    {
+        using var world = new Harness();
+        var orchestra = world.Orchestra;
+        world.Names.Add("README.md");
+
+        var missing = await orchestra.InspectRepositoryAsync("ghost");
+        Assert.False(missing.Ok);
+        Assert.Equal("project not found", missing.Reason);
+
+        var result = await orchestra.InspectRepositoryAsync("alpha");
+        Assert.True(result.Ok);
+        var row = orchestra.EntryRow("alpha");
+        Assert.Equal(ScenarioParityTests.RealRootForTests(world.Dir), Text(row["repository"]!["folder"]));
+        Assert.Equal(1, row["facts"]!["fileCount"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public void Step_outcomes_come_from_the_engine_folder_and_nowhere_else()
+    {
+        using var withoutDir = new Harness(withDir: false);
+        Assert.Empty(withoutDir.Orchestra.StepOutcomes());
+
+        using var world = new Harness();
+        Assert.Empty(world.Orchestra.StepOutcomes());
+        StepOutcomes.AppendStepOutcome(world.Dir, new JsonObject
+        {
+            ["subTaskId"] = "MT-1-ST-01", ["status"] = "COMPLETE", ["role"] = "worker",
+            ["model"] = "fixture", ["at"] = "2026-01-01T00:00:00.000Z"
+        });
+        Assert.Single(world.Orchestra.StepOutcomes());
+    }
+
+    [Fact]
+    public void Pid_for_an_attempt_reads_the_project_row_then_the_research_rows()
+    {
+        using var world = new Harness();
+        var orchestra = world.Orchestra;
+        Assert.Null(orchestra.PidFor(null));
+        Assert.Null(orchestra.PidFor(new JsonObject()));
+
+        var row = orchestra.EntryRow("alpha");
+        row["attemptId"] = "attempt-1";
+        row["workerPid"] = 0;
+        // JavaScript returns null for a pid of 0: an unclaimed worker is not a process.
+        Assert.Null(orchestra.PidFor(new JsonObject { ["id"] = "attempt-1" }));
+        row["workerPid"] = 777;
+        Assert.Equal(777, orchestra.PidFor(new JsonObject { ["id"] = "attempt-1" }));
+
+        ((JsonArray)orchestra.Store["researches"]!).Add(new JsonObject { ["attemptId"] = "attempt-2", ["pid"] = 999 });
+        Assert.Equal(999, orchestra.PidFor(new JsonObject { ["id"] = "attempt-2" }));
+        Assert.Null(orchestra.PidFor(new JsonObject { ["id"] = "attempt-3" }));
+    }
+
+    [Fact]
+    public void Restore_imported_and_the_execution_view_share_the_one_durable_execution()
+    {
+        using var world = new Harness();
+        var orchestra = world.Orchestra;
+        var imported = new JsonObject
+        {
+            ["megaTasks"] = new JsonArray(new JsonObject
+            {
+                ["id"] = "MT-imported", ["projectId"] = "alpha", ["title"] = "Imported", ["status"] = "COMPLETE"
+            }),
+            ["subTasks"] = new JsonArray(), ["results"] = new JsonArray(),
+            ["checkpoints"] = new JsonArray(), ["timeline"] = new JsonArray()
+        };
+        var restored = orchestra.RestoreImported("alpha", imported);
+        Assert.True(restored["ok"]!.GetValue<bool>());
+        Assert.Equal("MT-imported", Text(restored["execution"]!["megaTasks"]![0]!["id"]));
+        Assert.Equal("MT-imported", Text(orchestra.ExecutionView("alpha")["megaTasks"]![0]!["id"]));
+        // The view is built from the one store the bridge and the state share.
+        Assert.Equal("MT-imported", Text(orchestra.Store["execution"]!["megaTasks"]![0]!["id"]));
+    }
+
+    [Fact]
+    public async Task Two_active_projects_checkpoint_durably_and_an_unkillable_worker_blocks_the_update()
+    {
+        using var world = new Harness(["one", "two"]);
+        var orchestra = world.Orchestra;
+        foreach (var projectId in world.Projects) world.StartWork(projectId);
+        Assert.Equal(2, world.Live.Count);
+
+        world.KillAllowed = false;
+        var blocked = await Assert.ThrowsAsync<InvalidOperationException>(() => orchestra.CheckpointForUpdateAsync());
+        Assert.StartsWith("Checkpoint failed: ", blocked.Message);
+        Assert.Equal(2, world.Live.Count);
+
+        world.KillAllowed = true;
+        Assert.True((await orchestra.CheckpointForUpdateAsync())["ok"]!.GetValue<bool>());
+        Assert.Empty(world.Live);
+        foreach (var projectId in world.Projects)
+        {
+            var durable = orchestra.ExecutionView(projectId);
+            Assert.NotEmpty(durable["checkpoints"]!.AsArray());
+            Assert.Equal("PAUSED", Text(durable["megaTasks"]![0]!["status"]));
+            // The paused work is the one the bridge painted on the shared row.
+            Assert.Equal(Text(durable["megaTasks"]![0]!["id"]), Text(orchestra.EntryRow(projectId)["megaTaskId"]));
+        }
+        var stored = JsonNode.Parse(File.ReadAllText(Path.Combine(world.Dir, "orchestrator.json")))!.AsObject();
+        Assert.True(stored["execution"]!["checkpoints"]!.AsArray().Count >= 2);
+    }
+
+    [Fact]
+    public void Stopping_the_work_of_one_project_leaves_the_other_project_s_workers_alive()
+    {
+        using var world = new Harness(["one", "two"]);
+        var orchestra = world.Orchestra;
+        var first = world.StartWork("one");
+        var second = world.StartWork("two");
+        Assert.Equal(2, world.Live.Count);
+
+        orchestra.Bridge.Stop(world.Item("one"), world.Job("one"), Text(first["id"]));
+
+        Assert.Single(world.Live);
+        Assert.Equal("PAUSED", Text(orchestra.ExecutionView("one")["megaTasks"]![0]!["status"]));
+        Assert.Equal("RUNNING", Text(orchestra.ExecutionView("two")["megaTasks"]![0]!["status"]));
+        Assert.Equal(Text(second["id"]), Text(orchestra.EntryRow("two")["megaTaskId"]));
+        // Each project's snapshot sees only its own work.
+        Assert.Single(orchestra.ExecutionView("one")["megaTasks"]!.AsArray());
+        Assert.Single(orchestra.ExecutionView("two")["megaTasks"]!.AsArray());
+    }
+
+    [Fact]
+    public async Task Shutdown_stops_watched_research_and_leaves_every_other_row_alone()
+    {
+        using var world = new Harness(["one", "two"]);
+        var orchestra = world.Orchestra;
+        world.Live.Add(5150);
+        ((JsonArray)orchestra.Store["researches"]!).Add(new JsonObject
+        {
+            ["id"] = "r1", ["projectId"] = "one", ["status"] = "watching", ["pid"] = 5150, ["alive"] = true
+        });
+        ((JsonArray)orchestra.Store["researches"]!).Add(new JsonObject
+        {
+            ["id"] = "r2", ["projectId"] = "two", ["status"] = "complete", ["reason"] = "historical"
+        });
+
+        await orchestra.ShutdownAsync();
+
+        var researches = (JsonArray)orchestra.Store["researches"]!;
+        Assert.Equal("checkpointed", Text(researches[0]!["status"]));
+        Assert.Equal("Notebook shutdown; research evidence preserved.", Text(researches[0]!["reason"]));
+        // A finished research keeps its own status and reason across the shutdown.
+        Assert.Equal("complete", Text(researches[1]!["status"]));
+        Assert.Equal("historical", Text(researches[1]!["reason"]));
+        Assert.True(orchestra.IsShuttingDown);
+        Assert.True(File.Exists(Path.Combine(world.Dir, "orchestrator.json")));
+    }
+
+    [Fact]
+    public async Task Shutdown_checkpoints_a_watching_project_without_the_notebook()
+    {
+        using var world = new Harness();
+        world.ExecutionVersion = 1;
+        var orchestra = world.Orchestra;
+        var row = orchestra.EntryRow("alpha");
+        row["status"] = "watching";
+        row["jobId"] = "job-alpha";
+        row["jobTitle"] = "Isolated task";
+        row["workerPid"] = 4100;
+        world.Live.Add(4100);
+        // Legacy work (no executionVersion 2 MegaTask) is checkpointed by the root itself.
+        await orchestra.ShutdownAsync();
+
+        Assert.Equal("checkpointed", Text(row["status"]));
+        Assert.Equal("Stopped. Checkpoint saved.", Text(row["workerActivity"]));
+        Assert.Equal("Resume from checkpoint", Text(row["waitingFor"]));
+        Assert.Equal("shutdown", Text(row["checkpoint"]!["reason"]));
+        Assert.Empty(world.Live);
+        Assert.True(File.Exists(Path.Combine(world.Dir, "checkpoints", "alpha.json")));
+    }
+
+    [Fact]
+    public void Inspection_refuses_a_folder_that_is_not_a_linked_project_folder()
+    {
+        using var world = new Harness();
+        var orchestra = world.Orchestra;
+        Assert.Equal("Relink a real local project folder before inspection.",
+            Text(orchestra.Inspect(null)["error"]));
+        Assert.Equal("Relink a real local project folder before inspection.",
+            Text(orchestra.Inspect("not-an-absolute-path")["error"]));
+        Assert.Equal("Relink a real local project folder before inspection.",
+            Text(orchestra.Inspect(Path.Combine(world.Dir, "missing"))["error"]));
+
+        var facts = orchestra.Inspect(world.Dir);
+        Assert.Null(facts["error"]);
+        Assert.Equal(ScenarioParityTests.RealRootForTests(world.Dir), Text(facts["folder"]));
+        Assert.Empty(orchestra.DocsFor(Path.Combine(world.Dir, "missing")));
+    }
+
+    [Fact]
+    public void A_part_may_install_its_own_bridge_decisions_without_editing_the_core()
+    {
+        using var world = new Harness();
+        var orchestra = world.Orchestra;
+        var sub = new JsonObject { ["id"] = "MT-1-ST-01", ["megaTaskId"] = "MT-1", ["type"] = "IMPLEMENTATION" };
+        var worker = Assert.IsType<JsonObject>(orchestra.Roster()[0]);
+
+        // Without a hook the core's own default answers, exactly as the JavaScript bridge does.
+        Assert.True(orchestra.Bridge.Options.WorkerEligible!(worker, sub));
+
+        var asked = 0;
+        orchestra.InstallBridgeHooks(new OrchestratorBridgeHooks
+        {
+            WorkerEligible = (_, _) => { asked++; return false; },
+            ResolveWorker = (_, _) => null
+        });
+        Assert.False(orchestra.Bridge.Options.WorkerEligible!(worker, sub));
+        Assert.Equal(1, asked);
+        Assert.Null(orchestra.Bridge.Options.ResolveWorker!(worker, sub));
+    }
+
+    [Fact]
+    public void Quota_limits_follow_the_model_then_its_company_then_the_general_setting()
+    {
+        using var world = new Harness();
+        var orchestra = world.Orchestra;
+        var model = Assert.IsType<JsonObject>(orchestra.Roster()[0]);
+        var pool = Text(model["quotaPoolId"]) is { Length: > 0 } own ? own : Text(model["plan"]);
+
+        Assert.Equal("general", orchestra.CoreLimitSource(model));
+        var general = orchestra.CoreLimitText(model);
+
+        orchestra.Store["poolLimits"] = new JsonObject { [pool] = new JsonObject { ["fiveHourPercent"] = 40, ["weeklyPercent"] = 40 } };
+        Assert.Equal("company", orchestra.CoreLimitSource(model));
+        Assert.Equal("40%", orchestra.CoreLimitText(model));
+
+        orchestra.Store["quotaLimits"] = new JsonObject { ["fixture"] = new JsonObject { ["fiveHourPercent"] = 10, ["weeklyPercent"] = 20 } };
+        Assert.Equal("model", orchestra.CoreLimitSource(model));
+        Assert.Equal("10% on 5 hours, 20% on the week", orchestra.CoreLimitText(model));
+
+        orchestra.Store["quotaLimits"] = new JsonObject { ["fixture"] = new JsonObject { ["none"] = true } };
+        Assert.Equal("no limit", orchestra.CoreLimitText(model));
+        Assert.False(orchestra.CoreIsLowQuota(model));
+        Assert.NotEqual("no limit", general);
+    }
+
+    [Fact]
+    public void Create_refuses_without_the_notebook_or_the_attempt_store()
+    {
+        Assert.Throws<ArgumentException>(() => Orchestrator.Create(new OrchestratorOptions
+        {
+            Attempts = AttemptEngine.Create(Path.Combine(Path.GetTempPath(), "planwharf-no-plan-" + Guid.NewGuid().ToString("N")))
+        }));
+        Assert.Throws<ArgumentException>(() => Orchestrator.Create(new OrchestratorOptions
+        {
+            ReadPlan = _ => Task.FromResult(new NotebookPlan([]))
+        }));
+        Assert.Throws<ArgumentNullException>(() => Orchestrator.Create(null!));
+    }
+}

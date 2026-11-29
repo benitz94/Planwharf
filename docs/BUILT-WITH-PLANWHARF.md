@@ -13,15 +13,15 @@ numbers below.
 
 | | Now | At the end |
 |---|---|---|
-| Engine modules ported to C# | **69 of 72** | 72 |
-| JavaScript engine lines ported | **about 11,500 of 14,000** (82%) | all; the orchestrator alone is about 3,800 |
-| Phases done | 0 (foundations), 1 (test bench), 2 (modules with no dependencies), 3 (first level, job 40), comparison cases for jobs 24 and 40 (job 41), plus the pipeline (jobs 32 to 34), the pipeline drawn (job 38) and the decisions inbox (job 39), 4 (processes and providers, job 43), 5 (execution and project home, job 45); phase 6 (orchestrator): job 46 sheets merged (#244), job 47 order parsing merged (#245), job 48 team models merged (#246), job 49 job building merged (#247), job 50 lead questions merged (#248), job 51 orchestrator state complete on `port/51-orchestrator-state` | 0 to 8 |
-| C# engine tests | 2992, plus 1309 comparison cases with the JavaScript across 47 modules and 138 scenario parity cases | |
+| Engine modules ported to C# | **70 of 72** | 72 |
+| JavaScript engine lines ported | **about 12,200 of 14,000** (87%) | all; the orchestrator alone is about 3,800 |
+| Phases done | 0 (foundations), 1 (test bench), 2 (modules with no dependencies), 3 (first level, job 40), comparison cases for jobs 24 and 40 (job 41), plus the pipeline (jobs 32 to 34), the pipeline drawn (job 38) and the decisions inbox (job 39), 4 (processes and providers, job 43), 5 (execution and project home, job 45); phase 6 (orchestrator): job 46 sheets merged (#244), job 47 order parsing merged (#245), job 48 team models merged (#246), job 49 job building merged (#247), job 50 lead questions merged (#248), job 51 orchestrator state merged (#250), job 52 composition root waiting for review (#?) | 0 to 8 |
+| C# engine tests | 3061, plus comparison cases with the JavaScript across 47 modules and 144 scenario parity cases | |
 
 Ported so far: `account-folders`, `activity`, `activity-events`, `activity-evidence`, `activity-sessions`,
 `antigravity`, `api-agent`, `atomic-rename`, `attempts`, `autonomy`, `briefing`, `browser-settings`,
 `claims`, `claude`, `claude-usage`, `execution`, `execution-next`, `external-adapters`, `invocations`,
-`model-policy`, `model-roles`, `model-routing`, `models`, `notebook-file`, `orchestrator-job-building`,
+`model-policy`, `model-roles`, `model-routing`, `models`, `notebook-file`, `orchestrator` (composition root), `orchestrator-job-building`,
 `orchestrator-lead-questions`, `orchestrator-order-parsing`, `orchestrator-team-models`,
 `phone`, `phone-activation`, `phone-activation-check`, `phone-handover`, `phone-handover-live`,
 `phone-ollama`, `phone-voice`, `plan`, `plan-file`, `plan-status`, `planUsage`, `pr-check`,
@@ -32,9 +32,67 @@ Ported so far: `account-folders`, `activity`, `activity-events`, `activity-evide
 `step-outcomes`, `structured-final`, `supervisor`, `temp-cleanup`, `time-left`, `worker-result`,
 `worktrees`, `orchestrator-state`.
 
+## Job 52 composition root, waiting for review
+
+The Job 52 master composition root wires the five orchestrator parts with the Execution bridge and
+ProjectHome on `planwharf/take-job-52-on-a-new-port-52-composition` (sheet branch name
+`port/52-composition-root`). Recovered uncommitted worker slices were integrated into
+`Orchestrator.Ask.cs`, `Orchestrator.Team.cs`, `Orchestrator.Quota.cs`, `Orchestrator.Work.cs`
+(Approve/StartAutoTask), `Orchestrator.Research.cs`, `Orchestrator.Autonomy.cs`, and
+`Orchestrator.PullRequests.cs`, with matching integration tests. Temporary Ask order-routing stubs
+for saving-mode, model/lead, and lifecycle actions were retired. Parity floors raised:
+order-parsing 51, team-models 90, job-building 100.
+
+Acceptance evidence for the final changes in `33353093948c87b55725a37c92d9a8d5b7c3b28c` was
+recovered from worker results. That commit changes only the Job 52 C# repair and `.planwharf/plan.md`,
+so JavaScript, sheet, and parity inputs are the same bytes attempt-358 checked. The fresh JavaScript
+result and the Native AOT linker exception were kept and were not run again.
+
+| §5.3 gate | Evidence against the final changes |
+|---|---|
+| `node --test engine/job46-sheet.test.cjs` | Recovered from attempt-358. The same `node --test` invocation also ran the earlier sheet files: 41 passed, 0 failed. |
+| `node --test engine/job44-sheet.test.cjs engine/job42-sheet.test.cjs engine/job37-sheet.test.cjs engine/job23-sheet.test.cjs` | Recovered from that same attempt-358 invocation: 41 passed, 0 failed. |
+| `node native/porting/parity/record.cjs` | Re-run on the final tree. Exit 0. The write touched four orchestrator vector files in line endings only; the content diff was empty and those files were restored. |
+| `node native/porting/parity/record.cjs --check` | Recovered from attempt-358: exit 0, no differences. Checked again after the recording restore: exit 0. |
+| `node native/porting/parity/scenarios.cjs` | Re-run on the final tree. Exit 0. 13 suites, no scenario file changes: provider-models 19, provider-adapters 11, api-agent 27, worktrees 16, pr-check 18, phone-activation-check 12, execution 11, project-home 2, orchestrator-team-models 4, orchestrator-job-building 5, orchestrator-lead-questions 6, orchestrator-state 7. |
+| `node native/porting/parity/scenarios.cjs --check` | Recovered from attempt-358: exit 0. |
+| `node --test engine/parity.test.cjs` | Recovered from attempt-358: 5 passed, 0 failed. |
+| `dotnet build native/Planwharf.Engine -c Release` | Recovered from attempt-358 on the final C# sources: exit 0, 0 warnings, 0 errors. |
+| `dotnet test native/Planwharf.Engine.Tests -c Release` | Recovered from attempt-358 on those sources: 3061 passed, 0 failed. |
+| `dotnet test native/Planwharf.Engine.Tests -c Release --filter ScenarioParityTests` | Recovered from attempt-358: 144 passed, 0 failed. |
+| `dotnet publish native/Planwharf.Engine -c Release -r win-x64 -p:PublishAot=true -p:NativeLib=Shared` | Preserved from attempt-358. Exit 1: Native AOT platform linking failed because the Visual Studio Desktop Development for C++ linker is not installed. No toolchain was installed. |
+| `node scripts/engineering/ci.cjs` | Preserved fresh JavaScript result from attempt-358. Exit 0. Logs remain in `engineering-logs/job52-verify-358`. Not re-run. |
+| `git diff --check` | Re-run on the clean tree at `33353093948c87b55725a37c92d9a8d5b7c3b28c`. Exit 0. `git diff --check e89277a HEAD` on that commit was also exit 0. |
+
+The earlier 59-test Orchestrator filter from attempt-357 predates this commit's C# repair and is not the evidence for the final tree. Native AOT publish remains blocked by the missing Windows platform linker / Visual Studio C++ workload (`link.exe`); no install was attempted.
+
+The fresh project check on 28 November 2026 ran `node --test` and failed, exit 1 in 154.1 s: 840 passed, 2 failed, 842 tests. Planwharf kept only the last 3000 characters of that output. The surviving tail is `engineering-logs/job52-fresh-failed-run-tail.txt`. It has no `not ok` line, so the failing names were not in what the lead received. A later replay with the worker push guard produced the same counts and named the two failures: `engine/provider-transport.test.cjs` (the codex worker was marked failed when Windows reported the closed prompt pipe as EOF) and `engine/push-email.test.cjs` (the noreply setup push failed once while the rest of the suite was using git). A closed prompt pipe is no longer a failed launch when the program's own exit code is the result, and a named push rejection is still a failure. The complete replay logs are `engineering-logs/job52-pushguard-node-test.log` and `engineering-logs/job52-pushguard-node-test-2.log`. After the fix, the same push-guard `node --test` passed 844 and failed 0 (`engineering-logs/job52-fixed-node-test.log`). Native AOT was not re-run.
+
+Independent review of `3e28720f2465d247ee7d66d93c6575ad04f047df` by grok-4.7: Approved, 0 blocking issues. The composition root in `Orchestrator.cs` still creates one `OrchestratorState`, one `Execution` bridge over that same store, and the `ProjectHome` view. Ask, Team, Quota, Work (approve and start), Research, Autonomy, and PullRequests stay partials of that root. The sheet branch name `port/52-composition-root` was not created; work remains on `planwharf/take-job-52-on-a-new-port-52-composition`.
+
+The regression fixes do not weaken the checks. A closed prompt pipe (`EPIPE` or Windows `EOF`) no longer kills a finished program; any other stdin error still kills it and reports the error, and the program's own exit code still decides the result. The transport test still requires exit 0. The noreply setup push still requires success, stops on a named rejection, and retries only an unnamed local refusal. The preserved log contains both stdin tests, the transport file, and the noreply test: 844 passed, 0 failed. That run was not started again.
+
+Files changed since the `3335309` evidence are the runner, its tests, the acceptance classifier, and these progress notes. No C# file and no phase sheet changed, so the build, the 3061-test run, the 144 scenario tests, the sheet gates, and the Native AOT linker exception still apply to these sources. Native AOT was not re-run. The Visual Studio Desktop Development for C++ linker is not installed. No toolchain was installed.
+
+| §5.3 gate on the current sources | Evidence |
+|---|---|
+| `node --test engine/job46-sheet.test.cjs` | Unchanged since attempt-358. Same invocation as the earlier sheets: 41 passed, 0 failed. |
+| `node --test engine/job44-sheet.test.cjs engine/job42-sheet.test.cjs engine/job37-sheet.test.cjs engine/job23-sheet.test.cjs` | Unchanged since that same attempt-358 invocation. |
+| `node native/porting/parity/record.cjs` | Re-run on `3e28720`. Exit 0. Four orchestrator vector files changed in line endings only; the content diff was empty and those files were restored. |
+| `node native/porting/parity/record.cjs --check` | Exit 0 before that restore and again after it. |
+| `node native/porting/parity/scenarios.cjs` | Re-run on `3e28720`. Exit 0. 13 suites, no scenario file changes: provider-models 19, provider-adapters 11, api-agent 27, worktrees 16, pr-check 18, phone-activation-check 12, execution 11, project-home 2, orchestrator-team-models 4, orchestrator-job-building 5, orchestrator-lead-questions 6, orchestrator-state 7. |
+| `node native/porting/parity/scenarios.cjs --check` | Exit 0 on `3e28720`. |
+| `node --test engine/parity.test.cjs` | Re-run on `3e28720`: 5 passed, 0 failed. |
+| `dotnet build native/Planwharf.Engine -c Release` | Unchanged C# sources. Recovered from attempt-358: exit 0, 0 warnings, 0 errors. Not re-run. |
+| `dotnet test native/Planwharf.Engine.Tests -c Release` | Unchanged C# sources. Recovered from attempt-358: 3061 passed, 0 failed. Not re-run. |
+| `dotnet test native/Planwharf.Engine.Tests -c Release --filter ScenarioParityTests` | Unchanged C# sources. Recovered from attempt-358: 144 passed, 0 failed. Not re-run. |
+| `dotnet publish native/Planwharf.Engine -c Release -r win-x64 -p:PublishAot=true -p:NativeLib=Shared` | Not re-run. Preserved exception from attempt-358: Native AOT platform linking failed because the Visual Studio Desktop Development for C++ linker is not installed. No toolchain was installed. |
+| `node scripts/engineering/ci.cjs` | Not re-run after `runner.cjs`. The fresh `node --test` log above is the JavaScript suite evidence and does not replace this command. |
+| `git diff --check` | Re-run on the review tree at `3e28720`, including this progress update. Exit 0. |
+
 ## Job 51 port complete, closeout validated locally
 
-The Job 51 port of orchestrator state from sheet 46d is complete on `port/51-orchestrator-state`.
+The Job 51 port of orchestrator state from sheet 46d is complete and merged as pull request #250.
 The final repair includes JavaScript-compatible premium team-weight normalization, preservation of
 unknown state fields and explicit null execution input, folderless alive/dead restart reconciliation
 without double collection, research v1/v2 lifecycle and shared-row behavior, detached lifecycle
@@ -188,6 +246,8 @@ The crews so far use models from Anthropic, OpenAI, Google and xAI.
 
 | Job | Pull request | What | What the review changed |
 |---|---|---|---|
+| 52 | #? | Master composition root: wired five orchestrator parts with Execution bridge and ProjectHome; recovered Ask/Team/Quota/Work/Research/Autonomy/PullRequests slices; retired order-routing stubs; raised parity floors; documented Native AOT linker blocker | Integration tests for chat/order routing, approve/start/stop/reset, autonomy settings, and scenario parity. **Done, waiting for review** |
+| 51 | #250 | Ported orchestrator state (`OrchestratorState.cs`) as specified in sheet 46d; pure and scenario parity with raised floors | Durable load/persist, tick, checkpoints, research/multi-project isolation. **Done (#250)** |
 | 50 | #248 | Ported lead questioning, prompt generation, grill questionnaire parsing, lead envelopes, and advisory review to C# (`OrchestratorLeadQuestions.cs`) as specified in sheet 46c on `port/50-lead-questions`; added unit tests, pure parity vectors, and scenario parity replay tests | Covers document discovery and collection, grill questionnaire extraction, prompt formatting, deterministic answer classification, isolated state packing, action envelopes, grill clarification round, autonomous decision retries, supervisor review, and ask turns. **Done (#248)** |
 | 49 | #247 | Ported orchestrator job building and work plan formation to C# (`OrchestratorJobBuilding.cs`) as specified in sheet 46b on `port/49-job-building`; added unit tests, pure parity vectors, and scenario parity replay tests | Covers job kinds, slice counts, deterministic dispatch plans, goal retention, .planwharf/plan.md preparation, decide logic with result file verification, and approval gating. **Done (#247)** |
 | 48 | #246 | Ported orchestrator team and model selection to C# (`OrchestratorTeamModels.cs`) as specified in sheet 46a on `port/48-team-models`; added focused unit, pure parity, and scenario parity coverage | Covers role, policy, saving-mode and quota decisions, exact model/provider identity, project/account isolation, credit lockout, lead handover and crew reassignment. **Done (#246)** |

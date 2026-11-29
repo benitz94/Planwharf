@@ -1,0 +1,402 @@
+using System.Text.Json.Nodes;
+
+namespace Planwharf.Engine;
+
+public sealed record OrchestratorWorkResult(bool Ok, string? Reason = null,
+    OrchestratorStateSnapshot? Snapshot = null, string? MegaTaskId = null, JsonObject? SubTask = null,
+    JsonObject? Details = null);
+
+public sealed partial class Orchestrator
+{
+    async Task<(NotebookProject? Item, NotebookTask? Job)> WorkFindAsync(string projectId, CancellationToken cancellationToken)
+    {
+        var plan = await Options.ReadPlan!(cancellationToken).ConfigureAwait(false);
+        var item = (plan.Projects ?? []).FirstOrDefault(project => project.Id == projectId);
+        return (item, item?.Tasks?.FirstOrDefault(task => task.Status == "running"));
+    }
+
+    public Task<OrchestratorWorkResult> ApproveAsync(string projectId, string? megaTaskId = null,
+        JsonNode? policy = null, CancellationToken cancellationToken = default)
+        => WithProjectGateAsync<OrchestratorWorkResult>(projectId, async () =>
+    {
+        if (string.IsNullOrWhiteSpace(projectId)) return new(false, "invalid data");
+        var plan = await Options.ReadPlan!(cancellationToken).ConfigureAwait(false);
+        var item = (plan.Projects ?? []).FirstOrDefault(project => project.Id == projectId);
+        if (item is null) return new(false, "project not found");
+        var latest = item.Revisions?.LastOrDefault();
+        var open = latest?.Open ?? [];
+        var running = (item.Tasks ?? []).FirstOrDefault(task => task.Status == "running");
+        if (open.Count > 0 && (running is null || Text(running.Raw?["source"]) != "chat"))
+            return new(false, "open questions remain");
+        if (running is null) return new(false, "no running job");
+        if (Text(running.Raw?["kind"]) != "research" && ProjectWorkspace.LinkedWorkspace(item.Folder) is null)
+            return new(false, "Relink a real local project folder before approval.");
+        var row = EntryRow(projectId);
+        if (Options.Phase2 && running.ExecutionVersion != 2)
+            return new(false, "This work was saved by an older version of Planwharf and cannot continue. Start it again with Let the crew do it.");
+        if (!string.IsNullOrEmpty(megaTaskId) && running.ExecutionVersion != 2)
+            return new(false, "The legacy job has no matching MegaTask approval target.");
+        try
+        {
+            if (running.ExecutionVersion == 2)
+            {
+                var mega = Bridge.Find(projectId, running.Id);
+                if (mega is null) return new(false, "No MegaTask proposal is available.");
+                if (string.IsNullOrEmpty(megaTaskId)) return new(false, "Approve requires the explicit proposed MegaTask ID.");
+                if (megaTaskId != Text(mega["id"])) return new(false, "Approval targets a different MegaTask from the current proposal.");
+                if (Text(running.Raw?["kind"]) != "research" && mega["detached"]?.GetValueKind() != System.Text.Json.JsonValueKind.True)
+                {
+                    var opened = WorkOpenPlan(projectId, item, row["subTasks"] as JsonArray);
+                    if (!opened.Ok) { Persist(); return new(false, opened.Reason); }
+                }
+                Bridge.Approve(projectId, megaTaskId, policy);
+                row["authorizedSessionId"] = SessionId;
+                Persist();
+                OrchestratorStateSnapshot? snapshot = null;
+                try { snapshot = await TickAsync(projectId, cancellationToken).ConfigureAwait(false); }
+                catch (Exception error) when (error is InvalidOperationException or ArgumentException or IOException)
+                {
+                    // The MegaTask is already approved; a later tick refusal must not undo that.
+                    Note(projectId, "Approved; snapshot refresh deferred: " + error.Message);
+                    Persist();
+                }
+                return new(true, Snapshot: snapshot, MegaTaskId: Text(mega["id"]));
+            }
+            if (Text(running.Raw?["kind"]) != "research")
+            {
+                var opened = WorkOpenPlan(projectId, item, row["dispatch"] as JsonArray);
+                if (!opened.Ok) { Persist(); return new(false, opened.Reason); }
+            }
+            row["approved"] = true;
+            row["authorizedSessionId"] = SessionId;
+            row["holdApproval"] = false;
+            Note(projectId, "User approved the execution plan. Passing the job to the worker.");
+            Persist();
+            return new(true, Snapshot: await TickAsync(projectId, cancellationToken).ConfigureAwait(false));
+        }
+        catch (Exception error) when (error is InvalidOperationException or ArgumentException or IOException)
+        { return new(false, error.Message); }
+    }, cancellationToken);
+
+    public Task<OrchestratorWorkResult> StartAutoTaskAsync(string projectId, JsonObject? request = null,
+        string? goldModel = null, CancellationToken cancellationToken = default)
+        => WithProjectGateAsync<OrchestratorWorkResult>(projectId, async () =>
+    {
+        if (string.IsNullOrWhiteSpace(projectId)) return new(false, "project not found");
+        var plan = await Options.ReadPlan!(cancellationToken).ConfigureAwait(false);
+        var item = (plan.Projects ?? []).FirstOrDefault(project => project.Id == projectId);
+        if (item is null) return new(false, "project not found");
+        if (string.IsNullOrEmpty(item.Folder)) return new(false, "no folder");
+        var row = EntryRow(projectId);
+        var source = request is not null && request.ContainsKey("timing") ? request
+            : row["pendingAutoStart"] as JsonObject ?? request;
+        var timing = WorkReadTiming(source);
+        if (!timing.Ok) return new(false, timing.Reason);
+        var facts = Inspect(item.Folder);
+        if (facts["error"] is not null) return new(false, Text(facts["error"]));
+        row["authorizedSessionId"] = SessionId;
+        var clearJob = WorkReleaseRunningJob(projectId, item, facts);
+        var latest = item.Revisions?.LastOrDefault();
+        var continuing = row["pendingAutoStart"] is JsonObject;
+        var gold = goldModel;
+        if (string.IsNullOrEmpty(gold)) gold = Text(source?["goldModel"]);
+        if (string.IsNullOrEmpty(gold)) gold = Text((row["pendingAutoStart"] as JsonObject)?["goldModel"]);
+        row["pendingAutoStart"] = new JsonObject
+        {
+            ["timing"] = timing.Timing,
+            ["deadlineAt"] = timing.DeadlineAt,
+            ["goldModel"] = string.IsNullOrEmpty(gold) ? null : gold
+        };
+        row["facts"] = facts.DeepClone();
+        if (!continuing) row["grillAsked"] = false;
+        var sessionGrill = Store["grillPropose"]?.GetValueKind() != System.Text.Json.JsonValueKind.False
+            && Text(Store["grillKind"]) != "off"
+            && row["grillSkipped"]?.GetValueKind() != System.Text.Json.JsonValueKind.True
+            && string.IsNullOrEmpty(Text(source?["grillContext"]));
+        if (sessionGrill && row["grillAsked"]?.GetValueKind() != System.Text.Json.JsonValueKind.True)
+        {
+            var docs = DocsFor(item.Folder);
+            var wanted = Text(Store["grillKind"]);
+            if (wanted == "docs" && docs.Count == 0) return new(false, "No docs in the folder to grill with");
+            var kind = wanted == "me" ? "me" : (wanted == "docs" || docs.Count > 0 ? "docs" : "me");
+            IReadOnlyList<string> questions;
+            try
+            {
+                questions = await ComposeGrillRoundAsync(CoreItemJson(item), facts, kind, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception error) when (error is InvalidOperationException or ArgumentException or IOException)
+            {
+                row["pendingAutoStart"] = null;
+                Note(projectId, "Clarification interview unavailable: " + error.Message);
+                Persist();
+                return new(false, error.Message);
+            }
+            row["grillAsked"] = true;
+            Note(projectId, $"Auto start: clarification interview ({kind}).");
+            Persist();
+            await TickAsync(projectId, cancellationToken).ConfigureAwait(false);
+            return new(true, Details: new JsonObject
+            {
+                ["phase"] = "grill",
+                ["job"] = null,
+                ["facts"] = facts.DeepClone(),
+                ["questions"] = new JsonArray([.. questions.Select(q => (JsonNode?)q)]),
+                ["title"] = kind == "docs" ? "Grill with the docs" : "Grill me",
+                ["kind"] = kind,
+                ["clearJob"] = clearJob
+            });
+        }
+        var opened = WorkOpenPlan(projectId, item, []);
+        if (!opened.Ok)
+        {
+            row["pendingAutoStart"] = null;
+            Persist();
+            return new(false, opened.Reason);
+        }
+        var title = string.IsNullOrWhiteSpace(latest?.Direction) ? "Work from the folder" : latest!.Direction!.Trim();
+        var detail = Text(source?["grillContext"]) is { Length: > 0 } grill
+            ? title + "\n\nGrill discussion for this task:\n" + grill
+            : title;
+        row["jobId"] = null;
+        row["holdApproval"] = true;
+        row["approved"] = false;
+        row["pendingAutoStart"] = null;
+        Note(projectId, "Read the repo and latest changes. Plan ready for approval.");
+        Persist();
+        var payload = new JsonObject
+        {
+            ["title"] = title,
+            ["detail"] = detail,
+            ["revision_id"] = latest?.Id,
+            ["timing"] = timing.Timing,
+            ["deadlineAt"] = timing.DeadlineAt,
+            ["goldModel"] = string.IsNullOrEmpty(gold) ? null : gold,
+            ["source"] = string.IsNullOrEmpty(Text(source?["grillContext"])) ? null : "chat"
+        };
+        return new(true, Details: new JsonObject
+        {
+            ["phase"] = "plan",
+            ["job"] = payload,
+            ["facts"] = facts.DeepClone(),
+            ["clearJob"] = clearJob
+        });
+    }, cancellationToken);
+
+    public Task<OrchestratorWorkResult> ResumeAsync(string projectId, JsonObject? request = null,
+        CancellationToken cancellationToken = default) => WithProjectGateAsync<OrchestratorWorkResult>(projectId, async () =>
+    {
+        if (string.IsNullOrWhiteSpace(projectId)) return new(false, "invalid data");
+        var (item, job) = await WorkFindAsync(projectId, cancellationToken).ConfigureAwait(false);
+        if (item is null) return new(false, "project not found");
+        if (job is null) return new(false, "no running job");
+        if (Text(job.Raw?["kind"]) != "research" && ProjectWorkspace.LinkedWorkspace(item.Folder) is null)
+            return new(false, "Relink a real local project folder before Resume.");
+        if ((request?["megaTaskId"] is not null || request?["checkpointId"] is not null) && job.ExecutionVersion != 2)
+            return new(false, "The explicit checkpoint does not belong to this legacy job.");
+        try
+        {
+            var result = Bridge.Resume(CoreItemJson(item), CoreTaskJson(job), request ?? new JsonObject());
+            if (result["ok"]?.GetValue<bool>() != true)
+                return new(false, Text(result["reason"]), Details: result);
+            return new(true, Snapshot: await TickAsync(projectId, cancellationToken).ConfigureAwait(false),
+                MegaTaskId: Text(result["megaTaskId"]), Details: result);
+        }
+        catch (Exception error) when (error is InvalidOperationException or ArgumentException or IOException)
+        { return new(false, error.Message); }
+    }, cancellationToken);
+
+    sealed record WorkTiming(bool Ok, string? Reason = null, string Timing = "discretion", string? DeadlineAt = null);
+
+    static WorkTiming WorkReadTiming(JsonObject? input)
+    {
+        if (Text(input?["timing"]) != "deadline") return new(true);
+        var deadline = Text(input?["deadlineAt"]);
+        if (string.IsNullOrEmpty(deadline) || !DateTimeOffset.TryParse(deadline, out var at))
+            return new(false, "deadline required");
+        return new(true, Timing: "deadline", DeadlineAt: at.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ"));
+    }
+
+    (bool Ok, string? Reason) WorkOpenPlan(string projectId, NotebookProject item, JsonArray? steps)
+    {
+        var folder = ProjectWorkspace.LinkedWorkspace(item.Folder);
+        if (string.IsNullOrEmpty(folder)) return (true, null);
+        try
+        {
+            var planFile = new PlanFile(null);
+            var goal = item.Revisions?.LastOrDefault()?.Direction?.Trim() ?? "";
+            var prepared = planFile.Prepare(folder, new PlanPrepareOptions(Goal: goal, Steps: [], KeepWorkPlan: false));
+            if (!prepared.Ok) return (false, prepared.Reason);
+            return (true, null);
+        }
+        catch (Exception error) when (error is InvalidOperationException or ArgumentException or IOException)
+        {
+            return (false, error.Message);
+        }
+    }
+
+    bool WorkReleaseRunningJob(string projectId, NotebookProject item, JsonObject facts)
+    {
+        var job = (item.Tasks ?? []).FirstOrDefault(task => task.Status == "running");
+        if (job is null) return false;
+        var row = EntryRow(projectId);
+        if (job.ExecutionVersion == 2)
+        {
+            var mega = Bridge.Find(projectId, job.Id);
+            if (Text(mega?["status"]) == "RUNNING") Bridge.Stop(CoreItemJson(item), CoreTaskJson(job), Text(mega?["id"]));
+            if (mega is not null && Text(mega["status"]) != "COMPLETE")
+            {
+                mega["status"] = "CANCELLED";
+                Bridge.Event(projectId, "MEGATASK_CANCELLED", $"Replaced {Text(mega["title"])} with a new Start request.",
+                    new JsonObject { ["megaTaskId"] = Text(mega["id"]) });
+            }
+            row["jobId"] = null; row["attemptId"] = null; row["megaTaskId"] = null; row["megaTask"] = null;
+            row["subTasks"] = new JsonArray(); row["dispatch"] = new JsonArray(); row["approved"] = false;
+            Persist();
+            return true;
+        }
+        if (Text(row["status"]) == "watching" || (row["dispatch"] as JsonArray)?.OfType<JsonObject>().Any(part => part["pid"] is not null) == true)
+            CoreApplyCheckpoint(item, job, facts["error"] is null ? facts : row["facts"] as JsonObject, "stop");
+        row["jobId"] = null; row["attemptId"] = null; row["modelId"] = null;
+        row["approved"] = false; row["holdApproval"] = false; row["resumeRequested"] = false; row["watchingSince"] = null;
+        return true;
+    }
+
+    public Task<OrchestratorWorkResult> AddToWorkAsync(string projectId, JsonObject? request = null,
+        CancellationToken cancellationToken = default) => WithProjectGateAsync<OrchestratorWorkResult>(projectId, async () =>
+    {
+        if (string.IsNullOrWhiteSpace(projectId)) return new(false, "invalid data");
+        var (item, job) = await WorkFindAsync(projectId, cancellationToken).ConfigureAwait(false);
+        if (item is null) return new(false, "project not found");
+        if (ChatModeOf(projectId) == "talk") return new(false, "Talk mode does not allow additions.");
+        if (job is null) return new(false, "no running job");
+        var row = EntryRow(projectId);
+        var megaId = Text(row["megaTaskId"]);
+        if (megaId.Length == 0) megaId = Text(Bridge.Find(projectId, job.Id)?["id"]);
+        if (megaId.Length == 0) return new(false, "no active work");
+        var addition = Text(request?["addition"]);
+        if (addition.Length == 0) addition = Text(request?["detail"]);
+        if (string.IsNullOrWhiteSpace(addition)) return new(false, "addition required");
+        try
+        {
+            var mega = Bridge.Target(projectId, megaId);
+            var status = Text(mega["status"]);
+            if (status == "COMPLETE") return new(false, "work is already complete");
+            if (status is not ("RUNNING" or "PAUSED")) return new(false, "no running work");
+            var spec = request?.DeepClone() as JsonObject ?? new JsonObject();
+            spec["addition"] = addition.Trim();
+            var added = Bridge.AppendAddition(CoreItemJson(item), CoreTaskJson(job), megaId, spec);
+            if (added["ok"]?.GetValue<bool>() != true) return new(false, Text(added["reason"]), Details: added);
+            var sub = added["subTask"] as JsonObject;
+            var modelId = Text(sub?["assignedModelId"]);
+            var label = RosterRows(projectId).FirstOrDefault(model => Text(model["id"]) == modelId);
+            var modelLabel = Text(label?["label"]);
+            if (modelLabel.Length == 0) modelLabel = modelId;
+            Note(projectId, $"Added to this work: {Text(sub?["detail"])} ({modelLabel}).");
+            row["authorizedSessionId"] = SessionId; row["approved"] = true; row["holdApproval"] = false;
+            row["addition"] = null;
+            if (Text(row["status"]) == "checkpointed") { row["status"] = "watching"; row["checkpoint"] = null; }
+            Persist();
+            return new(true, Snapshot: await TickAsync(projectId, cancellationToken).ConfigureAwait(false),
+                SubTask: sub?.DeepClone() as JsonObject);
+        }
+        catch (Exception error) when (error is InvalidOperationException or ArgumentException or IOException)
+        { return new(false, error.Message); }
+    }, cancellationToken);
+
+    public Task<OrchestratorWorkResult> StopAsync(string projectId, string? megaTaskId = null,
+        CancellationToken cancellationToken = default) => WithProjectGateAsync<OrchestratorWorkResult>(projectId, async () =>
+    {
+        if (string.IsNullOrWhiteSpace(projectId)) return new(false, "invalid data");
+        var (item, job) = await WorkFindAsync(projectId, cancellationToken).ConfigureAwait(false);
+        if (item is null) return new(false, "project not found");
+        if (job is null) return new(false, "no running job");
+        var row = EntryRow(projectId);
+        if (!string.IsNullOrEmpty(megaTaskId) && job.ExecutionVersion != 2)
+            return new(false, "The legacy job has no matching MegaTask stop target.");
+        try
+        {
+            if (job.ExecutionVersion == 2)
+                Bridge.Stop(CoreItemJson(item), CoreTaskJson(job), megaTaskId ?? Text(row["megaTaskId"]));
+            else
+            {
+                if (Text(row["status"]) != "watching") return new(false, "nothing to stop");
+                var facts = string.IsNullOrEmpty(item.Folder) ? row["facts"] as JsonObject : Inspect(item.Folder);
+                if (facts?["error"] is not null) facts = row["facts"] as JsonObject;
+                CoreApplyCheckpoint(item, job, facts, "stop");
+                Persist();
+            }
+            return new(true, Snapshot: await TickAsync(projectId, cancellationToken).ConfigureAwait(false));
+        }
+        catch (Exception error) when (error is InvalidOperationException or ArgumentException or IOException)
+        { return new(false, error.Message); }
+    }, cancellationToken);
+
+    public Task<OrchestratorWorkResult> PauseAfterCurrentAsync(string projectId, string megaTaskId,
+        CancellationToken cancellationToken = default) => WithProjectGateAsync<OrchestratorWorkResult>(projectId, async () =>
+    {
+        var (item, job) = await WorkFindAsync(projectId, cancellationToken).ConfigureAwait(false);
+        if (item is null || job?.ExecutionVersion != 2) return new(false, "No running MegaTask on this project.");
+        try
+        {
+            Bridge.Stop(CoreItemJson(item), CoreTaskJson(job), megaTaskId, true);
+            return new(true, Snapshot: await TickAsync(projectId, cancellationToken).ConfigureAwait(false));
+        }
+        catch (Exception error) when (error is InvalidOperationException or ArgumentException or IOException)
+        { return new(false, error.Message); }
+    }, cancellationToken);
+
+    public Task<OrchestratorWorkResult> StopWorkerAsync(string projectId, int pid,
+        CancellationToken cancellationToken = default) => WithProjectGateAsync<OrchestratorWorkResult>(projectId, async () =>
+    {
+        var (item, job) = await WorkFindAsync(projectId, cancellationToken).ConfigureAwait(false);
+        if (item is null) return new(false, "project not found");
+        var row = EntryRow(projectId);
+        try
+        {
+            if (job?.ExecutionVersion != 2) return new(false, "Worker is no longer active on this project.");
+            Bridge.StopWorker(CoreItemJson(item), CoreTaskJson(job), Text(row["megaTaskId"]), pid);
+            return new(true, Snapshot: await TickAsync(projectId, cancellationToken).ConfigureAwait(false));
+        }
+        catch (Exception error) when (error is InvalidOperationException or ArgumentException or IOException)
+        { return new(false, error.Message); }
+    }, cancellationToken);
+
+    public Task<OrchestratorWorkResult> ResetWorkAsync(string projectId,
+        CancellationToken cancellationToken = default) => WithProjectGateAsync<OrchestratorWorkResult>(projectId, async () =>
+    {
+        if (string.IsNullOrWhiteSpace(projectId)) return new(false, "invalid data");
+        var (item, job) = await WorkFindAsync(projectId, cancellationToken).ConfigureAwait(false);
+        if (item is null) return new(false, "project not found");
+        if (job is null) return new(false, "Nothing to reset on this project.");
+        var row = EntryRow(projectId);
+        try
+        {
+            var id = Text(row["megaTaskId"]);
+            var mega = id.Length == 0 ? null : Bridge.Target(projectId, id);
+            if (mega is not null && Text(mega["status"]) == "RUNNING")
+                Bridge.Stop(CoreItemJson(item), CoreTaskJson(job), id);
+            else if (CoreCollectPids(row).Any(pid => Options.IsProcessAlive?.Invoke(pid) == true))
+                return new(false, "Worker is still active on this project.");
+            if (mega is not null)
+            {
+                Bridge.DropWork(CoreItemJson(item), id);
+                if (Text(mega["status"]) != "COMPLETE")
+                {
+                    mega["status"] = "CANCELLED";
+                    Bridge.Event(projectId, "MEGATASK_CANCELLED", $"Replaced {Text(mega["title"])} with a new Start request.",
+                        new JsonObject { ["megaTaskId"] = id });
+                }
+            }
+            if (Store["autonomy"] is JsonObject autonomy && autonomy[projectId] is JsonObject settings && Truthy(settings["enabled"]))
+                autonomy[projectId] = new JsonObject { ["enabled"] = false };
+            row["jobId"] = null; row["attemptId"] = null; row["megaTaskId"] = null; row["megaTask"] = null;
+            row["subTasks"] = new JsonArray(); row["dispatch"] = new JsonArray(); row["approved"] = false;
+            row["checkpoint"] = null; row["pendingAutoStart"] = null; row["resumeRequested"] = false; row["holdApproval"] = false;
+            Note(projectId, "Work reset by the user. Files in the project folder were left as they are.");
+            Persist();
+            return new(true);
+        }
+        catch (Exception error) when (error is InvalidOperationException or ArgumentException or IOException)
+        { return new(false, error.Message); }
+    }, cancellationToken);
+}

@@ -134,7 +134,17 @@ async function main() {
     const bootstrap = path.join(folder, 'bootstrap.cjs');
     fs.writeFileSync(bootstrap, `const opts=require('./job.json');const args=['node','runner','--linked-folder',opts.linkedFolder];for(const key of ['folder','result','title','detail','worker','attempt'])args.push('--'+key,opts[key]);args.push('--model-json',JSON.stringify(opts.model));require(${JSON.stringify(path.join(__dirname, 'runner.cjs'))}).run(args);`);
     const worker = spawnSync(process.execPath, [bootstrap], { encoding: 'utf8', timeout: 60000, env: process.env });
-    assert.equal(worker.error, undefined); assert.equal(worker.status, 0, provider + ': ' + worker.stderr);
+    if (worker.status !== 0 || worker.error) {
+      const detail = [
+        worker.error && worker.error.message,
+        'stderr: ' + (worker.stderr || ''),
+        'stdout: ' + String(worker.stdout || '').slice(-2500),
+        'result: ' + (fs.existsSync(opts.result) ? fs.readFileSync(opts.result, 'utf8') : '(missing)'),
+        'diagnostic: ' + (fs.existsSync(opts.result + '.diagnostic.json') ? fs.readFileSync(opts.result + '.diagnostic.json', 'utf8') : '(missing)')
+      ].filter(Boolean).join('\n');
+      assert.equal(worker.error, undefined);
+      assert.equal(worker.status, 0, provider + ': ' + detail);
+    }
     assert.match(fs.readFileSync(opts.result, 'utf8'), /STATUS: COMPLETE/);
     assert.equal(receipt(folder).prompt, promptFor(opts), provider + ' receives the entire worker prompt');
     for (const [marker, category] of [['cli-change', 'PROVIDER_CLI_INCOMPATIBLE'], ['protocol-change', 'PROVIDER_PROTOCOL_CHANGED']]) {

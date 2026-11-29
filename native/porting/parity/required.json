@@ -62,9 +62,9 @@
       "project-home": 2
     }
   },
-  "orchestrator-order-parsing": { "minCases": 50 },
-  "orchestrator-team-models": { "minCases": 50 },
-  "orchestrator-job-building": { "minCases": 50 },
+  "orchestrator-order-parsing": { "minCases": 51 },
+  "orchestrator-team-models": { "minCases": 90 },
+  "orchestrator-job-building": { "minCases": 100 },
   "orchestrator-lead-questions": { "minCases": 103 },
   "orchestrator-state": {
     "minCases": 57,
