@@ -3047,17 +3047,17 @@ function createOrchestrator(options) {
     if (decision.done) { stopAutonomy(projectId, settings, 'GOAL_REACHED'); return; }
     if (!decision.next) { persist(); return; }
     // Finished work the lead sends back again and again is a loop (job 52 on 2026-11-28: each round finished,
-    // the review named more "acceptance evidence"). After three finished works in a row judged not done, the
-    // crew stops and asks the owner in Decisions; the answer starts it again.
+    // the review named more "acceptance evidence"; job 53 on 2026-11-29 the same). After two finished works in a
+    // row judged not done, the crew stops and asks the owner in Decisions; the answer starts it again.
     let finished = false;
     try { finished = Boolean(evalMegaTaskId) && String(bridge.target(projectId, evalMegaTaskId)?.status || '').toUpperCase() === 'COMPLETE'; } catch { finished = false; }
     settings.reviewRounds = finished ? (settings.reviewRounds || 0) + 1 : 0;
-    if (settings.reviewRounds >= 3) {
+    if (settings.reviewRounds >= 2) {
       const decisions = store.execution && Array.isArray(store.execution.decisions) ? store.execution.decisions : null;
       if (decisions) decisions.push({ id: 'review-loop-' + evalMegaTaskId, kind: 'no-progress', projectId, megaTaskId: evalMegaTaskId, breaks: true, at: now(), answer: '',
-        text: `The crew finished three works in a row and the lead sent each back as not done. It now asks: ${String(decision.next).slice(0, 400)} Accept the work as it is, or say what is really missing.`,
+        text: `The crew finished two works in a row and the lead sent each back as not done. It now asks: ${String(decision.next).slice(0, 400)} Accept the work as it is, or say what is really missing.`,
         suggestion: 'Accept the work as it is' });
-      note(projectId, 'The lead sent finished work back three times in a row. Planwharf stopped and asks you in Decisions.');
+      note(projectId, 'The lead sent finished work back twice in a row. Planwharf stopped and asks you in Decisions.');
       return stopAutonomy(projectId, settings, 'REVIEW_LOOP');
     }
     if (settings.approved.length >= autonomy.LIMITS.maxMegaTasks) { stopAutonomy(projectId, settings, 'MEGATASK_LIMIT'); return; }

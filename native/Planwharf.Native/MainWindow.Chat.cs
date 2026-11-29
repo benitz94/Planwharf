@@ -275,10 +275,10 @@ public sealed partial class MainWindow
         var placed = false;
         foreach (var item in items)
         {
-            if (finished != null && !placed && item.At > finishedAt) { thread.Children.Add(WorkCard(view.Id, finished, team, card, view.SavingMode)); placed = true; }
+            if (finished != null && !placed && item.At > finishedAt) { thread.Children.Add(WorkCard(view.Id, finished, team, card, view.SavingMode, checking: view.Action == CrewAction.StopTheCrew)); placed = true; }
             thread.Children.Add(item switch { AskItem ask => AskControls(view.Id, ask), EventItem e => EventLine(e), _ => new Panel() });
         }
-        if (finished != null && !placed) thread.Children.Add(WorkCard(view.Id, finished, team, card, view.SavingMode));
+        if (finished != null && !placed) thread.Children.Add(WorkCard(view.Id, finished, team, card, view.SavingMode, checking: view.Action == CrewAction.StopTheCrew));
 
         if (Pending == null && view.NextGoal != null && view.Action == CrewAction.LetTheCrewDoIt
             && TeamViews.SuggestionIsCurrent(AskAt(view.Id), view.Work?.StartedAt))
