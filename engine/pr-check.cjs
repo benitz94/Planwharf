@@ -32,6 +32,50 @@ function failingNames(rollup) {
     .map(check => String(check && (check.name || check.context) || '').trim()).filter(Boolean);
 }
 
+// The failing checks with the GitHub Actions job that ran each, so their logs can be read.
+function failingJobs(rollup) {
+  return (Array.isArray(rollup) ? rollup : []).filter(check => RED.includes(conclusionOf(check)) && !NOT_RUN.includes(conclusionOf(check)))
+    .map(check => ({ name: String(check && (check.name || check.context) || '').trim(), jobId: (String(check && (check.detailsUrl || check.targetUrl) || '').match(/\/job\/(\d+)/) || [])[1] || null }))
+    .filter(check => check.name);
+}
+
+// The lines of a failed log that name the failure, with the few lines after each (where test runners
+// print what was expected and what came). Passing tests are left out even when their name says "fail".
+const FAILURE_LINE = /\b(fail(s|ed|ure|ing)?|errors?|not ok|assert\w*|expected|exception|panic)\b|✖|##\[error\]/i;
+// A fetch that lists branches named fix/failing-... is not a failure either.
+const PASSING_LINE = /^\s*(passed\b|pass\b|ok \d|✔|\*?\s*\[new (branch|tag)\]|[+-]?\s*[0-9a-f]{7,}\.\.[0-9a-f]{7,}\s)/i;
+function failureExcerpt(log, { maxLines = 60, maxChars = 6000 } = {}) {
+  const lines = String(log || '').split(/\r?\n/).map(line => line
+    // `gh run view --log-failed` starts each line with the job and step names, then a timestamp.
+    .replace(/^[^\t]*\t[^\t]*\t/, '')
+    .replace(/^\uFEFF?\d{4}-\d\d-\d\dT[\d:.]+Z ?/, '')
+    .trimEnd());
+  const keep = new Set();
+  lines.forEach((line, index) => {
+    if (!FAILURE_LINE.test(line) || PASSING_LINE.test(line) || /^\W*(fail|error)s?\s*[:=]?\s*0\b/i.test(line)) return;
+    for (let next = index; next < Math.min(lines.length, index + 5); next += 1) keep.add(next);
+  });
+  const picked = [];
+  let size = 0, last = -2;
+  for (const index of [...keep].sort((a, b) => a - b)) {
+    const line = (index > last + 1 && picked.length ? '...\n' : '') + lines[index];
+    if (picked.length >= maxLines || size + line.length > maxChars) { picked.push('... (cut; read the whole log)'); break; }
+    picked.push(line); size += line.length + 1; last = index;
+  }
+  return picked.join('\n').trim();
+}
+
+// Read the log of each failing check (four at most) so the model is told what failed, not only its name.
+async function readFailingLogs(folder, jobs, runCommand = run) {
+  const out = [];
+  for (const job of (jobs || []).slice(0, 4)) {
+    if (!job.jobId) { out.push({ name: job.name, jobId: null, excerpt: '' }); continue; }
+    const read = await runCommand(folder, 'gh', ['run', 'view', '--job', job.jobId, '--log-failed']);
+    out.push({ name: job.name, jobId: job.jobId, excerpt: read.status === 0 ? failureExcerpt(read.stdout) : '' });
+  }
+  return out;
+}
+
 async function listPrs(folder) {
   const listed = await run(folder, 'gh', ['pr', 'list', '--state', 'open', '--json', 'number,title,mergeable,headRefName,statusCheckRollup,url']);
   if (listed.status !== 0) return { ok: false, reason: (listed.stderr || 'Could not read pull requests.').trim().split(/\r?\n/)[0] };
@@ -85,7 +129,9 @@ async function prepareFix(folder, number, worktree, runCommand = run) {
   const failing = failingNames(pr.statusCheckRollup);
   const notRun = notRunChecks(pr.statusCheckRollup);
   const prepared = await prepareWorktree(folder, { branch, base, failing }, worktree, runCommand);
-  return prepared && prepared.ok ? { ...prepared, notRun } : prepared;
+  if (!prepared || !prepared.ok) return prepared;
+  const logs = failing.length ? await readFailingLogs(folder, failingJobs(pr.statusCheckRollup), runCommand) : [];
+  return { ...prepared, notRun, logs };
 }
 
 async function prepareWorktree(folder, { branch, base, failing = [] }, worktree, runCommand = run) {
@@ -147,4 +193,4 @@ async function rerunNotRun(folder, notRun, runCommand = run) {
   return { asked: runs.length, rerun: done.length };
 }
 
-module.exports = { listPrs, resolveConflicts, prepareFix, prepareWorktree, finishFix, removeWorktree, rerunNotRun, notRunChecks, failingNames };
+module.exports = { failingJobs, failureExcerpt, readFailingLogs, listPrs, resolveConflicts, prepareFix, prepareWorktree, finishFix, removeWorktree, rerunNotRun, notRunChecks, failingNames };

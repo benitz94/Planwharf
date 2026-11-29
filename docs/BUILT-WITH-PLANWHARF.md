@@ -15,8 +15,8 @@ numbers below.
 |---|---|---|
 | Engine modules ported to C# | **70 of 72** | 72 |
 | JavaScript engine lines ported | **about 12,200 of 14,000** (87%) | all; the orchestrator alone is about 3,800 |
-| Phases done | 0 (foundations), 1 (test bench), 2 (modules with no dependencies), 3 (first level, job 40), comparison cases for jobs 24 and 40 (job 41), plus the pipeline (jobs 32 to 34), the pipeline drawn (job 38) and the decisions inbox (job 39), 4 (processes and providers, job 43), 5 (execution and project home, job 45); phase 6 (orchestrator): job 46 sheets merged (#244), job 47 order parsing merged (#245), job 48 team models merged (#246), job 49 job building merged (#247), job 50 lead questions merged (#248), job 51 orchestrator state merged (#250), job 52 composition root waiting for review (#?) | 0 to 8 |
-| C# engine tests | 3061, plus comparison cases with the JavaScript across 47 modules and 144 scenario parity cases | |
+| Phases done | 0 (foundations), 1 (test bench), 2 (modules with no dependencies), 3 (first level, job 40), comparison cases for jobs 24 and 40 (job 41), plus the pipeline (jobs 32 to 34), the pipeline drawn (job 38) and the decisions inbox (job 39), 4 (processes and providers, job 43), 5 (execution and project home, job 45); phase 6 (orchestrator): job 46 sheets merged (#244), job 47 order parsing merged (#245), job 48 team models merged (#246), job 49 job building merged (#247), job 50 lead questions merged (#248), job 51 orchestrator state merged (#250), job 52 composition root merged (#251) | 0 to 8 |
+| C# engine tests | 3062, plus comparison cases with the JavaScript across 47 modules and 145 scenario parity cases | |
 
 Ported so far: `account-folders`, `activity`, `activity-events`, `activity-evidence`, `activity-sessions`,
 `antigravity`, `api-agent`, `atomic-rename`, `attempts`, `autonomy`, `briefing`, `browser-settings`,
@@ -490,3 +490,4 @@ before Job 43 acceptance; no cross-platform CI result is claimed.
 | A pull request fix wrote its progress into the project's chat and Progress instead of the Pull requests panel, and when it gave up it did not say why the other models were left out | #242 |
 | Job 51 looped: each step stopped on tests outside its own files, the lead split the same parts again, and since files changed each round the crew never counted it as no progress | #249 |
 | Job 52 went round in circles: every work finished, and the lead's review sent it back for evidence the crew could not produce (an owner test, CI on other systems) | #252 |
+| Fix on a pull request never fixed a failing check: the model got only the check names and a `gh run view --log-failed` that fails with no terminal. Planwharf now reads each failing log and gives the model the lines that name the failure | #253 |

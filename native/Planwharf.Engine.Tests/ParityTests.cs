@@ -181,7 +181,7 @@ public class ParityTests
         ["provider-adapters"] = 11,
         ["api-agent"] = 27,
         ["worktrees"] = 16,
-        ["pr-check"] = 18,
+        ["pr-check"] = 19,
         ["phone-activation-check"] = 12,
         ["execution"] = 11,
         ["project-home"] = 2,
