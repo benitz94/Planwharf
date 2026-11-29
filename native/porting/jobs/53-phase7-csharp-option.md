@@ -4,9 +4,11 @@
 
 Phase 7 adds a second engine to the native app: the C# engine runs inside the
 same process, with no HTTP server on the C# side. This sheet is the plan; job 54
-builds it. While it is an option (one release at least), the owner tests with the
-real AI programs (job 55), and what fails becomes a job before job 56. Job 56
-makes C# the default and keeps Node as the fallback for one more release.
+builds it. While it is an option, the owner tests with the real AI programs
+(job 55), and what fails becomes a job before job 56. Job 56 makes C# the only
+engine as soon as the owner's test passes: Node leaves the zip in that release,
+with no release that keeps Node as a fallback (owner, 30 November 2026). The way
+back is the previous release.
 
 See [native/porting/PLAN.md](../PLAN.md) phase 7 and
 [native/porting/README.md](../README.md) rules 1 to 12.
@@ -421,15 +423,13 @@ labels, response fields or visible errors.
 
 Put the choice in the existing closed-by-default **Advanced settings** section.
 Use this exact combined choice label, **Engine: Node (default) / C# (test)**,
-along with these labels:
+along with these labels (the app is English only):
 
-| English | Italian |
-|---|---|
-| Engine | Motore |
-| Node (default) | Node (predefinito) |
-| C# (test) | C# (in prova) |
-| C# is being tested. Some things may not work as expected. | C# è in fase di prova. Alcune funzioni potrebbero non funzionare come previsto. |
-| Restart Planwharf to use this choice. | Riavvia Planwharf per usare questa scelta. |
+- Engine
+- Node (default)
+- C# (test)
+- C# is being tested. Some things may not work as expected.
+- Restart Planwharf to use this choice.
 
 Store `engine` as `node` or `csharp` in the existing `Prefs` preference store,
 `native-window.json`. It is an app preference, not notebook content. Extend
@@ -606,18 +606,16 @@ calls and Crew work. Values must be real or explicitly not reported.
 - [ ] Success: both panels open and show the work and quota.
 - [ ] Failure: a panel is empty, wrong or stuck. Screenshot both panels.
 
-### Round 7 — Files, commit, push and Pull requests
+### Round 7 — Files, commit and push
 
 On a project with a GitHub link, open Files and press Commit, then Commit and
-push when changes exist; confirm each action and sign in if GitHub asks. Open
-Pull requests, try its state and author chips, More, Check again, and any
-available Fix in the background/Stop the fix action. If there is no GitHub link,
-write that and verify that Pull requests still opens.
+push when changes exist; confirm each action and sign in if GitHub asks. If there
+is no GitHub link, write that. (The Pull requests button left the app in #255.)
 
-- [ ] Success: the commit is reported, push reaches GitHub when applicable, and
-  Pull requests opens with its cards or an honest helper message.
-- [ ] Failure: a false success, frozen app or broken panel appears. Screenshot
-  Files, the confirmation and Pull requests; copy the line under the card.
+- [ ] Success: the commit is reported, and the push reaches GitHub when
+  applicable.
+- [ ] Failure: a false success or a frozen app appears. Screenshot Files and the
+  confirmation; copy the line under the card.
 
 ### Round 8 — computer and phone alerts
 

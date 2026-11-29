@@ -155,23 +155,22 @@ With **C# (test)** still chosen, start the tiny goal again if nothing is running
 
 ---
 
-## Round 7 — Pull requests, commit, push
+## Round 7 — Commit and push
 
-Do this on a project that has a GitHub link in **Settings → This project**. If you have no GitHub link, write “no GitHub on this project” and skip the push. Still open **Pull requests**.
+Do this on a project that has a GitHub link in **Settings → This project**. If you have no GitHub link, write “no GitHub on this project” and skip the push.
 
 **Do**
 
 1. Open **Files**. You should see **Not yet saved in Git** or **Nothing changed.**
 2. When the **Work finished** card is up, or when Files shows changes: **Commit**, then **Commit and push**. Confirm **Commit** or **Push**. If GitHub asks you to sign in, a window opens; sign in.
-3. Open **Pull requests**. Chips: **Open**, **Merged**, **Closed**; **All**, **Opened by Planwharf**, **Opened by others**. A card has number, title, checks (**Green** / **Red** / **Running** / **Not run**), and maybe **Conflicts**. **Fix in the background** and **Stop the fix** are on a card that can be fixed. Press **Check again**.
 
-**You should see.** A commit message on screen after commit. After push, a line that it went to GitHub, and the pull request in **Open**.
+**You should see.** A commit message on screen after commit. After push, a line that it went to GitHub; the pull request is on GitHub.
 
-**Success.** Commit and push do what the buttons say, or you skipped push for no GitHub and **Pull requests** still opens (it may say to install GitHub’s helper; the rest of the app keeps working).
+**Success.** Commit and push do what the buttons say, or you skipped push for no GitHub.
 
-**Failure.** Commit or push reports success but GitHub has nothing. The panel never loads. The app freezes.
+**Failure.** Commit or push reports success but GitHub has nothing. The app freezes.
 
-**If something else.** Screenshot **Files**, the confirm dialog, and **Pull requests**. Copy the green or red line under the card.
+**If something else.** Screenshot **Files** and the confirm dialog. Copy the green or red line under the card.
 
 ---
 
@@ -226,7 +225,7 @@ Do not try to fix anything. Send:
 
 1. **The round number** and which program (Claude Code, Codex, Grok, Gemini) if it was Round 4.
 2. **The exact words** on screen: the hint under the chat box (yellow or red), the title if it is **Planwharf could not start**, the Settings warning, the Decisions question.
-3. **Screenshots:** the whole Planwharf window, plus a close-up of the panel you were in (Team, Settings, Progress, Usage, Pull requests, Phone).
+3. **Screenshots:** the whole Planwharf window, plus a close-up of the panel you were in (Team, Settings, Progress, Usage, Phone).
 4. **The work’s notes:** **Progress → Work plan**. That button opens the notes Planwharf wrote for this work. Attach that file if it opens. There is no button today that opens the app’s start log; do not hunt through folders. The line under the title is enough for a start failure.
 5. Whether **Engine** was **C# (test)** or **Node**.
 6. What you clicked last.
@@ -244,9 +243,8 @@ All of these must be true:
 - A crew question can be answered when one appears.
 - **Team** shows accounts and quota (or **quota not reported**). A model under its limit is marked **· under its limit**.
 - **Progress** and **Usage** show this work.
-- **Commit** / **Commit and push** work on a linked GitHub project, or you honestly skipped push. **Pull requests** opens.
+- **Commit** / **Commit and push** work on a linked GitHub project, or you honestly skipped push.
 - The computer alert fires when work ends or needs you, with **Look** toggles on. Phone is checked if it was already set up.
 - Changing engine while work runs follows the rule in Round 9: no silent switch, no restart for a refused change, no lost work, and **Resume** only after saved work is verified.
 
 A skipped program that was **Not installed**, a skipped phone, a skipped push without GitHub, or no decision in this sitting, is not a fail. Anything else that fails becomes a job in the list before job 56. Then you try this test again.
-
