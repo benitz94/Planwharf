@@ -491,4 +491,4 @@ before Job 43 acceptance; no cross-platform CI result is claimed.
 | Job 51 looped: each step stopped on tests outside its own files, the lead split the same parts again, and since files changed each round the crew never counted it as no progress | #249 |
 | Job 52 went round in circles: every work finished, and the lead's review sent it back for evidence the crew could not produce (an owner test, CI on other systems) | #252 |
 | Fix on a pull request never fixed a failing check: the model got only the check names and a `gh run view --log-failed` that fails with no terminal. Planwharf now reads each failing log and gives the model the lines that name the failure | #253 |
-| Phase 7 was one line in the work list, with no sheet: the lead would have taken the whole phase as one job. It is now four jobs: the sheet, the C# engine as a choice in Settings, the owner's test, the C# engine as the default | #? |
+| Phase 7 was one line in the work list, with no sheet: the lead would have taken the whole phase as one job. It is now four jobs: the sheet, the C# engine as a choice in Settings, the owner's test, the C# engine as the default | #254 |
