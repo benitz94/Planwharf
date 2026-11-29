@@ -661,7 +661,7 @@ work for the owner.
 When any round fails, send the round number (and the program for Round 4), the
 exact on-screen words, the whole-window and panel screenshots, the work notes
 opened through Progress → Work plan, whether the engine was C# (test) or Node,
-and what was clicked last. Each failure becomes a job in the work list before
+and what was clicked last. Each failure becomes a job in the work list
 before job 56, then the owner repeats the test. Passing means the same projects, chat,
 attempts and stopped work survive switching back to Node (default). Passing
 also requires the owner-visible restart sequence: after each engine change,

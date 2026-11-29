@@ -20,6 +20,14 @@ const SWITCH_LINES = [
 ];
 const CHANGE = /Choose \*\*(?:C# \(test\)|Node \(default\))\*\*(?: again)?/g;
 const STEP = ['Restart Planwharf', 'Confirm the active engine', 'Verify saved work'];
+// "Restart Planwharf to use this choice." is the quoted Settings warning that
+// round 2 reads before it restarts, not the restart step itself. Match the step
+// so deleting it cannot be covered by that label.
+const STEP_PATTERN = {
+  'Restart Planwharf': /Restart Planwharf(?! to use this choice)/,
+  'Confirm the active engine': /Confirm the active engine/,
+  'Verify saved work': /Verify saved work/,
+};
 
 function textOf(value) {
   if (typeof value !== 'string') return '';
@@ -65,7 +73,7 @@ function assessRound(label, round, choices, resume) {
   for (const [index, mark] of marks.entries()) {
     const span = body.slice(mark.index, marks[index + 1]?.index ?? body.length);
     for (const need of STEP) {
-      if (!span.includes(need)) errors.push(`${label}: change ${index + 1} missing ${need}`);
+      if (span.search(STEP_PATTERN[need]) < 0) errors.push(`${label}: change ${index + 1} missing ${need}`);
     }
     const verifyAt = span.indexOf('Verify saved work');
     const resumeAt = span.indexOf('Press **Resume**');
