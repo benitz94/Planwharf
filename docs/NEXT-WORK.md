@@ -36,6 +36,9 @@ jobs itself, one at a time, in the order below; each one is reviewed before it i
 9. Do only the job you took. A test that already fails on `origin/main`, before your change, is not
    yours to fix: name it to the owner in your answer and in the commit message, and go on with the job
    (job 14 collects those failures).
+10. A test that compares a path under the temporary folder compares it resolved
+    (`ScenarioParityTests.RealRootForTests(path)` in C#, `fs.realpathSync` in JavaScript): on macOS
+    `/var` is a link to `/private/var`, and the engine returns resolved paths.
 
 ## The list
 

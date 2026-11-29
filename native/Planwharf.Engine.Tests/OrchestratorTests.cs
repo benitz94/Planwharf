@@ -295,7 +295,7 @@ public sealed class OrchestratorTests
         var result = await orchestra.InspectRepositoryAsync("alpha");
         Assert.True(result.Ok);
         var row = orchestra.EntryRow("alpha");
-        Assert.Equal(world.Dir, Text(row["repository"]!["folder"]));
+        Assert.Equal(ScenarioParityTests.RealRootForTests(world.Dir), Text(row["repository"]!["folder"]));
         Assert.Equal(1, row["facts"]!["fileCount"]!.GetValue<int>());
     }
 
@@ -470,7 +470,7 @@ public sealed class OrchestratorTests
 
         var facts = orchestra.Inspect(world.Dir);
         Assert.Null(facts["error"]);
-        Assert.Equal(world.Dir, Text(facts["folder"]));
+        Assert.Equal(ScenarioParityTests.RealRootForTests(world.Dir), Text(facts["folder"]));
         Assert.Empty(orchestra.DocsFor(Path.Combine(world.Dir, "missing")));
     }
 
