@@ -71,5 +71,7 @@
     "scenarioFloors": {
       "orchestrator-state": 7
     }
-  }
+  },
+  "chat-mode": { "minCases": 125 },
+  "saving-mode": { "minCases": 163 }
 }

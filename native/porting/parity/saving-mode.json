@@ -1,0 +1,1422 @@
+[
+  {
+    "fn": "normalize",
+    "args": [
+      null
+    ],
+    "result": null
+  },
+  {
+    "fn": "normalize",
+    "args": [
+      ""
+    ],
+    "result": null
+  },
+  {
+    "fn": "normalize",
+    "args": [
+      " Normal "
+    ],
+    "result": "normal"
+  },
+  {
+    "fn": "normalize",
+    "args": [
+      "SAFE"
+    ],
+    "result": "safe"
+  },
+  {
+    "fn": "normalize",
+    "args": [
+      "ultra safe"
+    ],
+    "result": "ultra-safe"
+  },
+  {
+    "fn": "normalize",
+    "args": [
+      "ultra_safe"
+    ],
+    "result": "ultra-safe"
+  },
+  {
+    "fn": "normalize",
+    "args": [
+      "ultra__safe"
+    ],
+    "result": "ultra-safe"
+  },
+  {
+    "fn": "normalize",
+    "args": [
+      "ultra___safe"
+    ],
+    "result": "ultra-safe"
+  },
+  {
+    "fn": "normalize",
+    "args": [
+      "  ULTRA   SAFE  "
+    ],
+    "result": "ultra-safe"
+  },
+  {
+    "fn": "normalize",
+    "args": [
+      "nope"
+    ],
+    "result": null
+  },
+  {
+    "fn": "normalize",
+    "args": [
+      "normale"
+    ],
+    "result": "normal"
+  },
+  {
+    "fn": "normalize",
+    "args": [
+      "sicura"
+    ],
+    "result": "safe"
+  },
+  {
+    "fn": "normalize",
+    "args": [
+      "sicuro"
+    ],
+    "result": "safe"
+  },
+  {
+    "fn": "normalize",
+    "args": [
+      "ultrasafe"
+    ],
+    "result": "ultra-safe"
+  },
+  {
+    "fn": "normalize",
+    "args": [
+      "ultra sicura"
+    ],
+    "result": "ultra-safe"
+  },
+  {
+    "fn": "normalize",
+    "args": [
+      "ultra sicuro"
+    ],
+    "result": "ultra-safe"
+  },
+  {
+    "fn": "normalize",
+    "args": [
+      "ultra-safe"
+    ],
+    "result": "ultra-safe"
+  },
+  {
+    "fn": "normalize",
+    "args": [
+      "Ultra_Sicura"
+    ],
+    "result": null
+  },
+  {
+    "fn": "normalize",
+    "args": [
+      "ultra\tsafe"
+    ],
+    "result": "ultra-safe"
+  },
+  {
+    "fn": "normalize",
+    "args": [
+      "ultra\n safe"
+    ],
+    "result": "ultra-safe"
+  },
+  {
+    "fn": "normalize",
+    "args": [
+      "ultra safe"
+    ],
+    "result": "ultra-safe"
+  },
+  {
+    "fn": "normalize",
+    "args": [
+      "ultra safe"
+    ],
+    "result": null
+  },
+  {
+    "fn": "normalize",
+    "args": [
+      "pipeline"
+    ],
+    "result": null
+  },
+  {
+    "fn": "persisted",
+    "args": [
+      null
+    ],
+    "result": "normal"
+  },
+  {
+    "fn": "persisted",
+    "args": [
+      ""
+    ],
+    "result": "normal"
+  },
+  {
+    "fn": "persisted",
+    "args": [
+      "nope"
+    ],
+    "result": "normal"
+  },
+  {
+    "fn": "persisted",
+    "args": [
+      "sicura"
+    ],
+    "result": "safe"
+  },
+  {
+    "fn": "persisted",
+    "args": [
+      "ultra sicura"
+    ],
+    "result": "ultra-safe"
+  },
+  {
+    "fn": "persisted",
+    "args": [
+      "safe"
+    ],
+    "result": "safe"
+  },
+  {
+    "fn": "persisted",
+    "args": [
+      "normal"
+    ],
+    "result": "normal"
+  },
+  {
+    "fn": "persisted",
+    "args": [
+      "SAFE"
+    ],
+    "result": "safe"
+  },
+  {
+    "fn": "teamWeight",
+    "args": [
+      null
+    ],
+    "result": null
+  },
+  {
+    "fn": "teamWeight",
+    "args": [
+      ""
+    ],
+    "result": null
+  },
+  {
+    "fn": "teamWeight",
+    "args": [
+      "premium"
+    ],
+    "result": "premium"
+  },
+  {
+    "fn": "teamWeight",
+    "args": [
+      "flagship"
+    ],
+    "result": "premium"
+  },
+  {
+    "fn": "teamWeight",
+    "args": [
+      " Flagship "
+    ],
+    "result": "premium"
+  },
+  {
+    "fn": "teamWeight",
+    "args": [
+      "mid"
+    ],
+    "result": "default"
+  },
+  {
+    "fn": "teamWeight",
+    "args": [
+      "default"
+    ],
+    "result": "default"
+  },
+  {
+    "fn": "teamWeight",
+    "args": [
+      "DEFAULT"
+    ],
+    "result": "default"
+  },
+  {
+    "fn": "teamWeight",
+    "args": [
+      "light"
+    ],
+    "result": "light"
+  },
+  {
+    "fn": "teamWeight",
+    "args": [
+      " light "
+    ],
+    "result": "light"
+  },
+  {
+    "fn": "teamWeight",
+    "args": [
+      "nope"
+    ],
+    "result": null
+  },
+  {
+    "fn": "teamWeight",
+    "args": [
+      "PREMIUM"
+    ],
+    "result": "premium"
+  },
+  {
+    "fn": "modelClass",
+    "args": [
+      null
+    ],
+    "result": "mid"
+  },
+  {
+    "fn": "modelClass",
+    "args": [
+      null,
+      0
+    ],
+    "result": "flagship"
+  },
+  {
+    "fn": "modelClass",
+    "args": [
+      null,
+      1
+    ],
+    "result": "mid"
+  },
+  {
+    "fn": "modelClass",
+    "args": [
+      null,
+      2
+    ],
+    "result": "light"
+  },
+  {
+    "fn": "modelClass",
+    "args": [
+      {
+        "id": "fable",
+        "weight": "premium",
+        "leadTier": 0,
+        "weightSource": "lineup"
+      }
+    ],
+    "result": "flagship"
+  },
+  {
+    "fn": "modelClass",
+    "args": [
+      {
+        "id": "sonnet",
+        "weight": "default",
+        "leadTier": 1,
+        "weightSource": "lineup"
+      }
+    ],
+    "result": "mid"
+  },
+  {
+    "fn": "modelClass",
+    "args": [
+      {
+        "id": "haiku",
+        "weight": "light",
+        "leadTier": 2,
+        "weightSource": "lineup"
+      }
+    ],
+    "result": "light"
+  },
+  {
+    "fn": "modelClass",
+    "args": [
+      {
+        "id": "flash",
+        "label": "Gemini 3.8 Flash (High)",
+        "weight": "light",
+        "leadTier": 2,
+        "weightSource": "lineup"
+      },
+      2
+    ],
+    "result": "light"
+  },
+  {
+    "fn": "modelClass",
+    "args": [
+      {
+        "id": "fable",
+        "weight": "light",
+        "leadTier": 0,
+        "weightSource": "team"
+      },
+      0
+    ],
+    "result": "light"
+  },
+  {
+    "fn": "modelClass",
+    "args": [
+      {
+        "weightSource": "team",
+        "weight": "premium"
+      }
+    ],
+    "result": "flagship"
+  },
+  {
+    "fn": "modelClass",
+    "args": [
+      {
+        "weightSource": "team",
+        "weight": "default"
+      },
+      0
+    ],
+    "result": "mid"
+  },
+  {
+    "fn": "modelClass",
+    "args": [
+      {
+        "weightSource": "team",
+        "weight": "flagship",
+        "leadTier": 0
+      }
+    ],
+    "result": "flagship"
+  },
+  {
+    "fn": "modelClass",
+    "args": [
+      {
+        "weightSource": "team",
+        "weight": "Light",
+        "leadTier": 0
+      }
+    ],
+    "result": "flagship"
+  },
+  {
+    "fn": "modelClass",
+    "args": [
+      {
+        "leadTier": 1.5,
+        "weight": "premium"
+      }
+    ],
+    "result": "flagship"
+  },
+  {
+    "fn": "modelClass",
+    "args": [
+      {
+        "leadTier": 1,
+        "weight": "premium"
+      }
+    ],
+    "result": "mid"
+  },
+  {
+    "fn": "modelClass",
+    "args": [
+      {
+        "weight": "Premium"
+      }
+    ],
+    "result": "mid"
+  },
+  {
+    "fn": "modelClass",
+    "args": [
+      {
+        "weight": " light "
+      }
+    ],
+    "result": "mid"
+  },
+  {
+    "fn": "modelClass",
+    "args": [
+      {
+        "leadTier": 5,
+        "weight": "premium"
+      }
+    ],
+    "result": "flagship"
+  },
+  {
+    "fn": "modelClass",
+    "args": [
+      {
+        "leadTier": "1",
+        "weight": "light"
+      }
+    ],
+    "result": "light"
+  },
+  {
+    "fn": "modelClass",
+    "args": [
+      {
+        "weight": "premium"
+      }
+    ],
+    "result": "flagship"
+  },
+  {
+    "fn": "allowedClasses",
+    "args": [
+      "normal"
+    ],
+    "result": [
+      "flagship",
+      "mid",
+      "light"
+    ]
+  },
+  {
+    "fn": "allowedClasses",
+    "args": [
+      "safe"
+    ],
+    "result": [
+      "mid",
+      "light"
+    ]
+  },
+  {
+    "fn": "allowedClasses",
+    "args": [
+      "ultra-safe"
+    ],
+    "result": [
+      "light"
+    ]
+  },
+  {
+    "fn": "allowedClasses",
+    "args": [
+      "nope"
+    ],
+    "result": [
+      "flagship",
+      "mid",
+      "light"
+    ]
+  },
+  {
+    "fn": "allowedClasses",
+    "args": [
+      null
+    ],
+    "result": [
+      "flagship",
+      "mid",
+      "light"
+    ]
+  },
+  {
+    "fn": "allowedClasses",
+    "args": [
+      ""
+    ],
+    "result": [
+      "flagship",
+      "mid",
+      "light"
+    ]
+  },
+  {
+    "fn": "allowedClasses",
+    "args": [
+      "SAFE"
+    ],
+    "result": [
+      "mid",
+      "light"
+    ]
+  },
+  {
+    "fn": "allowedClasses",
+    "args": [
+      "ultra safe"
+    ],
+    "result": [
+      "light"
+    ]
+  },
+  {
+    "fn": "allows",
+    "args": [
+      "normal",
+      {
+        "leadTier": 0,
+        "weight": "premium",
+        "weightSource": "lineup"
+      }
+    ],
+    "result": true
+  },
+  {
+    "fn": "allows",
+    "args": [
+      "normal",
+      {
+        "leadTier": 1,
+        "weight": "default",
+        "weightSource": "lineup"
+      }
+    ],
+    "result": true
+  },
+  {
+    "fn": "allows",
+    "args": [
+      "normal",
+      {
+        "leadTier": 2,
+        "weight": "light",
+        "weightSource": "lineup"
+      }
+    ],
+    "result": true
+  },
+  {
+    "fn": "allows",
+    "args": [
+      "safe",
+      {
+        "leadTier": 0,
+        "weight": "premium",
+        "weightSource": "lineup"
+      }
+    ],
+    "result": false
+  },
+  {
+    "fn": "allows",
+    "args": [
+      "safe",
+      {
+        "leadTier": 1,
+        "weight": "default",
+        "weightSource": "lineup"
+      }
+    ],
+    "result": true
+  },
+  {
+    "fn": "allows",
+    "args": [
+      "safe",
+      {
+        "leadTier": 2,
+        "weight": "light",
+        "weightSource": "lineup"
+      }
+    ],
+    "result": true
+  },
+  {
+    "fn": "allows",
+    "args": [
+      "ultra-safe",
+      {
+        "leadTier": 0,
+        "weight": "premium",
+        "weightSource": "lineup"
+      }
+    ],
+    "result": false
+  },
+  {
+    "fn": "allows",
+    "args": [
+      "ultra-safe",
+      {
+        "leadTier": 1,
+        "weight": "default",
+        "weightSource": "lineup"
+      }
+    ],
+    "result": false
+  },
+  {
+    "fn": "allows",
+    "args": [
+      "ultra-safe",
+      {
+        "leadTier": 2,
+        "weight": "light",
+        "weightSource": "lineup"
+      }
+    ],
+    "result": true
+  },
+  {
+    "fn": "allows",
+    "args": [
+      "safe",
+      {
+        "id": "fable",
+        "weight": "light",
+        "leadTier": 0,
+        "weightSource": "team"
+      },
+      0
+    ],
+    "result": true
+  },
+  {
+    "fn": "allows",
+    "args": [
+      "ultra-safe",
+      null
+    ],
+    "result": false
+  },
+  {
+    "fn": "allows",
+    "args": [
+      null,
+      null
+    ],
+    "result": true
+  },
+  {
+    "fn": "allows",
+    "args": [
+      "safe",
+      null,
+      0
+    ],
+    "result": false
+  },
+  {
+    "fn": "allows",
+    "args": [
+      "safe",
+      null,
+      2
+    ],
+    "result": true
+  },
+  {
+    "fn": "order",
+    "args": [
+      null
+    ],
+    "result": null
+  },
+  {
+    "fn": "order",
+    "args": [
+      ""
+    ],
+    "result": null
+  },
+  {
+    "fn": "order",
+    "args": [
+      "   "
+    ],
+    "result": null
+  },
+  {
+    "fn": "order",
+    "args": [
+      "mode normal"
+    ],
+    "result": {
+      "action": "saving-mode",
+      "savingMode": "normal"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "modalità normale"
+    ],
+    "result": {
+      "action": "saving-mode",
+      "savingMode": "normal"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "modalita normale"
+    ],
+    "result": {
+      "action": "saving-mode",
+      "savingMode": "normal"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "mode safe"
+    ],
+    "result": {
+      "action": "saving-mode",
+      "savingMode": "safe"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "modalità sicura"
+    ],
+    "result": {
+      "action": "saving-mode",
+      "savingMode": "safe"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "modalita sicura"
+    ],
+    "result": {
+      "action": "saving-mode",
+      "savingMode": "safe"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "mode ultra safe"
+    ],
+    "result": {
+      "action": "saving-mode",
+      "savingMode": "ultra-safe"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "mode ultra-safe"
+    ],
+    "result": {
+      "action": "saving-mode",
+      "savingMode": "ultra-safe"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "modalità ultra sicura"
+    ],
+    "result": {
+      "action": "saving-mode",
+      "savingMode": "ultra-safe"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "modalita ultra sicura"
+    ],
+    "result": {
+      "action": "saving-mode",
+      "savingMode": "ultra-safe"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "  Mode Safe. "
+    ],
+    "result": {
+      "action": "saving-mode",
+      "savingMode": "safe"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "mode ultra  safe!"
+    ],
+    "result": {
+      "action": "saving-mode",
+      "savingMode": "ultra-safe"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "modalità ultra sicura."
+    ],
+    "result": {
+      "action": "saving-mode",
+      "savingMode": "ultra-safe"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "mode safe please"
+    ],
+    "result": null
+  },
+  {
+    "fn": "order",
+    "args": [
+      "mode talk"
+    ],
+    "result": null
+  },
+  {
+    "fn": "order",
+    "args": [
+      "mode plan"
+    ],
+    "result": null
+  },
+  {
+    "fn": "order",
+    "args": [
+      "mode safe?"
+    ],
+    "result": {
+      "action": "saving-mode",
+      "savingMode": "safe"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "MODE ULTRA-SAFE!!!"
+    ],
+    "result": {
+      "action": "saving-mode",
+      "savingMode": "ultra-safe"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "MODALITÀ NORMALE"
+    ],
+    "result": {
+      "action": "saving-mode",
+      "savingMode": "normal"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "MODALITA SICURA"
+    ],
+    "result": {
+      "action": "saving-mode",
+      "savingMode": "safe"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "  modalita   normale.  "
+    ],
+    "result": {
+      "action": "saving-mode",
+      "savingMode": "normal"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "mode pipeline"
+    ],
+    "result": null
+  },
+  {
+    "fn": "label",
+    "args": [
+      "safe",
+      "en"
+    ],
+    "result": "Safe"
+  },
+  {
+    "fn": "label",
+    "args": [
+      "safe",
+      "it"
+    ],
+    "result": "Sicura"
+  },
+  {
+    "fn": "label",
+    "args": [
+      "ultra-safe",
+      "it"
+    ],
+    "result": "Ultra sicura"
+  },
+  {
+    "fn": "label",
+    "args": [
+      "normal",
+      "en"
+    ],
+    "result": "Normal"
+  },
+  {
+    "fn": "label",
+    "args": [
+      "normal",
+      "it"
+    ],
+    "result": "Normale"
+  },
+  {
+    "fn": "label",
+    "args": [
+      "ultra-safe",
+      "en"
+    ],
+    "result": "Ultra safe"
+  },
+  {
+    "fn": "label",
+    "args": [
+      null,
+      "it"
+    ],
+    "result": "Normale"
+  },
+  {
+    "fn": "label",
+    "args": [
+      null,
+      "en"
+    ],
+    "result": "Normal"
+  },
+  {
+    "fn": "label",
+    "args": [
+      null
+    ],
+    "result": "Normal"
+  },
+  {
+    "fn": "label",
+    "args": [
+      "nope",
+      "it"
+    ],
+    "result": "Normale"
+  },
+  {
+    "fn": "label",
+    "args": [
+      "safe",
+      "fr"
+    ],
+    "result": "Safe"
+  },
+  {
+    "fn": "label",
+    "args": [
+      "safe",
+      null
+    ],
+    "result": "Safe"
+  },
+  {
+    "fn": "label",
+    "args": [
+      "",
+      "it"
+    ],
+    "result": "Normale"
+  },
+  {
+    "fn": "blockedReason",
+    "args": [],
+    "result": "Stopped: Normal allows no model for Build on this step. Change the saving mode in Team, or give an allowed model the role."
+  },
+  {
+    "fn": "blockedReason",
+    "args": [
+      null
+    ],
+    "error": "Cannot destructure property 'mode' of '(intermediate value)(intermediate value)(intermediate value)' as it is null."
+  },
+  {
+    "fn": "blockedReason",
+    "args": [
+      {}
+    ],
+    "result": "Stopped: Normal allows no model for Build on this step. Change the saving mode in Team, or give an allowed model the role."
+  },
+  {
+    "fn": "blockedReason",
+    "args": [
+      {
+        "mode": "safe",
+        "title": "Fix the list",
+        "role": "Build",
+        "leftOut": [
+          "Fable"
+        ],
+        "underLimit": [
+          "Haiku"
+        ]
+      }
+    ],
+    "result": "Stopped: Safe allows no model for Build on \"Fix the list\". Safe leaves out Fable. under their limit: Haiku. Change the saving mode in Team, or give an allowed model the role."
+  },
+  {
+    "fn": "blockedReason",
+    "args": [
+      {
+        "mode": "ultra-safe",
+        "title": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "role": "Verify"
+      }
+    ],
+    "result": "Stopped: Ultra safe allows no model for Verify on \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\". Change the saving mode in Team, or give an allowed model the role."
+  },
+  {
+    "fn": "blockedReason",
+    "args": [
+      {
+        "mode": "safe",
+        "title": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "role": "Build"
+      }
+    ],
+    "result": "Stopped: Safe allows no model for Build on \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\". Change the saving mode in Team, or give an allowed model the role."
+  },
+  {
+    "fn": "blockedReason",
+    "args": [
+      {
+        "mode": "safe",
+        "title": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaéYZ"
+      }
+    ],
+    "result": "Stopped: Safe allows no model for Build on \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaé\". Change the saving mode in Team, or give an allowed model the role."
+  },
+  {
+    "fn": "blockedReason",
+    "args": [
+      {
+        "mode": "safe",
+        "title": "",
+        "leftOut": [
+          "A",
+          "B"
+        ]
+      }
+    ],
+    "result": "Stopped: Safe allows no model for Build on this step. Safe leaves out A, B. Change the saving mode in Team, or give an allowed model the role."
+  },
+  {
+    "fn": "blockedReason",
+    "args": [
+      {
+        "mode": "normal"
+      }
+    ],
+    "result": "Stopped: Normal allows no model for Build on this step. Change the saving mode in Team, or give an allowed model the role."
+  },
+  {
+    "fn": "blockedReason",
+    "args": [
+      {
+        "mode": "safe",
+        "underLimit": [
+          "Haiku",
+          "Sonnet"
+        ]
+      }
+    ],
+    "result": "Stopped: Safe allows no model for Build on this step. under their limit: Haiku, Sonnet. Change the saving mode in Team, or give an allowed model the role."
+  },
+  {
+    "fn": "blockedReason",
+    "args": [
+      {
+        "mode": "safe",
+        "title": "Fix",
+        "role": "",
+        "leftOut": []
+      }
+    ],
+    "result": "Stopped: Safe allows no model for Build on \"Fix\". Change the saving mode in Team, or give an allowed model the role."
+  },
+  {
+    "fn": "blockedReason",
+    "args": [
+      {
+        "leftOut": null
+      }
+    ],
+    "error": "Cannot read properties of null (reading 'length')"
+  },
+  {
+    "fn": "blockedReason",
+    "args": [
+      {
+        "underLimit": null
+      }
+    ],
+    "error": "Cannot read properties of null (reading 'length')"
+  },
+  {
+    "fn": "leadFallbackNote",
+    "args": [
+      "ultra-safe",
+      {
+        "label": "Haiku"
+      }
+    ],
+    "result": "Ultra safe allows no lead. Planwharf keeps Haiku, the best model of the lowest class that can still answer."
+  },
+  {
+    "fn": "leadFallbackNote",
+    "args": [
+      "safe",
+      {
+        "label": "",
+        "id": "sonnet"
+      }
+    ],
+    "result": "Safe allows no lead. Planwharf keeps sonnet, the best model of the lowest class that can still answer."
+  },
+  {
+    "fn": "leadFallbackNote",
+    "args": [
+      "normal",
+      null
+    ],
+    "result": "Normal allows no lead. Planwharf keeps a model, the best model of the lowest class that can still answer."
+  },
+  {
+    "fn": "leadFallbackNote",
+    "args": [
+      "safe",
+      {
+        "id": "haiku"
+      }
+    ],
+    "result": "Safe allows no lead. Planwharf keeps haiku, the best model of the lowest class that can still answer."
+  },
+  {
+    "fn": "leadFallbackNote",
+    "args": [
+      "safe",
+      {}
+    ],
+    "result": "Safe allows no lead. Planwharf keeps a model, the best model of the lowest class that can still answer."
+  },
+  {
+    "fn": "leadFallbackNote",
+    "args": [
+      null,
+      null
+    ],
+    "result": "Normal allows no lead. Planwharf keeps a model, the best model of the lowest class that can still answer."
+  },
+  {
+    "fn": "verifyLightNote",
+    "args": [
+      "ultra-safe"
+    ],
+    "result": "Ultra safe uses a light model to verify. The usual strong model for Verify gives way to this mode."
+  },
+  {
+    "fn": "verifyLightNote",
+    "args": [
+      "safe"
+    ],
+    "result": "Safe uses a light model to verify. The usual strong model for Verify gives way to this mode."
+  },
+  {
+    "fn": "verifyLightNote",
+    "args": [
+      "normal"
+    ],
+    "result": "Normal uses a light model to verify. The usual strong model for Verify gives way to this mode."
+  },
+  {
+    "fn": "verifyLightNote",
+    "args": [
+      null
+    ],
+    "result": "Normal uses a light model to verify. The usual strong model for Verify gives way to this mode."
+  },
+  {
+    "fn": "verifyLightNote",
+    "args": [
+      "nope"
+    ],
+    "result": "Normal uses a light model to verify. The usual strong model for Verify gives way to this mode."
+  },
+  {
+    "fn": "leadInstruction",
+    "args": [
+      "safe"
+    ],
+    "result": "Saving mode is Safe: do not choose a flagship model for the lead or the crew. Use mid and light models only."
+  },
+  {
+    "fn": "leadInstruction",
+    "args": [
+      "ultra-safe"
+    ],
+    "result": "Saving mode is Ultra safe: use light models only for the lead and the crew. A light model verifies, and that replaces the usual strong model for Verify."
+  },
+  {
+    "fn": "leadInstruction",
+    "args": [
+      "normal"
+    ],
+    "result": ""
+  },
+  {
+    "fn": "leadInstruction",
+    "args": [
+      null
+    ],
+    "result": ""
+  },
+  {
+    "fn": "leadInstruction",
+    "args": [
+      "nope"
+    ],
+    "result": ""
+  },
+  {
+    "fn": "leadInstruction",
+    "args": [
+      ""
+    ],
+    "result": ""
+  },
+  {
+    "fn": "changedSentence",
+    "args": [
+      "safe",
+      "en"
+    ],
+    "result": "Saving mode is now Safe. It applies from the next step."
+  },
+  {
+    "fn": "changedSentence",
+    "args": [
+      "ultra-safe",
+      "it"
+    ],
+    "result": "La modalità di risparmio è ora Ultra sicura. Vale dal prossimo passo."
+  },
+  {
+    "fn": "changedSentence",
+    "args": [
+      "normal",
+      "it"
+    ],
+    "result": "La modalità di risparmio è ora Normale. Vale dal prossimo passo."
+  },
+  {
+    "fn": "changedSentence",
+    "args": [
+      "safe",
+      "IT"
+    ],
+    "result": "Saving mode is now Safe. It applies from the next step."
+  },
+  {
+    "fn": "changedSentence",
+    "args": [
+      "safe",
+      null
+    ],
+    "result": "Saving mode is now Safe. It applies from the next step."
+  },
+  {
+    "fn": "changedSentence",
+    "args": [
+      null,
+      "it"
+    ],
+    "result": "La modalità di risparmio è ora Normale. Vale dal prossimo passo."
+  },
+  {
+    "fn": "changedSentence",
+    "args": [
+      "nope",
+      "en"
+    ],
+    "result": "Saving mode is now Normal. It applies from the next step."
+  },
+  {
+    "fn": "changedSentence",
+    "args": [
+      "ultra sicura",
+      "it"
+    ],
+    "result": "La modalità di risparmio è ora Ultra sicura. Vale dal prossimo passo."
+  },
+  {
+    "fn": "changedSentence",
+    "args": [
+      "safe"
+    ],
+    "result": "Saving mode is now Safe. It applies from the next step."
+  },
+  {
+    "fn": "changedSentence",
+    "args": [
+      null,
+      null
+    ],
+    "result": "Saving mode is now Normal. It applies from the next step."
+  }
+]

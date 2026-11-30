@@ -4,7 +4,8 @@ using Planwharf.Engine;
 
 namespace Planwharf.Native;
 
-// The window's own preferences, kept on this computer: the theme and the text colour.
+// The window's own preferences, kept on this computer: the theme, the text colour, and which
+// engine to start next (Node by default, or C# for testing). Stored in native-window.json.
 static class Prefs
 {
     internal static string File { get; set; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData, Environment.SpecialFolderOption.Create) is { Length: > 0 } root ? root
@@ -14,6 +15,8 @@ static class Prefs
     public static string Ink { get; private set; } = "white";
     public static string Accent { get; private set; } = "green";
     public static AlertOptions Alerts { get; private set; } = new();
+    // "node" or "csharp". Missing, invalid or unreadable values read as Node.
+    public static string Engine { get; private set; } = EngineChoice.Node;
 
     public static void Load()
     {
@@ -22,6 +25,7 @@ static class Prefs
         Ink = "white";
         Accent = "green";
         Alerts = new();
+        Engine = EngineChoice.Node;
         try
         {
             var saved = JsonNode.Parse(System.IO.File.ReadAllText(File));
@@ -29,35 +33,66 @@ static class Prefs
             if (saved?["theme"]?.GetValue<string>() is "light" or "dark") Theme = saved["theme"]!.GetValue<string>();
             if (saved?["ink"]?.GetValue<string>() is { Length: > 0 } ink) Ink = ink;
             if (saved?["accent"]?.GetValue<string>() is { Length: > 0 } accent) Accent = accent;
+            // Missing, invalid or unreadable engine becomes Node, without wiping other prefs.
+            string? rawEngine = null;
+            try { rawEngine = saved?["engine"] is JsonValue ev && ev.TryGetValue<string>(out var text) ? text : null; }
+            catch { rawEngine = null; }
+            Engine = EngineChoice.Normalize(rawEngine);
         }
         catch { /* first start, or an unreadable file: the defaults stay */ }
     }
 
-    // Only what is given changes; the rest stays as it was.
-    public static void Save(string? theme = null, string? ink = null, string? accent = null, AlertOptions? alerts = null)
+    // Only what is given changes; the rest stays as it was. Returns false when the write did not
+    // succeed, so the engine choice can report failure instead of claiming it was saved.
+    // Unknown fields already on disk are kept; theme, ink, accent, alerts and engine are written.
+    // Theme, ink, accent and alerts still apply in memory when the write fails (until the window
+    // closes). The engine preference only updates in memory after a successful write, because a
+    // failed engine save must not be announced as saved.
+    public static bool Save(string? theme = null, string? ink = null, string? accent = null, AlertOptions? alerts = null, string? engine = null)
     {
         if (alerts != null) Alerts = alerts;
         if (theme != null) Theme = theme == "light" ? "light" : "dark";
         if (ink != null) Ink = ink;
         if (accent != null) Accent = accent;
+        var nextEngine = engine != null ? EngineChoice.Normalize(engine) : Engine;
         var temporary = "";
         try
         {
             // A read-only file is a lock: do not replace it. On Windows the attribute already
             // blocks the move; on Linux and macOS it does not, so the check has to be here.
-            if (System.IO.File.Exists(File) && (System.IO.File.GetAttributes(File) & FileAttributes.ReadOnly) != 0) return;
+            if (System.IO.File.Exists(File) && (System.IO.File.GetAttributes(File) & FileAttributes.ReadOnly) != 0) return false;
             var directory = Path.GetDirectoryName(File);
             if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
             temporary = File + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            var json = new JsonObject { ["theme"] = Theme, ["ink"] = Ink, ["accent"] = Accent,
-                ["alertNotification"] = Alerts.Notification, ["alertFlash"] = Alerts.Flash, ["alertSound"] = Alerts.Sound }.ToJsonString();
-            System.IO.File.WriteAllText(temporary, json);
+            // Start from any existing object so unknown fields are not dropped.
+            JsonObject json;
+            try
+            {
+                json = System.IO.File.Exists(File) && JsonNode.Parse(System.IO.File.ReadAllText(File)) is JsonObject existing
+                    ? existing
+                    : new JsonObject();
+            }
+            catch
+            {
+                json = new JsonObject();
+            }
+            json["theme"] = Theme;
+            json["ink"] = Ink;
+            json["accent"] = Accent;
+            json["alertNotification"] = Alerts.Notification;
+            json["alertFlash"] = Alerts.Flash;
+            json["alertSound"] = Alerts.Sound;
+            json["engine"] = nextEngine;
+            System.IO.File.WriteAllText(temporary, json.ToJsonString());
             System.IO.File.Move(temporary, File, overwrite: true);
+            Engine = nextEngine;
+            return true;
         }
         catch
         {
-            // The choice still applies until the window closes. A failed replace must not leave a temp file.
+            // A failed replace must not leave a temp file. Engine stays at the last saved value.
             try { if (temporary.Length > 0) System.IO.File.Delete(temporary); } catch { /* nothing else to recover */ }
+            return false;
         }
     }
 }
