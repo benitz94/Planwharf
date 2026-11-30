@@ -67,7 +67,7 @@ public static class EngineChoice
             var status = StrictString(research["status"]).ToLowerInvariant();
             if (status is "watching" or "running" or "needs_approval") return true;
             if (IsTruthy(research["alive"])) return true;
-            if (research["pid"] is JsonValue pid && pid.TryGetValue<double>(out var n) && n > 0) return true;
+            if (IsPositiveNumber(research["pid"])) return true;
         }
 
         return false;
@@ -96,6 +96,17 @@ public static class EngineChoice
 
     static string StrictString(JsonNode? node) =>
         node is JsonValue value && value.TryGetValue<string>(out var text) ? text : "";
+
+    // A positive number, whether the node is JsonElement-backed (parsed JSON, where double reads it)
+    // or CLR-backed (an in-memory int or long, where double can fail). A string pid never counts.
+    static bool IsPositiveNumber(JsonNode? node)
+    {
+        if (node is not JsonValue value) return false;
+        if (value.TryGetValue<double>(out var d)) return d > 0;
+        if (value.TryGetValue<long>(out var l)) return l > 0;
+        if (value.TryGetValue<int>(out var i)) return i > 0;
+        return false;
+    }
 
     static bool IsTruthy(JsonNode? node)
     {

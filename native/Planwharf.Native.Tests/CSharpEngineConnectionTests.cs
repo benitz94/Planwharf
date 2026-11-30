@@ -371,6 +371,65 @@ public sealed class CSharpEngineConnectionTests : IDisposable
         Assert.Equal("[]", File.ReadAllText(uncertainLock));
     }
 
+    [Fact]
+    public async Task Send_before_start_reports_not_answering_and_does_not_dispatch()
+    {
+        var folder = Path.Combine(_root, Guid.NewGuid().ToString("N"));
+        await using var engine = new CSharpEngineConnection(folder);
+        var dispatched = 0;
+        CSharpEngineConnection.TestDispatch = (_, _, _) => { dispatched++; return Task.FromResult(new EngineReply(200, "{}")); };
+
+        // No StartAsync: the engine has no orchestrator and must refuse rather than touch the folder.
+        await Assert.ThrowsAsync<InvalidOperationException>(() => engine.SendAsync("GET", "/api/orchestrator", null));
+        Assert.Equal(0, dispatched);
+        Assert.False(File.Exists(Path.Combine(folder, ".attempts-plan", "app-instance.json")));
+    }
+
+    [Fact]
+    public async Task Start_is_idempotent_and_keeps_one_owner()
+    {
+        await using var engine = await Started();
+        var first = engine.Orchestrator;
+        var owner = ReadLock(engine);
+        var ownerId = owner["ownerId"]!.GetValue<string>();
+
+        // A second StartAsync must be a no-op: no new lock, no new orchestrator, no exception.
+        await engine.StartAsync("test", TimeSpan.FromSeconds(5));
+
+        Assert.Same(first, engine.Orchestrator);
+        Assert.Equal(ownerId, ReadLock(engine)["ownerId"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Concurrent_writers_never_overlap_and_all_complete()
+    {
+        await using var engine = await Started();
+        var inside = 0;
+        var overlap = 0;
+        var completed = 0;
+
+        async Task<int> Mutate()
+        {
+            return await engine.InWriteQueueAsync(async () =>
+            {
+                if (Interlocked.Increment(ref inside) != 1) Interlocked.Increment(ref overlap);
+                await Task.Yield();
+                await Task.Delay(1);
+                Interlocked.Decrement(ref inside);
+                Interlocked.Increment(ref completed);
+                return 0;
+            });
+        }
+
+        var writers = Enumerable.Range(0, 25).Select(_ => Task.Run(Mutate)).ToArray();
+        await Task.WhenAll(writers);
+
+        Assert.Equal(0, Volatile.Read(ref overlap));
+        Assert.Equal(25, Volatile.Read(ref completed));
+        // The single-writer gate is free again after the burst.
+        Assert.Equal(99, await engine.InWriteQueueAsync(() => Task.FromResult(99)));
+    }
+
     static JsonObject ReadLock(CSharpEngineConnection engine)
     {
         var file = Path.Combine(engine.AttemptsFolder, "app-instance.json");

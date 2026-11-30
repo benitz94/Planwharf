@@ -187,6 +187,62 @@ public sealed class EngineChoiceTests : IDisposable
         Assert.Null(allowed.Message);
     }
 
+    [Theory]
+    [InlineData("running", 0, false)]
+    [InlineData("needs_approval", 0, false)]
+    [InlineData("watching", 0, false)]
+    [InlineData("idle", 7, false)]
+    [InlineData("idle", 0, true)]
+    [InlineData("done", 0, false)]
+    public void Each_live_research_signal_refuses(string status, int pid, bool alive)
+    {
+        var research = new JsonObject { ["status"] = status };
+        if (pid > 0) research["pid"] = pid;
+        if (alive) research["alive"] = true;
+        var snapshot = new JsonObject
+        {
+            ["projects"] = new JsonArray(),
+            ["researches"] = new JsonArray { research },
+        };
+        // "done" with no pid and no alive flag is the only idle row here: it alone allows the change.
+        var expectRunning = status is "running" or "needs_approval" or "watching" || pid > 0 || alive;
+        Assert.Equal(expectRunning, EngineChoice.IsWorkOrReplyRunning(snapshot));
+        Assert.Equal(!expectRunning, EngineChoice.CanChange("csharp", snapshot).Ok);
+    }
+
+    [Fact]
+    public void Other_background_work_refuses_even_with_no_snapshot()
+    {
+        // The flag short-circuits before the snapshot is read, so a null snapshot still refuses.
+        Assert.False(EngineChoice.CanChange("csharp", null, otherBackgroundRunning: true).Ok);
+        Assert.True(EngineChoice.IsWorkOrReplyRunning(null, otherBackgroundRunning: true));
+    }
+
+    [Fact]
+    public void No_snapshot_and_no_background_work_allows_the_change()
+    {
+        // Nothing to go on and no running flag: the switch (next start only) is allowed.
+        Assert.False(EngineChoice.IsWorkOrReplyRunning(null));
+        Assert.True(EngineChoice.CanChange("node", null).Ok);
+    }
+
+    [Fact]
+    public void Engine_preference_survives_a_theme_only_save()
+    {
+        Assert.True(Prefs.Save(engine: "csharp"));
+        Assert.Equal("csharp", Prefs.Engine);
+
+        // Saving only the theme must not reset the engine choice to node.
+        Assert.True(Prefs.Save(theme: "light"));
+        Assert.Equal("csharp", Prefs.Engine);
+        Assert.Equal("light", Prefs.Theme);
+
+        Prefs.Load();
+        Assert.Equal("csharp", Prefs.Engine);
+        var saved = JsonNode.Parse(File.ReadAllText(Prefs.File))!;
+        Assert.Equal("csharp", saved["engine"]!.GetValue<string>());
+    }
+
     [Fact]
     public void Saved_versus_active_display()
     {

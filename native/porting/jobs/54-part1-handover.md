@@ -153,6 +153,44 @@ The earlier slices were already together on commit `0826423`, including the `CSh
 
 `node scripts/engineering/ci.cjs` exited 1 after about 441 seconds. The only `FAIL` line was `pr-patch`, with the same blank line at the end of `CSharpEngineConnection.cs`. That check compares the merge base with `HEAD`, so it still saw the newline that was in `0826423`. Every syntax check passed. Every engine test in that run passed, including `working-patch` and `staged-patch`. This commit removes the extra newline. The run does not say that a Native AOT publish passed. No publish was run.
 
+## Independent check of the engine switch
+
+The independent check ran after the command results above. This commit records that evidence. Those commands were not run again.
+
+The check confirmed the part-1 baseline, then added 12 tests and one fix in `EngineChoice`.
+
+`IsWorkOrReplyRunning` read a research `pid` with `JsonValue.TryGetValue<double>`. That read returns false for an integer-backed value. A research row whose only running signal is a live pid, with no running status and no `alive` flag, was treated as idle, so the engine change was allowed. The first new case failed on that row (`status` idle, pid 7): the change was expected to be refused, and it was not. Production still feeds a parsed JSON snapshot, where the double read works, so the window was not affected. The read now accepts a positive double, then a positive long, then a positive int. A string pid still does not count. No other code was rewritten.
+
+The 12 cases:
+
+- `Send_before_start_reports_not_answering_and_does_not_dispatch`: `SendAsync` before `StartAsync` throws and does not dispatch or create `app-instance.json`.
+- `Start_is_idempotent_and_keeps_one_owner`: a second `StartAsync` keeps the same orchestrator and owner id.
+- `Concurrent_writers_never_overlap_and_all_complete`: 25 writers never overlap, and the single-writer gate accepts another write afterward.
+- `Each_live_research_signal_refuses` (six rows): `running`, `needs_approval`, `watching`, an idle row with pid 7, an idle row with `alive`, and a done row. The first five refuse. The done row allows the change.
+- `Other_background_work_refuses_even_with_no_snapshot`: the background flag refuses even when the snapshot is null.
+- `No_snapshot_and_no_background_work_allows_the_change`: a null snapshot with no flag allows the next-start change.
+- `Engine_preference_survives_a_theme_only_save`: saving only the theme keeps `engine` as `csharp`.
+
+That check's results, left as recorded:
+
+`dotnet build native/Planwharf.Native --nologo` exited 0. 0 warnings, 0 errors.
+
+`dotnet build native/Planwharf.Engine --nologo` exited 0. 0 warnings, 0 errors.
+
+`dotnet test native/Planwharf.Engine.Tests --nologo` exited 0. 0 failed, 3367 passed, 3367 total, about 1 minute 48 seconds.
+
+`dotnet test native/Planwharf.Native.Tests --nologo` exited 0 after the 12 cases and the pid fix. 0 failed, 309 passed, 309 total, about 35 seconds. The same command before those edits had 297 passed.
+
+`dotnet test native/Planwharf.Native.Tests --filter CSharpEngineConnectionTests|EngineChoiceTests` failed once before the fix: `Each_live_research_signal_refuses` with status idle and pid 7 expected true and got false. After the fix the same filter exited 0. 0 failed, 41 passed.
+
+`node --test engine/job53-sheet.test.cjs engine/job53-notes.test.cjs engine/job53-owner-restart.test.cjs` exited 0. 32 passed, 0 failed.
+
+`node --test engine/parity.test.cjs` exited 0. 5 passed, 0 failed.
+
+`git diff --check` exited 0. The only git notes were that LF will be replaced by CRLF in the three changed files.
+
+Sheet parts 2 and 3 were not started. Nothing was pushed or merged. `docs/NEXT-WORK.md` job 54 stays "To do". The owner's job 55 Windows test stays the next step after the sheet is complete. Local Native AOT verification stays waived.
+
 ## Native AOT
 
 Local Native AOT verification is waived by the owner. This machine has no Visual Studio and no MSVC C++ build tools. dotnet 10 is present. The publish stays with CI on Windows, macOS and Linux. This document does not say that publish passed.
