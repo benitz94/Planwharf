@@ -1,26 +1,55 @@
 using Planwharf.Engine;
-using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace Planwharf.Native.Core;
 
-// The local server's HTTP API, the same one the chat page uses.
-public sealed class PlanwharfApi(string address)
+// A direct-HTTP connection to an engine already listening at an address. It starts nothing and owns
+// only the HttpClient, with the same 15-minute request timeout the facade used before. It backs the
+// PlanwharfApi(string address) constructor, so tests and today's startup that pass a running address
+// keep working, and it sends bytes through the shared transport so Node and this path are identical.
+file sealed class HttpConnection : IEngineConnection
 {
-    readonly HttpClient http = new() { BaseAddress = new Uri(address), Timeout = TimeSpan.FromMinutes(15) };
+    readonly HttpClient http;
+    public HttpConnection(string address) => http = new HttpClient { BaseAddress = new Uri(address), Timeout = TimeSpan.FromMinutes(15) };
+    public Task StartAsync(string version, TimeSpan timeout, CancellationToken ct = default) => Task.CompletedTask;
+    public Task<EngineReply> SendAsync(string method, string path, string? jsonBody, CancellationToken ct = default) =>
+        HttpEngineTransport.SendAsync(http, method, path, jsonBody, ct);
+    public ValueTask DisposeAsync() { http.Dispose(); return ValueTask.CompletedTask; }
+}
 
-    public async Task<JsonNode> GetAsync(string path) => JsonNode.Parse(await http.GetStringAsync(path)) ?? new JsonObject();
+// The screen-facing engine facade. Every named helper keeps its exact path, body, serialization,
+// status handling and return type; only the transport moves behind IEngineConnection (Node over
+// HTTP, or the in-process C# side). The seam is the same whichever engine answers.
+public sealed class PlanwharfApi
+{
+    readonly IEngineConnection connection;
+
+    // Kept so the many tests and the current startup that pass an already-running address still work
+    // unchanged: the address becomes a direct-HTTP connection to that running engine.
+    public PlanwharfApi(string address) : this(new HttpConnection(address)) { }
+
+    // The engine seam. App.cs builds one connection through EngineFactory and passes it here.
+    public PlanwharfApi(IEngineConnection connection) => this.connection = connection;
+
+    // HTTP success, matching HttpResponseMessage.IsSuccessStatusCode (200-299).
+    static bool Ok(int status) => status is >= 200 and <= 299;
+
+    public async Task<JsonNode> GetAsync(string path)
+    {
+        var reply = await connection.SendAsync("GET", path, null);
+        // The old GET transport (GetStringAsync) threw on a non-success status with the status itself
+        // in the message; the pull-request panel shows that number. Keep that behaviour: surface the
+        // status, do not reshape it into the body's error/reason text.
+        if (!Ok(reply.StatusCode)) throw new InvalidOperationException(Strings.Format("Request failed ({0}).", reply.StatusCode));
+        return JsonNode.Parse(reply.Body) ?? new JsonObject();
+    }
 
     public async Task<JsonNode?> PostAsync(string path, object body)
     {
-        // The server accepts exactly "application/json", without a charset.
-        using var content = new StringContent(JsonSerializer.Serialize(body));
-        content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-        using var response = await http.PostAsync(path, content);
-        var text = await response.Content.ReadAsStringAsync();
-        var json = string.IsNullOrWhiteSpace(text) ? null : JsonNode.Parse(text);
-        if (!response.IsSuccessStatusCode) throw new InvalidOperationException(json?["error"]?.GetValue<string>() ?? json?["reason"]?.GetValue<string>() ?? Strings.Format("Request failed ({0}).", (int)response.StatusCode));
+        var reply = await connection.SendAsync("POST", path, JsonSerializer.Serialize(body));
+        var json = string.IsNullOrWhiteSpace(reply.Body) ? null : JsonNode.Parse(reply.Body);
+        if (!Ok(reply.StatusCode)) throw new InvalidOperationException(json?["error"]?.GetValue<string>() ?? json?["reason"]?.GetValue<string>() ?? Strings.Format("Request failed ({0}).", reply.StatusCode));
         return json;
     }
 
@@ -42,13 +71,11 @@ public sealed class PlanwharfApi(string address)
     // (the crew's own commits count): the reply is returned, not thrown, so the app can ask the owner.
     public async Task<JsonNode?> ResumeOrAskAsync(string projectId, bool confirmChanges)
     {
-        using var content = new StringContent(JsonSerializer.Serialize(confirmChanges ? (object)new { projectId, confirmChanges = true } : new { projectId }));
-        content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-        using var response = await http.PostAsync("/api/orchestrator/resume", content);
-        var text = await response.Content.ReadAsStringAsync();
-        var json = string.IsNullOrWhiteSpace(text) ? null : JsonNode.Parse(text);
-        if ((int)response.StatusCode == 409 && json?["requiresConfirmation"]?.GetValue<bool>() == true) return json;
-        if (!response.IsSuccessStatusCode) throw new InvalidOperationException(json?["error"]?.GetValue<string>() ?? json?["reason"]?.GetValue<string>() ?? Strings.Format("Request failed ({0}).", (int)response.StatusCode));
+        var body = JsonSerializer.Serialize(confirmChanges ? (object)new { projectId, confirmChanges = true } : new { projectId });
+        var reply = await connection.SendAsync("POST", "/api/orchestrator/resume", body);
+        var json = string.IsNullOrWhiteSpace(reply.Body) ? null : JsonNode.Parse(reply.Body);
+        if (reply.StatusCode == 409 && json?["requiresConfirmation"]?.GetValue<bool>() == true) return json;
+        if (!Ok(reply.StatusCode)) throw new InvalidOperationException(json?["error"]?.GetValue<string>() ?? json?["reason"]?.GetValue<string>() ?? Strings.Format("Request failed ({0}).", reply.StatusCode));
         return json;
     }
     // Closes stopped work so a new goal can start; the files in the project folder stay as they are.
@@ -144,7 +171,13 @@ public sealed class PlanwharfApi(string address)
     public Task<JsonNode?> OpenSkillsAsync(string cli, string what) => PostAsync("/api/skills/open", new { cli, what });
 
     // A project to a file and back: the plan, history and saved points; the code stays in its folder.
-    public Task<string> ExportProjectAsync(string projectId) => http.GetStringAsync("/api/project-export?projectId=" + Uri.EscapeDataString(projectId));
+    // The reply is raw text, never parsed as JSON; a non-success status throws as the old GET did.
+    public async Task<string> ExportProjectAsync(string projectId)
+    {
+        var reply = await connection.SendAsync("GET", "/api/project-export?projectId=" + Uri.EscapeDataString(projectId), null);
+        if (!Ok(reply.StatusCode)) throw new InvalidOperationException(Strings.Format("Request failed ({0}).", reply.StatusCode));
+        return reply.Body;
+    }
     public async Task<(string? ProjectId, bool Continue)> ImportProjectAsync(string file)
     {
         JsonNode bundle;

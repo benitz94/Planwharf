@@ -61,77 +61,25 @@ public static class ModelRouting
         return ModelRouteError(model) != null ? null : model?["cli"]?.GetValue<string>();
     }
 
-    public static string PersistedSavingMode(string? value)
-    {
-        var text = (value ?? "").Trim().ToLowerInvariant().Replace('_', '-').Replace("  ", " ");
-        if (text is "normal" or "normale") return "normal";
-        if (text is "safe" or "sicura" or "sicuro") return "safe";
-        if (text is "ultra-safe" or "ultra safe" or "ultrasafe" or "ultra sicura" or "ultra sicuro") return "ultra-safe";
-        return "normal";
-    }
+    // The JavaScript model-routing.cjs asks saving-mode.cjs. Underscore runs become one hyphen
+    // and any whitespace run becomes one space; a Team weight is only premium, default or light.
+    public static string PersistedSavingMode(string? value) => SavingMode.Persisted(value);
 
-    public static string ModelClass(JsonObject? model, int? tier = null)
-    {
-        var weightSource = model?["weightSource"]?.GetValue<string>();
-        var weight = model?["weight"]?.GetValue<string>()?.Trim().ToLowerInvariant();
+    public static string ModelClass(JsonObject? model, int? tier = null) => SavingMode.ModelClass(model, tier);
 
-        string? ClassOfWeight(string? w) => w switch
-        {
-            "premium" or "flagship" => "flagship",
-            "default" or "mid" => "mid",
-            "light" => "light",
-            _ => null
-        };
+    public static bool AllowsSavingMode(string mode, JsonObject? model, int? tier = null) =>
+        SavingMode.Allows(mode, model, tier);
 
-        if (weightSource == "team" && ClassOfWeight(weight) is string teamCls)
-            return teamCls;
-
-        int? ranked = tier;
-        if (ranked == null && model?["leadTier"] is JsonNode ltNode && ltNode.GetValue<int>() is int lt)
-            ranked = lt;
-
-        if (ranked is 0) return "flagship";
-        if (ranked is 1) return "mid";
-        if (ranked is 2) return "light";
-
-        if (ClassOfWeight(weight) is string wCls)
-            return wCls;
-
-        return "mid";
-    }
-
-    public static bool AllowsSavingMode(string mode, JsonObject? model, int? tier = null)
-    {
-        var saved = PersistedSavingMode(mode);
-        var cls = ModelClass(model, tier);
-        return saved switch
-        {
-            "safe" => cls is "mid" or "light",
-            "ultra-safe" => cls is "light",
-            _ => true
-        };
-    }
-
-    public static string SavingModeLabel(string mode)
-    {
-        var saved = PersistedSavingMode(mode);
-        return saved switch
-        {
-            "safe" => "Safe",
-            "ultra-safe" => "Ultra safe",
-            _ => "Normal"
-        };
-    }
+    public static string SavingModeLabel(string mode) => SavingMode.Label(mode);
 
     public static string? SavingModeError(JsonObject? model, string? mode, int? tier = null)
     {
-        var saved = PersistedSavingMode(mode);
-        if (saved == "normal" || AllowsSavingMode(saved, model, tier))
+        var saved = SavingMode.Persisted(mode);
+        if (saved == "normal" || SavingMode.Allows(saved, model, tier))
             return null;
 
-        var name = model?["label"]?.GetValue<string>() ?? model?["id"]?.GetValue<string>() ?? "This model";
-        var cls = ModelClass(model, tier);
-        var label = SavingModeLabel(saved);
-        return $"{name} is {cls}, and {label} does not allow it.";
+        // JavaScript uses ||, so an empty label falls through to the id.
+        var name = SavingMode.CoercedName(model?["label"]) ?? SavingMode.CoercedName(model?["id"]) ?? "This model";
+        return $"{name} is {SavingMode.ModelClass(model, tier)}, and {SavingMode.Label(saved)} does not allow it.";
     }
 }
