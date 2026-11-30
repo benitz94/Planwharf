@@ -906,6 +906,7 @@ public static class Strings
         "Restart Planwharf to use this choice.",
         "Work or a reply is still running. Stop the work or wait for the reply, then change the engine.",
         "Could not save the engine choice.",
+        "Phone settings were not an object.",
         "Running now: {0}",
         "Next start: {0}",
         "The plan file is invalid.",

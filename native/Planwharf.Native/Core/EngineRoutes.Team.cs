@@ -1,0 +1,359 @@
+// Team, model, provider, supervisor, phone, skills, pull-request read and quota routes.
+// Sheet parts 2 and 3 stay on services.NotPorted: provider connection file wiring is registered here.
+using System.Net.Http;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Planwharf.Engine;
+
+namespace Planwharf.Native.Core;
+
+public static partial class EngineRoutes
+{
+    // Test seams. Production leaves every one unset: skills use the user profile, status pages and
+    // phone calls use the network, and pull-request resolve runs git and gh. Tests set them so they
+    // never touch the owner's notebook, a real AI program, or the network.
+    internal static readonly AsyncLocal<string?> SkillsHome = new();
+    internal static readonly AsyncLocal<Func<CancellationToken, Task<IReadOnlyList<StatusPageRecord>>>?> StatusPages = new();
+    // A phone probe uses this instead of the network. A pull-request resolve uses this instead of git and gh.
+    // An alert stand-in replaces the send, so a reported failure can return 502 without calling a channel.
+    internal static readonly AsyncLocal<Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>?> PhoneFetch = new();
+    internal static readonly AsyncLocal<JsonObject?> PhoneAlertStandIn = new();
+    internal static readonly AsyncLocal<PrCommand?> PullCommand = new();
+
+    static partial void AddTeamRoutes(IDictionary<string, RouteHandler> table)
+    {
+        table["GET /api/settings/browser"] = BrowserChoice;
+        table["GET /api/attempts"] = AttemptsGet;
+        table["POST /api/attempts"] = AttemptsPost;
+        table["GET /api/provider-status"] = ProviderStatusRoute;
+        table["GET /api/models/status"] = ModelsStatus;
+        table["GET /api/skills"] = SkillsRoute;
+        // The connection file, the live catalog write and the duplicate checks are sheet part 2.
+        table["POST /api/providers/connections"] = NotPorted;
+        table["GET /api/orchestrator/auto-switch"] = AutoSwitchGet;
+        table["POST /api/orchestrator/auto-switch"] = AutoSwitchPost;
+        table["POST /api/catalog/settings"] = CatalogSettings;
+        table["POST /api/orchestrator/lead"] = Lead;
+        table["POST /api/providers/policy"] = ProviderPolicyRoute;
+        table["POST /api/models/roles/many"] = RolesMany;
+        table["POST /api/orchestrator/lead-allowed"] = LeadAllowed;
+        table["POST /api/models/roles"] = ModelRoles;
+        table["POST /api/models/quota-limit"] = QuotaLimit;
+        table["POST /api/project-tools"] = ProjectTools;
+        table["POST /api/projects/tools"] = ProjectTools;
+        table["POST /api/supervisor/settings"] = (request, services, query, cancellationToken) => Supervisor("settings", request, services, cancellationToken);
+        table["POST /api/supervisor/ignore"] = (request, services, query, cancellationToken) => Supervisor("ignore", request, services, cancellationToken);
+        table["POST /api/supervisor/ask"] = (request, services, query, cancellationToken) => Supervisor("ask", request, services, cancellationToken);
+        table["GET /api/settings/phone"] = PhoneGet;
+        table["POST /api/settings/phone"] = PhonePost;
+        table["POST /api/settings/phone/ollama"] = PhoneOllama;
+        table["POST /api/settings/phone/test"] = PhoneTest;
+        table["POST /api/prs/resolve"] = PullResolve;
+        table["GET /api/orchestrator/research/report"] = ResearchReportRoute;
+    }
+
+    static Task<EngineReply> BrowserChoice(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
+    {
+        var selected = BrowserSettings.ReadBrowserPreference(services.PlanFile)?.DeepClone() ?? JsonNode.Parse("null");
+        var browsers = new JsonArray();
+        foreach (var browser in BrowserSettings.DetectBrowsers())
+            browsers.Add(JsonSerializer.SerializeToNode(browser, Camel));
+        return Task.FromResult(Ok(new JsonObject { ["selected"] = selected, ["browsers"] = browsers }));
+    }
+
+    static Task<EngineReply> ModelsStatus(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
+    {
+        if (services.ProviderModels is null) return Task.FromResult(services.NotPorted("GET", "/api/models/status"));
+        return Task.FromResult(Ok(services.ProviderModels.Snapshot()));
+    }
+
+    static Task<EngineReply> SkillsRoute(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
+    {
+        var programs = new JsonArray();
+        foreach (var program in Skills.SkillsOverview(SkillsHome.Value))
+            programs.Add(JsonSerializer.SerializeToNode(program, Camel));
+        return Task.FromResult(Ok(new JsonObject { ["programs"] = programs }));
+    }
+
+    static async Task<EngineReply> ProviderStatusRoute(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
+    {
+        var pages = StatusPages.Value is { } custom
+            ? await custom(cancellationToken).ConfigureAwait(false)
+            : await ProviderStatus.GetProviderStatusAsync().ConfigureAwait(false);
+        var status = new JsonArray();
+        foreach (var page in pages) status.Add(JsonSerializer.SerializeToNode(page, Camel));
+        return Ok(new JsonObject { ["status"] = status });
+    }
+
+    static Task<EngineReply> AutoSwitchGet(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
+        => Task.FromResult(Ok(services.Orchestrator.AutoSwitch()));
+
+    static Task<EngineReply> AutoSwitchPost(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
+    {
+        var input = RequireObject(ReadJson(request), "Invalid data.");
+        if (!OnlyKeys(input, "enabled", "thresholdPercent", "fiveHourPercent", "weeklyPercent"))
+            throw new RouteFailure(400, "Invalid data.");
+        var result = services.Orchestrator.SetAutoSwitch(input);
+        if (result["ok"]?.GetValue<bool>() != true) throw new RouteFailure(400, ReasonOr(result, "Invalid data."));
+        return Task.FromResult(Ok(result["autoSwitch"]!.DeepClone()));
+    }
+
+    static Task<EngineReply> AttemptsGet(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
+    {
+        var attempts = new JsonArray();
+        foreach (var attempt in AttemptEngine.Create(services.AttemptsFolder).GetAttempts())
+            attempts.Add((JsonNode)attempt.DeepClone());
+        return Task.FromResult(Ok(new JsonObject { ["attempts"] = attempts }));
+    }
+
+    static Task<EngineReply> AttemptsPost(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
+    {
+        var parsed = ReadJson(request);
+        var engine = AttemptEngine.Create(services.AttemptsFolder);
+        var result = engine.Claim(parsed as JsonObject);
+        var attempts = new JsonArray();
+        foreach (var attempt in engine.GetAttempts()) attempts.Add((JsonNode)attempt.DeepClone());
+        result["attempts"] = attempts;
+        return Task.FromResult(Ok(result, result["ok"]?.GetValue<bool>() == true ? 201 : 409));
+    }
+
+    static Task<EngineReply> CatalogSettings(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
+    {
+        var input = RequireObject(ReadJson(request), "Invalid provider catalog settings.");
+        if (!IsString(input["providerId"], out _) || !OnlyKeys(input, "providerId", "enabled", "showAll", "allModelsEnabled")
+            || !OptionalBool(input, "enabled") || !OptionalBool(input, "showAll") || !OptionalBool(input, "allModelsEnabled"))
+            throw new RouteFailure(400, "Invalid provider catalog settings.");
+        // Turning every model off is still missing from SetCatalogSettings. Do not save a partial change.
+        if (IsBool(input["allModelsEnabled"], out var allModels) && !allModels)
+            return Task.FromResult(services.NotPorted("POST", "/api/catalog/settings"));
+        return services.InWriteQueueAsync(() => SaveSnapshot(services, () => services.Orchestrator.SetCatalogSettingsAsync(input), cancellationToken), cancellationToken);
+    }
+
+    static async Task<EngineReply> Lead(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
+    {
+        var input = RequireObject(ReadJson(request), "Invalid data.");
+        if (!OnlyKeys(input, "id", "projectId") || !NullOrString(input["id"]) || !NullOrString(input["projectId"]))
+            throw new RouteFailure(400, "Invalid data.");
+        var id = IsString(input["id"], out var text) ? text : "";
+        var result = await services.Orchestrator.SetOrchestratorAsync(id, BlankToNull(input, "projectId")).ConfigureAwait(false);
+        return await TickSnapshot(services, result, cancellationToken).ConfigureAwait(false);
+    }
+
+    static Task<EngineReply> ProviderPolicyRoute(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
+    {
+        var input = RequireObject(ReadJson(request), "Invalid provider policy settings.");
+        if (!IsString(input["id"], out var id) || !OnlyKeys(input, "id", "policy"))
+            throw new RouteFailure(400, "Invalid provider policy settings.");
+        return services.InWriteQueueAsync(async () =>
+        {
+            if (input["policy"] is not JsonObject policy) throw new RouteFailure(400, "Invalid provider policy.");
+            return await SaveSnapshot(services, () => services.Orchestrator.SetProviderPolicyAsync(id, policy), cancellationToken).ConfigureAwait(false);
+        }, cancellationToken);
+    }
+
+    static Task<EngineReply> RolesMany(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
+    {
+        var input = RequireObject(ReadJson(request), "Invalid role settings.");
+        if (input["ids"] is not JsonArray ids || !OnlyKeys(input, "ids", "roles", "projectId") || !NullOrString(input["projectId"]))
+            throw new RouteFailure(400, "Invalid role settings.");
+        var roles = input["roles"] as JsonObject;
+        var updates = new JsonArray();
+        foreach (var idNode in ids)
+        {
+            var update = new JsonObject { ["id"] = idNode?.DeepClone() ?? JsonNode.Parse("null") };
+            if (roles is not null) update["roles"] = roles.DeepClone();
+            updates.Add(update);
+        }
+        var projectId = BlankToNull(input, "projectId");
+        return services.InWriteQueueAsync(() => SaveSnapshot(services, () => services.Orchestrator.SetRolesForManyAsync(updates, projectId), cancellationToken), cancellationToken);
+    }
+
+    static Task<EngineReply> LeadAllowed(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
+    {
+        var input = RequireObject(ReadJson(request), "Invalid lead setting.");
+        if (!IsString(input["id"], out var id) || !IsBool(input["allowed"], out var allowed)
+            || !OnlyKeys(input, "id", "allowed", "projectId") || !NullOrString(input["projectId"]))
+            throw new RouteFailure(400, "Invalid lead setting.");
+        var projectId = BlankToNull(input, "projectId");
+        return services.InWriteQueueAsync(async () =>
+        {
+            var result = await services.Orchestrator.SetLeadAllowedAsync(id, allowed, projectId).ConfigureAwait(false);
+            return await TickSnapshot(services, result, cancellationToken).ConfigureAwait(false);
+        }, cancellationToken);
+    }
+
+    static Task<EngineReply> ModelRoles(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
+    {
+        var input = RequireObject(ReadJson(request), "Invalid model role settings.");
+        if (!IsString(input["id"], out var id) || !OnlyKeys(input, "id", "roles", "projectId") || !NullOrString(input["projectId"]))
+            throw new RouteFailure(400, "Invalid model role settings.");
+        var roles = input["roles"] as JsonObject ?? new JsonObject();
+        var projectId = BlankToNull(input, "projectId");
+        return services.InWriteQueueAsync(() => SaveSnapshot(services, () => services.Orchestrator.SetModelRolesAsync(id, roles, projectId), cancellationToken), cancellationToken);
+    }
+
+    static async Task<EngineReply> QuotaLimit(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
+    {
+        var input = RequireObject(ReadJson(request), "Invalid data.");
+        if ((!IsString(input["id"], out _) && !IsString(input["pool"], out _))
+            || !OnlyKeys(input, "id", "pool", "fiveHourPercent", "weeklyPercent", "none", "reset"))
+            throw new RouteFailure(400, "Invalid data.");
+        var id = IsString(input["id"], out var text) ? text : "";
+        var result = services.Orchestrator.SetQuotaLimit(id, input);
+        if (result["ok"]?.GetValue<bool>() != true) throw new RouteFailure(400, ReasonOr(result, "Invalid data."));
+        return SnapshotReply(await services.Orchestrator.TickAsync(cancellationToken: cancellationToken).ConfigureAwait(false), services);
+    }
+
+    static async Task<EngineReply> ProjectTools(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
+    {
+        var input = RequireObject(ReadJson(request), "Invalid data.");
+        if (!IsString(input["projectId"], out var projectId) || !OnlyKeys(input, "projectId", "tools", "modelId"))
+            throw new RouteFailure(400, "Invalid data.");
+        string? modelId = null;
+        if (input.ContainsKey("modelId"))
+        {
+            if (!IsString(input["modelId"], out var found) || found.Length == 0)
+                throw new RouteFailure(400, "Model not found.");
+            modelId = found;
+        }
+        JsonObject? tools;
+        if (!input.ContainsKey("tools") || input["tools"] is null || input["tools"]!.GetValueKind() is JsonValueKind.Null or JsonValueKind.Undefined)
+        {
+            if (modelId is null) throw new RouteFailure(400, "Invalid tools.");
+            tools = null;
+        }
+        else if (input["tools"] is not JsonObject toolObject)
+            throw new RouteFailure(400, "Invalid tools.");
+        else tools = toolObject;
+
+        var saved = await services.Orchestrator.SetProjectToolsAsync(projectId, tools, modelId, cancellationToken).ConfigureAwait(false);
+        if (saved["ok"]?.GetValue<bool>() != true) throw new RouteFailure(400, ReasonOr(saved, "Invalid data."));
+        var tick = await services.Orchestrator.TickAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+        return Ok(new JsonObject
+        {
+            ["ok"] = true,
+            ["tools"] = saved["tools"]?.DeepClone() ?? JsonNode.Parse("null"),
+            ["snapshot"] = JsonNode.Parse(SnapshotReply(tick, services).Body)
+        });
+    }
+
+    static async Task<EngineReply> Supervisor(string action, EngineRequest request, IEngineServices services, CancellationToken cancellationToken)
+    {
+        var input = RequireObject(ReadJson(request, 16000, "Supervisor request too large."), "Invalid Supervisor request.");
+        var allowed = action == "settings" ? new[] { "name", "modelId", "autoReview" }
+            : action == "ignore" ? new[] { "projectId", "alertId" } : new[] { "projectId", "question" };
+        if (!OnlyKeys(input, allowed)
+            || action != "settings" && !IsString(input["projectId"], out _)
+            || input.ContainsKey("name") && !IsString(input["name"], out _)
+            || input.ContainsKey("modelId") && !IsString(input["modelId"], out _)
+            || input.ContainsKey("autoReview") && !IsBool(input["autoReview"], out _)
+            || action == "ignore" && !IsString(input["alertId"], out _))
+            throw new RouteFailure(400, "Invalid Supervisor request.");
+        try
+        {
+            return Ok(await services.Orchestrator.SupervisorRequestAsync(action, input, cancellationToken).ConfigureAwait(false));
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            throw new RouteFailure(400, error.Message);
+        }
+    }
+
+    static Task<EngineReply> PhoneGet(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
+        => Task.FromResult(Ok(PhoneFor(services).GetSettings()));
+
+    static Task<EngineReply> PhonePost(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
+    {
+        var parsed = ReadJson(request);
+        // A JSON null is the omitted patch. A primitive is not an object, so the save fails closed.
+        if (parsed is JsonValue value && value.GetValueKind() is not (JsonValueKind.Null or JsonValueKind.Undefined))
+            throw new InvalidOperationException(Strings.T("Phone settings were not an object."));
+        var patch = parsed as JsonObject ?? new JsonObject();
+        var token = IsString(patch["telegramToken"], out var text) ? text : null;
+        return Task.FromResult(Ok(PhoneFor(services).UpdateSettings(patch, token)));
+    }
+
+    static async Task<EngineReply> PhoneOllama(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
+        => Ok(await PhoneFor(services).ProbeOllamaAsync().ConfigureAwait(false));
+
+    static async Task<EngineReply> PhoneTest(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
+    {
+        JsonObject result;
+        if (PhoneAlertStandIn.Value is { } standIn) result = (JsonObject)standIn.DeepClone();
+        else
+        {
+            var sent = await PhoneFor(services).SendAlertAsync(new JsonObject
+            {
+                ["type"] = "done",
+                ["projectName"] = "Planwharf Test",
+                ["goalTitle"] = "Test Phone Alert",
+                ["durationMinutes"] = 1
+            }).ConfigureAwait(false);
+            result = new JsonObject
+            {
+                ["ntfy"] = Channel(sent, "ntfy"),
+                ["telegram"] = Channel(sent, "telegram")
+            };
+        }
+        var failed = ReportsFailure(result);
+        return Ok(new JsonObject { ["ok"] = !failed, ["result"] = result }, failed ? 502 : 200);
+    }
+
+    static async Task<EngineReply> PullResolve(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
+    {
+        var input = ReadJson(request);
+        // The notebook is read before the field check, so a missing plan is a save failure rather than a 400.
+        var notebook = ReadNotebook(services);
+        string? folder = null;
+        if (input is JsonObject body && IsString(body["projectId"], out var projectId))
+        {
+            var item = ProjectsOf(notebook).FirstOrDefault(entry => Text(entry["project"]?["id"]) == projectId);
+            if (IsString(item?["project"]?["folder"], out var found) && found.Length > 0) folder = found;
+        }
+        if (folder is null || input is not JsonObject parsed || !JsInteger(parsed["number"], out var number))
+            throw new RouteFailure(400, "Project and pull request number required.");
+        var check = new PrCheck(PullCommand.Value);
+        var result = await check.ResolveConflicts(folder, number).ConfigureAwait(false);
+        return Ok(result, result["ok"]?.GetValue<bool>() == true ? 200 : 409);
+    }
+
+    static Task<EngineReply> ResearchReportRoute(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
+    {
+        // ResearchReport checks the path with GetRelativePath. The JavaScript realpath containment
+        // ("Research report points outside its isolated folder.") is not a separate engine call.
+        var result = services.Orchestrator.ResearchReport(query.Get("id") ?? "");
+        if (result["ok"]?.GetValue<bool>() != true)
+            throw new RouteFailure(404, ReasonOr(result, "Research report is not available yet."));
+        return Task.FromResult(Ok(result));
+    }
+
+    static PhoneNotifier PhoneFor(IEngineServices services)
+        => new(new PhoneNotifierOptions { StoreDir = services.AttemptsFolder, Fetch = PhoneFetch.Value });
+
+    static JsonNode Channel(JsonObject sent, string key)
+        => sent.ContainsKey(key) ? sent[key]?.DeepClone() ?? JsonNode.Parse("null")! : JsonNode.Parse("null")!;
+
+    static bool ReportsFailure(JsonObject? result)
+        => result?["ok"] is JsonValue value && value.TryGetValue<bool>(out var ok) && ok == false;
+
+    static async Task<EngineReply> SaveSnapshot(IEngineServices services, Func<Task<JsonObject>> save, CancellationToken cancellationToken)
+    {
+        var result = await save().ConfigureAwait(false);
+        if (result["ok"]?.GetValue<bool>() != true) throw new RouteFailure(400, ReasonOr(result, "Invalid data."));
+        return SnapshotReply(await services.Orchestrator.SnapshotAsync(cancellationToken: cancellationToken).ConfigureAwait(false), services);
+    }
+
+    static async Task<EngineReply> TickSnapshot(IEngineServices services, JsonObject result, CancellationToken cancellationToken, string fallback = "Invalid data.")
+    {
+        if (result["ok"]?.GetValue<bool>() != true) throw new RouteFailure(400, ReasonOr(result, fallback));
+        return SnapshotReply(await services.Orchestrator.TickAsync(cancellationToken: cancellationToken).ConfigureAwait(false), services);
+    }
+
+    static bool OptionalBool(JsonObject obj, string key) => !obj.ContainsKey(key) || IsBool(obj[key], out _);
+
+    static bool NullOrString(JsonNode? node)
+        => node is null || node.GetValueKind() is JsonValueKind.Null or JsonValueKind.Undefined || IsString(node, out _);
+
+    static string? BlankToNull(JsonObject obj, string key)
+        => IsString(obj[key], out var text) && text.Length > 0 ? text : null;
+}
