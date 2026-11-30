@@ -1,0 +1,1067 @@
+[
+  {
+    "fn": "normalize",
+    "args": [
+      null
+    ],
+    "result": null
+  },
+  {
+    "fn": "normalize",
+    "args": [
+      ""
+    ],
+    "result": null
+  },
+  {
+    "fn": "normalize",
+    "args": [
+      "plan"
+    ],
+    "result": "plan"
+  },
+  {
+    "fn": "normalize",
+    "args": [
+      "talk"
+    ],
+    "result": "talk"
+  },
+  {
+    "fn": "normalize",
+    "args": [
+      " Talk "
+    ],
+    "result": "talk"
+  },
+  {
+    "fn": "normalize",
+    "args": [
+      " PLAN "
+    ],
+    "result": "plan"
+  },
+  {
+    "fn": "normalize",
+    "args": [
+      "AUTO"
+    ],
+    "result": null
+  },
+  {
+    "fn": "normalize",
+    "args": [
+      "pipeline"
+    ],
+    "result": null
+  },
+  {
+    "fn": "normalize",
+    "args": [
+      "manual"
+    ],
+    "result": null
+  },
+  {
+    "fn": "normalize",
+    "args": [
+      "nope"
+    ],
+    "result": null
+  },
+  {
+    "fn": "persisted",
+    "args": [
+      "talk"
+    ],
+    "result": "talk"
+  },
+  {
+    "fn": "persisted",
+    "args": [
+      "plan"
+    ],
+    "result": "plan"
+  },
+  {
+    "fn": "persisted",
+    "args": [
+      "auto"
+    ],
+    "result": "plan"
+  },
+  {
+    "fn": "persisted",
+    "args": [
+      "pipeline"
+    ],
+    "result": "plan"
+  },
+  {
+    "fn": "persisted",
+    "args": [
+      "nope"
+    ],
+    "result": "plan"
+  },
+  {
+    "fn": "persisted",
+    "args": [
+      null
+    ],
+    "result": "plan"
+  },
+  {
+    "fn": "persisted",
+    "args": [
+      ""
+    ],
+    "result": "plan"
+  },
+  {
+    "fn": "persisted",
+    "args": [
+      " Talk "
+    ],
+    "result": "talk"
+  },
+  {
+    "fn": "talkInstruction",
+    "args": [],
+    "result": "This project is in Talk: a conversation to think an idea through. Do not suggest a goal for the crew. Do not write a line that starts with \"Suggested next goal:\". Do not offer to start work. Nothing starts from this conversation."
+  },
+  {
+    "fn": "additionInstruction",
+    "args": [],
+    "result": "While work is running, when the user talks about something to add, help shape the plan, then end with one line that starts exactly with \"Addition to this work:\" followed by the agreed addition in one or two sentences, instead of a suggested next goal. After finished work, say briefly what it did when it helps. The user adds it with the Add to this work button; never claim it has started, and never say you created a task."
+  },
+  {
+    "fn": "suggestedGoal",
+    "args": [
+      "A map could work.\n\nSuggested next goal: Replace the list with a map."
+    ],
+    "result": "Replace the list with a map."
+  },
+  {
+    "fn": "suggestedGoal",
+    "args": [
+      "Suggested next goal:   \n"
+    ],
+    "result": null
+  },
+  {
+    "fn": "suggestedGoal",
+    "args": [
+      null
+    ],
+    "result": null
+  },
+  {
+    "fn": "suggestedGoal",
+    "args": [
+      ""
+    ],
+    "result": null
+  },
+  {
+    "fn": "suggestedGoal",
+    "args": [
+      "**Suggested next goal:** Deploy the service"
+    ],
+    "result": "Deploy the service"
+  },
+  {
+    "fn": "suggestedGoal",
+    "args": [
+      "  Suggested next goal:    Ship release 2.0  "
+    ],
+    "result": "Ship release 2.0"
+  },
+  {
+    "fn": "suggestedGoal",
+    "args": [
+      "*Suggested next goal:* Do something"
+    ],
+    "result": "Do something"
+  },
+  {
+    "fn": "suggestedGoal",
+    "args": [
+      "Suggested next goal:"
+    ],
+    "result": null
+  },
+  {
+    "fn": "suggestedGoal",
+    "args": [
+      "Suggested next goal:   \r\n"
+    ],
+    "result": null
+  },
+  {
+    "fn": "suggestedGoal",
+    "args": [
+      "Just a normal discussion with no suggestion."
+    ],
+    "result": null
+  },
+  {
+    "fn": "suggestedGoal",
+    "args": [
+      "See Suggested next goal: not a marker"
+    ],
+    "result": null
+  },
+  {
+    "fn": "suggestedGoal",
+    "args": [
+      "Here is the plan:\n\n**Suggested next goal:** Build feature\n\nNotes follow."
+    ],
+    "result": "Build feature"
+  },
+  {
+    "fn": "suggestedGoal",
+    "args": [
+      "Line one\nSuggested next goal: First goal\nMiddle\n**Suggested next goal:** Second goal\nTail"
+    ],
+    "result": "First goal"
+  },
+  {
+    "fn": "withoutSuggestion",
+    "args": [
+      "A map could work.\n\nSuggested next goal: Replace the list with a map."
+    ],
+    "result": "A map could work."
+  },
+  {
+    "fn": "withoutSuggestion",
+    "args": [
+      null
+    ],
+    "result": ""
+  },
+  {
+    "fn": "withoutSuggestion",
+    "args": [
+      ""
+    ],
+    "result": ""
+  },
+  {
+    "fn": "withoutSuggestion",
+    "args": [
+      "Here is the plan:\n\n**Suggested next goal:** Build feature\n\nNotes follow."
+    ],
+    "result": "Here is the plan:\n\nNotes follow."
+  },
+  {
+    "fn": "withoutSuggestion",
+    "args": [
+      "Line one\nSuggested next goal: First goal\nMiddle\n**Suggested next goal:** Second goal\nTail"
+    ],
+    "result": "Line one\nMiddle\nTail"
+  },
+  {
+    "fn": "withoutSuggestion",
+    "args": [
+      "No marker here"
+    ],
+    "result": "No marker here"
+  },
+  {
+    "fn": "addition",
+    "args": [
+      "Addition to this work: Add a logger."
+    ],
+    "result": "Add a logger."
+  },
+  {
+    "fn": "addition",
+    "args": [
+      "**Addition to this work:** Add a logger."
+    ],
+    "result": "Add a logger."
+  },
+  {
+    "fn": "addition",
+    "args": [
+      "  Addition to this work:    Add a logger.  "
+    ],
+    "result": "Add a logger."
+  },
+  {
+    "fn": "addition",
+    "args": [
+      "*Addition to this work:* Do something"
+    ],
+    "result": "Do something"
+  },
+  {
+    "fn": "addition",
+    "args": [
+      "Addition to this work:"
+    ],
+    "result": null
+  },
+  {
+    "fn": "addition",
+    "args": [
+      "Addition to this work:   \n"
+    ],
+    "result": null
+  },
+  {
+    "fn": "addition",
+    "args": [
+      "Suggested next goal: Add a logger."
+    ],
+    "result": null
+  },
+  {
+    "fn": "addition",
+    "args": [
+      null
+    ],
+    "result": null
+  },
+  {
+    "fn": "addition",
+    "args": [
+      ""
+    ],
+    "result": null
+  },
+  {
+    "fn": "addition",
+    "args": [
+      "Agreed.\n\n**Addition to this work:** Cover empty input.\n\nThanks."
+    ],
+    "result": "Cover empty input."
+  },
+  {
+    "fn": "addition",
+    "args": [
+      "Start\nAddition to this work: One line\n\n*Addition to this work:* Two lines\nEnd"
+    ],
+    "result": "One line"
+  },
+  {
+    "fn": "withoutAddition",
+    "args": [
+      "Agreed.\n\n**Addition to this work:** Cover empty input.\n\nThanks."
+    ],
+    "result": "Agreed.\n\nThanks."
+  },
+  {
+    "fn": "withoutAddition",
+    "args": [
+      null
+    ],
+    "result": ""
+  },
+  {
+    "fn": "withoutAddition",
+    "args": [
+      ""
+    ],
+    "result": ""
+  },
+  {
+    "fn": "withoutAddition",
+    "args": [
+      "Start\nAddition to this work: One line\n\n*Addition to this work:* Two lines\nEnd"
+    ],
+    "result": "Start\nEnd"
+  },
+  {
+    "fn": "withoutAddition",
+    "args": [
+      "No marker"
+    ],
+    "result": "No marker"
+  },
+  {
+    "fn": "workInFlight",
+    "args": [
+      null
+    ],
+    "result": false
+  },
+  {
+    "fn": "workInFlight",
+    "args": [
+      {}
+    ],
+    "result": false
+  },
+  {
+    "fn": "workInFlight",
+    "args": [
+      {
+        "status": "idle"
+      }
+    ],
+    "result": false
+  },
+  {
+    "fn": "workInFlight",
+    "args": [
+      {
+        "status": "complete",
+        "megaTask": {
+          "status": "COMPLETE"
+        }
+      }
+    ],
+    "result": false
+  },
+  {
+    "fn": "workInFlight",
+    "args": [
+      {
+        "status": "watching",
+        "canStop": true
+      }
+    ],
+    "result": true
+  },
+  {
+    "fn": "workInFlight",
+    "args": [
+      {
+        "status": "needs_approval",
+        "megaTask": {
+          "status": "READY_FOR_APPROVAL"
+        }
+      }
+    ],
+    "result": true
+  },
+  {
+    "fn": "workInFlight",
+    "args": [
+      {
+        "status": "idle",
+        "dispatch": [
+          {
+            "alive": true
+          }
+        ]
+      }
+    ],
+    "result": true
+  },
+  {
+    "fn": "workInFlight",
+    "args": [
+      {
+        "megaTask": {
+          "status": "RUNNING"
+        }
+      }
+    ],
+    "result": true
+  },
+  {
+    "fn": "workInFlight",
+    "args": [
+      {
+        "megaTask": {
+          "status": "READY_FOR_APPROVAL"
+        }
+      }
+    ],
+    "result": true
+  },
+  {
+    "fn": "workInFlight",
+    "args": [
+      {
+        "megaTask": {
+          "status": "running"
+        }
+      }
+    ],
+    "result": true
+  },
+  {
+    "fn": "workInFlight",
+    "args": [
+      {
+        "canStop": true
+      }
+    ],
+    "result": true
+  },
+  {
+    "fn": "workInFlight",
+    "args": [
+      {
+        "canStop": false
+      }
+    ],
+    "result": false
+  },
+  {
+    "fn": "workInFlight",
+    "args": [
+      {
+        "canStop": 1
+      }
+    ],
+    "result": false
+  },
+  {
+    "fn": "workInFlight",
+    "args": [
+      {
+        "status": "watching"
+      }
+    ],
+    "result": true
+  },
+  {
+    "fn": "workInFlight",
+    "args": [
+      {
+        "status": "needs_approval"
+      }
+    ],
+    "result": true
+  },
+  {
+    "fn": "workInFlight",
+    "args": [
+      {
+        "status": "complete"
+      }
+    ],
+    "result": false
+  },
+  {
+    "fn": "workInFlight",
+    "args": [
+      {
+        "dispatch": [
+          {
+            "alive": true
+          }
+        ]
+      }
+    ],
+    "result": true
+  },
+  {
+    "fn": "workInFlight",
+    "args": [
+      {
+        "dispatch": [
+          {
+            "alive": false
+          }
+        ]
+      }
+    ],
+    "result": false
+  },
+  {
+    "fn": "workInFlight",
+    "args": [
+      {
+        "dispatch": [
+          {
+            "alive": 1
+          }
+        ]
+      }
+    ],
+    "result": true
+  },
+  {
+    "fn": "workInFlight",
+    "args": [
+      {
+        "dispatch": [
+          {
+            "alive": 0
+          }
+        ]
+      }
+    ],
+    "result": false
+  },
+  {
+    "fn": "workInFlight",
+    "args": [
+      {
+        "dispatch": []
+      }
+    ],
+    "result": false
+  },
+  {
+    "fn": "workInFlight",
+    "args": [
+      {
+        "dispatch": [
+          null,
+          {
+            "alive": true
+          }
+        ]
+      }
+    ],
+    "result": true
+  },
+  {
+    "fn": "workInFlight",
+    "args": [
+      {
+        "dispatch": [
+          {
+            "alive": ""
+          }
+        ]
+      }
+    ],
+    "result": false
+  },
+  {
+    "fn": "order",
+    "args": [
+      "mode talk"
+    ],
+    "result": {
+      "action": "mode",
+      "mode": "talk",
+      "chatMode": "talk"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "modalità chat"
+    ],
+    "result": {
+      "action": "mode",
+      "mode": "talk",
+      "chatMode": "talk"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "modalita chat"
+    ],
+    "result": {
+      "action": "mode",
+      "mode": "talk",
+      "chatMode": "talk"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "mode plan"
+    ],
+    "result": {
+      "action": "mode",
+      "mode": "plan",
+      "chatMode": "plan"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "mode auto"
+    ],
+    "result": {
+      "action": "mode",
+      "mode": "auto"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "Switch to automatic"
+    ],
+    "result": {
+      "action": "mode",
+      "mode": "auto"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "Switch to manual"
+    ],
+    "result": {
+      "action": "mode",
+      "mode": "manual",
+      "chatMode": "plan"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "mode manual"
+    ],
+    "result": {
+      "action": "mode",
+      "mode": "manual",
+      "chatMode": "plan"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "mode pipeline"
+    ],
+    "result": {
+      "action": "reject",
+      "mode": "pipeline"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "set to pipeline"
+    ],
+    "result": {
+      "action": "reject",
+      "mode": "pipeline"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "How should the list be organised?"
+    ],
+    "result": null
+  },
+  {
+    "fn": "order",
+    "args": [
+      "Tell me about automatic mode"
+    ],
+    "result": {
+      "action": "mode",
+      "mode": "auto"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "mode talk!"
+    ],
+    "result": {
+      "action": "mode",
+      "mode": "talk",
+      "chatMode": "talk"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "mode plan?"
+    ],
+    "result": {
+      "action": "mode",
+      "mode": "plan",
+      "chatMode": "plan"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "mode auto..."
+    ],
+    "result": {
+      "action": "mode",
+      "mode": "auto"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "modalità chat."
+    ],
+    "result": {
+      "action": "mode",
+      "mode": "talk",
+      "chatMode": "talk"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "modalità piano"
+    ],
+    "result": {
+      "action": "mode",
+      "mode": "plan",
+      "chatMode": "plan"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "modalita piano"
+    ],
+    "result": {
+      "action": "mode",
+      "mode": "plan",
+      "chatMode": "plan"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "passa a chat"
+    ],
+    "result": {
+      "action": "mode",
+      "mode": "talk",
+      "chatMode": "talk"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "passa a piano"
+    ],
+    "result": {
+      "action": "mode",
+      "mode": "plan",
+      "chatMode": "plan"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "passa ad auto"
+    ],
+    "result": {
+      "action": "mode",
+      "mode": "auto"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "modalità manuale"
+    ],
+    "result": {
+      "action": "mode",
+      "mode": "manual",
+      "chatMode": "plan"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "modalita manuale"
+    ],
+    "result": {
+      "action": "mode",
+      "mode": "manual",
+      "chatMode": "plan"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "passa a manuale"
+    ],
+    "result": {
+      "action": "mode",
+      "mode": "manual",
+      "chatMode": "plan"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "modalità pipeline"
+    ],
+    "result": {
+      "action": "reject",
+      "mode": "pipeline"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "modalita pipeline"
+    ],
+    "result": {
+      "action": "reject",
+      "mode": "pipeline"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "passa a pipeline"
+    ],
+    "result": {
+      "action": "reject",
+      "mode": "pipeline"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      ""
+    ],
+    "result": null
+  },
+  {
+    "fn": "order",
+    "args": [
+      "   "
+    ],
+    "result": null
+  },
+  {
+    "fn": "order",
+    "args": [
+      null
+    ],
+    "result": null
+  },
+  {
+    "fn": "order",
+    "args": [
+      "How should we plan the database?"
+    ],
+    "result": null
+  },
+  {
+    "fn": "order",
+    "args": [
+      "Can you talk about the architecture?"
+    ],
+    "result": null
+  },
+  {
+    "fn": "order",
+    "args": [
+      "switch to plan"
+    ],
+    "result": {
+      "action": "mode",
+      "mode": "plan",
+      "chatMode": "plan"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "set to talk"
+    ],
+    "result": {
+      "action": "mode",
+      "mode": "talk",
+      "chatMode": "talk"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "SET TO PIANO"
+    ],
+    "result": {
+      "action": "mode",
+      "mode": "plan",
+      "chatMode": "plan"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "passa ad pipeline"
+    ],
+    "result": {
+      "action": "reject",
+      "mode": "pipeline"
+    }
+  },
+  {
+    "fn": "order",
+    "args": [
+      "mode auto start"
+    ],
+    "result": null
+  },
+  {
+    "fn": "order",
+    "args": [
+      "Switch to auto start"
+    ],
+    "result": null
+  },
+  {
+    "fn": "order",
+    "args": [
+      "mode"
+    ],
+    "result": null
+  },
+  {
+    "fn": "order",
+    "args": [
+      "pipeline"
+    ],
+    "result": null
+  },
+  {
+    "fn": "label",
+    "args": [
+      "talk"
+    ],
+    "result": "Talk"
+  },
+  {
+    "fn": "label",
+    "args": [
+      "plan"
+    ],
+    "result": "Plan"
+  },
+  {
+    "fn": "label",
+    "args": [
+      "auto"
+    ],
+    "result": "Plan"
+  },
+  {
+    "fn": "label",
+    "args": [
+      "pipeline"
+    ],
+    "result": "Plan"
+  },
+  {
+    "fn": "label",
+    "args": [
+      null
+    ],
+    "result": "Plan"
+  },
+  {
+    "fn": "label",
+    "args": [
+      ""
+    ],
+    "result": "Plan"
+  },
+  {
+    "fn": "label",
+    "args": [
+      "nope"
+    ],
+    "result": "Plan"
+  }
+]

@@ -10,6 +10,10 @@ public sealed class App : Application
 {
     public static string Version => "v" + (typeof(App).Assembly.GetName().Version is { } v ? $"{v.Major}.{v.Minor}.{v.Build}" : "0.0.0");
 
+    // The engine that this process actually started. The saved Prefs.Engine is the next-start choice
+    // and can differ until the owner restarts.
+    public static string ActiveEngine { get; private set; } = EngineChoice.Node;
+
     public override void Initialize()
     {
         Styles.Add(new FluentTheme());
@@ -42,20 +46,47 @@ public sealed class App : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            var host = new ServerHost();
+            // One connection for the whole process, chosen once after Prefs.Load.
+            // Node keeps today's ServerHost behaviour via NodeEngineConnection.
+            // C# is the in-process connection. A start failure stays visible and does not fall back to Node.
+            EngineFactory.CSharpConnectionFactory ??= folder => new CSharpEngineConnection(folder);
+            IEngineConnection? connection = null;
             var window = new MainWindow(Version);
             desktop.MainWindow = window;
-            desktop.ShutdownRequested += async (_, _) => await host.DisposeAsync();
-            // Also when the system ends the app (logout, shutdown, a kill signal): the server must not stay behind.
-            AppDomain.CurrentDomain.ProcessExit += (_, _) => host.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(15));
-            _ = StartAsync(window, host);
+            desktop.ShutdownRequested += async (_, _) =>
+            {
+                if (connection != null) await connection.DisposeAsync();
+                connection = null;
+            };
+            // Also when the system ends the app (logout, shutdown, a kill signal): the engine must not stay behind.
+            AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+            {
+                var live = connection;
+                connection = null;
+                live?.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(15));
+            };
+            _ = StartAsync(window, started => connection = started);
         }
         base.OnFrameworkInitializationCompleted();
     }
 
-    static async Task StartAsync(MainWindow window, ServerHost host)
+    static async Task StartAsync(MainWindow window, Action<IEngineConnection> remember)
     {
-        try { window.Connect(new PlanwharfApi(await host.StartAsync(Version, TimeSpan.FromSeconds(60)))); }
-        catch (Exception error) { window.ShowError(error.Message); }
+        IEngineConnection? connection = null;
+        try
+        {
+            // Read once at startup. Preference stays as saved even if start fails.
+            var preference = Prefs.Engine;
+            connection = EngineFactory.Create(preference);
+            remember(connection);
+            ActiveEngine = EngineChoice.Normalize(preference);
+            await connection.StartAsync(Version, TimeSpan.FromSeconds(60));
+            window.Connect(new PlanwharfApi(connection));
+        }
+        catch (Exception error)
+        {
+            // Show the error, keep the saved preference, and do not fall back to Node.
+            window.ShowError(error.Message);
+        }
     }
 }

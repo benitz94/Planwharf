@@ -123,7 +123,13 @@ public static class SavingMode
 
     public static string BlockedReason(JsonObject? request)
     {
-        request ??= new JsonObject();
+        // The JavaScript default `= {}` applies only when the argument is missing.
+        // An explicit null throws while the parameter is destructured.
+        if (request is null)
+            throw new InvalidOperationException("Cannot destructure property 'mode' of '(intermediate value)(intermediate value)(intermediate value)' as it is null.");
+        // `leftOut = []` does not replace an explicit null, and `.length` then throws.
+        if (ExplicitNull(request, "leftOut") || ExplicitNull(request, "underLimit"))
+            throw new InvalidOperationException("Cannot read properties of null (reading 'length')");
         var name = Label(StringArg(request["mode"]));
         var step = Truthy(request["title"]) ? "\"" + Slice(JsToString(request["title"]), 80) + "\"" : "this step";
         var job = Truthy(request["role"]) ? JsToString(request["role"]) : "Build";
@@ -250,6 +256,11 @@ public static class SavingMode
         }
         return string.Join(",", parts);
     }
+
+    // True only when the property is present and JSON null. A missing property stays the default [].
+    private static bool ExplicitNull(JsonObject request, string name) =>
+        request.TryGetPropertyValue(name, out var node)
+        && (node is null || node is JsonValue value && value.GetValueKind() is JsonValueKind.Null or JsonValueKind.Undefined);
 
     private static string? JoinList(JsonNode? node)
     {

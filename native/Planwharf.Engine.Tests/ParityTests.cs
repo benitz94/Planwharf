@@ -486,6 +486,20 @@ public class ParityTests
     static JsonArray? Arr(JsonArray args, int i) => i < args.Count ? args[i]?.DeepClone() as JsonArray : null;
     static JsonNode? Node(JsonArray args, int i) => i < args.Count ? args[i]?.DeepClone() : null;
     static string? Text(JsonArray args, int i) => i < args.Count && args[i] is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+
+    // Number.isInteger: a missing value, null, or a fraction is not a tier. 0 is a tier.
+    static int? JsInt(JsonArray args, int i)
+    {
+        if (i >= args.Count || args[i] is not JsonValue value || value.GetValueKind() != JsonValueKind.Number) return null;
+        if (value.TryGetValue<int>(out var whole)) return whole;
+        if (value.TryGetValue<double>(out var number)
+            && double.IsFinite(number)
+            && number == Math.Truncate(number)
+            && number >= int.MinValue
+            && number <= int.MaxValue)
+            return (int)number;
+        return null;
+    }
     static JsonNode? Num(double? value) => value is null ? null : JsonValue.Create(value.Value);
 
     static readonly JsonSerializerOptions StateJsonOptions = new()
@@ -1061,6 +1075,31 @@ public class ParityTests
                 Obj(a, 0),
                 Text(a, 1),
                 a.Count > 2 ? a[2] as JsonArray : null))!,
+        ["chat-mode/normalize"] = a => (JsonNode?)JsonValue.Create(ChatMode.Normalize(Text(a, 0))),
+        ["chat-mode/persisted"] = a => (JsonNode)JsonValue.Create(ChatMode.Persisted(Text(a, 0)))!,
+        ["chat-mode/talkInstruction"] = _ => (JsonNode)JsonValue.Create(ChatMode.TalkInstruction())!,
+        ["chat-mode/additionInstruction"] = _ => (JsonNode)JsonValue.Create(ChatMode.AdditionInstruction())!,
+        ["chat-mode/suggestedGoal"] = a => (JsonNode?)JsonValue.Create(ChatMode.SuggestedGoal(Text(a, 0))),
+        ["chat-mode/withoutSuggestion"] = a => (JsonNode)JsonValue.Create(ChatMode.WithoutSuggestion(Text(a, 0)))!,
+        ["chat-mode/addition"] = a => (JsonNode?)JsonValue.Create(ChatMode.Addition(Text(a, 0))),
+        ["chat-mode/withoutAddition"] = a => (JsonNode)JsonValue.Create(ChatMode.WithoutAddition(Text(a, 0)))!,
+        ["chat-mode/workInFlight"] = a => (JsonNode)JsonValue.Create(ChatMode.WorkInFlight(Obj(a, 0)))!,
+        ["chat-mode/order"] = a => ChatMode.Order(Text(a, 0)),
+        ["chat-mode/label"] = a => (JsonNode)JsonValue.Create(ChatMode.Label(Text(a, 0)))!,
+        ["saving-mode/normalize"] = a => (JsonNode?)JsonValue.Create(SavingMode.Normalize(Text(a, 0))),
+        ["saving-mode/persisted"] = a => (JsonNode)JsonValue.Create(SavingMode.Persisted(Text(a, 0)))!,
+        ["saving-mode/teamWeight"] = a => (JsonNode?)JsonValue.Create(SavingMode.TeamWeight(Text(a, 0))),
+        ["saving-mode/modelClass"] = a => (JsonNode)JsonValue.Create(SavingMode.ModelClass(Obj(a, 0), JsInt(a, 1)))!,
+        ["saving-mode/allowedClasses"] = a => new JsonArray(SavingMode.AllowedClasses(Text(a, 0)).Select(item => (JsonNode)JsonValue.Create(item)!).ToArray()),
+        ["saving-mode/allows"] = a => (JsonNode)JsonValue.Create(SavingMode.Allows(Text(a, 0), Obj(a, 1), JsInt(a, 2)))!,
+        ["saving-mode/order"] = a => SavingMode.Order(Text(a, 0)),
+        ["saving-mode/label"] = a => (JsonNode)JsonValue.Create(SavingMode.Label(Text(a, 0), Text(a, 1)))!,
+        // A missing argument is the JavaScript default {}. An explicit null is passed through.
+        ["saving-mode/blockedReason"] = a => (JsonNode)JsonValue.Create(SavingMode.BlockedReason(a.Count == 0 ? new JsonObject() : Obj(a, 0)))!,
+        ["saving-mode/leadFallbackNote"] = a => (JsonNode)JsonValue.Create(SavingMode.LeadFallbackNote(Text(a, 0), Obj(a, 1)))!,
+        ["saving-mode/verifyLightNote"] = a => (JsonNode)JsonValue.Create(SavingMode.VerifyLightNote(Text(a, 0)))!,
+        ["saving-mode/leadInstruction"] = a => (JsonNode)JsonValue.Create(SavingMode.LeadInstruction(Text(a, 0)))!,
+        ["saving-mode/changedSentence"] = a => (JsonNode)JsonValue.Create(SavingMode.ChangedSentence(Text(a, 0), Text(a, 1)))!,
     };
 
     // Same JSON: numbers by value (35 and 35.0 are the same), objects by keys, arrays in order.

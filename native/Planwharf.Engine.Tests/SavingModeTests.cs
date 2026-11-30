@@ -148,7 +148,19 @@ public class SavingModeTests
             }));
         Assert.Equal(
             "Stopped: Normal allows no model for Build on this step. Change the saving mode in Team, or give an allowed model the role.",
-            SavingMode.BlockedReason(null));
+            SavingMode.BlockedReason(new JsonObject()));
+        var omitted = Assert.Throws<InvalidOperationException>(() => SavingMode.BlockedReason(null));
+        Assert.Equal(
+            "Cannot destructure property 'mode' of '(intermediate value)(intermediate value)(intermediate value)' as it is null.",
+            omitted.Message);
+        var leftOutNull = new JsonObject();
+        leftOutNull["leftOut"] = null;
+        var leftOut = Assert.Throws<InvalidOperationException>(() => SavingMode.BlockedReason(leftOutNull));
+        Assert.Equal("Cannot read properties of null (reading 'length')", leftOut.Message);
+        var underLimitNull = new JsonObject();
+        underLimitNull["underLimit"] = null;
+        var underLimit = Assert.Throws<InvalidOperationException>(() => SavingMode.BlockedReason(underLimitNull));
+        Assert.Equal("Cannot read properties of null (reading 'length')", underLimit.Message);
     }
 
     [Fact(DisplayName = "chat orders survive punctuation, odd spaces, and a missing accent")]
