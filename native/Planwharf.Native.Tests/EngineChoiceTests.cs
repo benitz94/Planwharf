@@ -243,6 +243,53 @@ public sealed class EngineChoiceTests : IDisposable
         Assert.Equal("csharp", saved["engine"]!.GetValue<string>());
     }
 
+    // Snapshots arrive as parsed JSON from the engine, so the pid is JsonElement-backed there.
+    [Theory]
+    [InlineData("""{"status":"idle","pid":4876}""", true)]
+    [InlineData("""{"status":"idle","pid":4876.0}""", true)]
+    [InlineData("""{"status":"idle","pid":0}""", false)]
+    [InlineData("""{"status":"idle","pid":-1}""", false)]
+    [InlineData("""{"status":"idle","pid":"4876"}""", false)]
+    [InlineData("""{"status":"idle","pid":null}""", false)]
+    [InlineData("""{"status":"RUNNING"}""", true)]
+    [InlineData("""{"status":"Needs_Approval"}""", true)]
+    [InlineData("""{"status":"idle","alive":false}""", false)]
+    [InlineData("""{"status":"idle","alive":1}""", true)]
+    [InlineData("""{"status":7}""", false)]
+    public void Parsed_research_rows_read_the_pid_and_status_safely(string row, bool running)
+    {
+        var snapshot = JsonNode.Parse($$"""{"projects":[],"researches":[{{row}}]}""");
+        Assert.Equal(running, EngineChoice.IsWorkOrReplyRunning(snapshot));
+        Assert.Equal(!running, EngineChoice.CanChange("csharp", snapshot).Ok);
+    }
+
+    [Fact]
+    public void In_memory_long_pid_and_non_positive_pids()
+    {
+        JsonNode Snap(JsonNode? pid) => new JsonObject
+        {
+            ["researches"] = new JsonArray { new JsonObject { ["status"] = "idle", ["pid"] = pid } },
+        };
+        Assert.True(EngineChoice.IsWorkOrReplyRunning(Snap(JsonValue.Create(4876L))));
+        Assert.True(EngineChoice.IsWorkOrReplyRunning(Snap(JsonValue.Create(4876.0))));
+        Assert.False(EngineChoice.IsWorkOrReplyRunning(Snap(JsonValue.Create(0))));
+        Assert.False(EngineChoice.IsWorkOrReplyRunning(Snap(JsonValue.Create(-5L))));
+        Assert.False(EngineChoice.IsWorkOrReplyRunning(Snap(JsonValue.Create(double.NaN))));
+        Assert.False(EngineChoice.IsWorkOrReplyRunning(Snap(new JsonObject { ["id"] = 7 })));
+    }
+
+    [Fact]
+    public void Malformed_snapshot_shapes_do_not_throw()
+    {
+        // Wrong container types and non-object rows are skipped, never a crash in Settings.
+        var odd = JsonNode.Parse("""{"projects":{"a":1},"researches":[null,3,"x",[]],"modelsChecking":0}""");
+        Assert.False(EngineChoice.IsWorkOrReplyRunning(odd));
+        Assert.True(EngineChoice.IsWorkOrReplyRunning(JsonNode.Parse("""{"modelsChecking":true}""")));
+        // A snapshot that is not an object cannot prove the work is idle: refuse, do not throw.
+        Assert.True(EngineChoice.IsWorkOrReplyRunning(JsonNode.Parse("[]")));
+        Assert.False(EngineChoice.CanChange("csharp", JsonNode.Parse("\"oops\"")).Ok);
+    }
+
     [Fact]
     public void Saved_versus_active_display()
     {

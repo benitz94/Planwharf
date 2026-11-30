@@ -52,6 +52,8 @@ public static class EngineChoice
     {
         if (chatReplyInFlight || otherBackgroundRunning) return true;
         if (snapshot is null) return false;
+        // A snapshot that is not an object cannot show the work is idle; refuse instead of throwing.
+        if (snapshot is not JsonObject) return true;
 
         if (IsTruthy(snapshot["modelsChecking"])) return true;
 

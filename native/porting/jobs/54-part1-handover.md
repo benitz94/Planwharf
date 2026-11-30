@@ -189,6 +189,18 @@ That check's results, left as recorded:
 
 `git diff --check` exited 0. The only git notes were that LF will be replaced by CRLF in the three changed files.
 
+### Second check (attempt-412)
+
+A second independent check reviewed the commit above and went after the shapes the 12 cases did not cover: a snapshot parsed from JSON (as the engine sends it), zero, negative, NaN, string and null pids, upper-case status words, a non-boolean `alive`, and malformed snapshots.
+
+One fix. A snapshot that is not a JSON object (an array or a bare string) made `IsWorkOrReplyRunning` throw `InvalidOperationException` inside the Settings engine choice. It now refuses the change instead, because such a snapshot cannot show that the work is idle. A null snapshot still allows the change, as before.
+
+13 cases were added to `EngineChoiceTests`: `Parsed_research_rows_read_the_pid_and_status_safely` (11 rows), `In_memory_long_pid_and_non_positive_pids` and `Malformed_snapshot_shapes_do_not_throw`. The last one failed before the fix with the exception above.
+
+`dotnet test native/Planwharf.Native.Tests --filter FullyQualifiedName~EngineChoiceTests|FullyQualifiedName~CSharpEngineConnectionTests` exited 0 after the fix. 0 failed, 54 passed.
+
+`dotnet test native/Planwharf.Native.Tests --nologo` exited 0. 0 failed, 322 passed, 322 total, about 36 seconds. Engine.Tests and the node tests were not rerun; this check changed only `EngineChoice` and its tests.
+
 Sheet parts 2 and 3 were not started. Nothing was pushed or merged. `docs/NEXT-WORK.md` job 54 stays "To do". The owner's job 55 Windows test stays the next step after the sheet is complete. Local Native AOT verification stays waived.
 
 ## Native AOT
