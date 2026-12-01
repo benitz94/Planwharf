@@ -463,8 +463,12 @@ public sealed class EngineRoutesTests
         Assert.Equal(Path.GetFullPath(rootDir), Path.GetDirectoryName(betaFolder));
         var nextVersion = createdJson["version"]!.GetValue<string>();
 
-        // Verify empty-dir rollback if saving the notebook fails after CreateProjectFolderAsync.
-        File.SetAttributes(world.PlanFile, FileAttributes.ReadOnly);
+        // Verify empty-dir rollback if saving the notebook fails after CreateProjectFolderAsync. The save writes a
+        // new file next to the notebook and renames it over: on Linux and macOS a read-only notebook does not stop
+        // that, a folder that cannot be written does (the projects folder below it stays writable).
+        var planFolder = Path.GetDirectoryName(world.PlanFile)!;
+        if (OperatingSystem.IsWindows()) File.SetAttributes(world.PlanFile, FileAttributes.ReadOnly);
+        else File.SetUnixFileMode(planFolder, UnixFileMode.UserRead | UnixFileMode.UserExecute);
         try
         {
             var failed = await world.Send("POST", "/api/projects", JsonSerializer.Serialize(new { version = nextVersion, createFolder = true, project = new { name = "RollbackMe", direction = "Fail save" } }));
@@ -473,7 +477,8 @@ public sealed class EngineRoutesTests
         }
         finally
         {
-            File.SetAttributes(world.PlanFile, FileAttributes.Normal);
+            if (OperatingSystem.IsWindows()) File.SetAttributes(world.PlanFile, FileAttributes.Normal);
+            else File.SetUnixFileMode(planFolder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         }
     }
 

@@ -155,21 +155,18 @@ public static partial class ServerSettings
     }
 
     // fs.mkdir is exclusive: a second creator must see EEXIST and pick the next name.
+    // Node's fs.mkdir fails when the folder exists. .NET has no exclusive mkdir, and on Linux and macOS a
+    // rename onto an existing empty folder replaces it, so two creators could both get the same folder.
+    // Creators in this process take turns here; another process cannot use this data folder at the same
+    // time (the app-instance lock).
+    static readonly object CreateGate = new();
     static void CreateExclusiveDirectory(string folder)
     {
-        if (Directory.Exists(folder) || File.Exists(folder))
-            throw new IOException();
-
-        var temporary = folder + "." + Guid.NewGuid().ToString("N") + ".new";
-        Directory.CreateDirectory(temporary);
-        try
+        lock (CreateGate)
         {
-            Directory.Move(temporary, folder);
-        }
-        catch
-        {
-            try { Directory.Delete(temporary, recursive: true); } catch { /* best-effort */ }
-            throw;
+            if (Directory.Exists(folder) || File.Exists(folder))
+                throw new IOException();
+            Directory.CreateDirectory(folder);
         }
     }
 }
