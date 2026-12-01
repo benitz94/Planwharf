@@ -126,4 +126,133 @@ public sealed class OrchestratorTeamTests
         Assert.Equal("normal", world.Orchestra.SavingModeOf("alpha"));
         Assert.Equal("ultra-safe", world.Orchestra.SavingModeOf("beta"));
     }
+
+    [Fact]
+    public async Task Set_catalog_settings_off_toggle_disables_provider_models_and_clears_roles_including_account_scope()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "planwharf-team-cat-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var providers = new JsonArray(
+                new JsonObject
+                {
+                    ["id"] = "codex", ["label"] = "ChatGPT", ["adapter"] = "codex", ["quotaPoolId"] = "codex",
+                    ["enabled"] = true, ["account"] = new JsonObject { ["key"] = "acct-1", ["type"] = "oauth" },
+                    ["models"] = new JsonArray(new JsonObject
+                    {
+                        ["id"] = "codex-a", ["label"] = "Codex A", ["cli"] = "gpt-5", ["enabled"] = true, ["available"] = true
+                    })
+                },
+                new JsonObject
+                {
+                    ["id"] = "claude", ["label"] = "Claude", ["adapter"] = "claude", ["quotaPoolId"] = "claude",
+                    ["enabled"] = true,
+                    ["models"] = new JsonArray(new JsonObject
+                    {
+                        ["id"] = "claude-a", ["label"] = "Claude A", ["cli"] = "claude-sonnet-5", ["enabled"] = true, ["available"] = true
+                    })
+                });
+            var orchestra = Orchestrator.Create(new OrchestratorOptions
+            {
+                Dir = dir,
+                SessionId = "team-cat-session",
+                ReadPlan = _ => Task.FromResult(new NotebookPlan([new NotebookProject("alpha", "Alpha", dir, Revisions: [new NotebookRevision("Build")])])),
+                Attempts = AttemptEngine.Create(Path.Combine(dir, "attempts")),
+                Providers = providers,
+                Now = () => "2026-01-01T00:00:00.000Z"
+            });
+
+            var disabled = await orchestra.SetCatalogSettingsAsync(new JsonObject
+            {
+                ["providerId"] = "codex",
+                ["allModelsEnabled"] = false
+            });
+            Assert.True(disabled["ok"]!.GetValue<bool>());
+
+            Assert.False(orchestra.Store["enabled"]!["codex-a"]!.GetValue<bool>());
+            var codexRoles = orchestra.Store["modelRoles"]!["codex-a"]!.AsObject();
+            Assert.All(ModelRoles.RoleIds, role => Assert.False(codexRoles[role]!.GetValue<bool>()));
+            var scopedRoles = orchestra.Store["accountModelRoles"]!["codex:acct-1"]!["codex-a"]!.AsObject();
+            Assert.All(ModelRoles.RoleIds, role => Assert.False(scopedRoles[role]!.GetValue<bool>()));
+
+            var codexRow = Assert.Single(orchestra.Roster().OfType<JsonObject>(), item => Text(item["id"]) == "codex-a");
+            Assert.False(codexRow["enabled"]!.GetValue<bool>());
+            Assert.All(ModelRoles.RoleIds, role => Assert.False(codexRow["roles"]![role]!.GetValue<bool>()));
+
+            var claudeRow = Assert.Single(orchestra.Roster().OfType<JsonObject>(), item => Text(item["id"]) == "claude-a");
+            Assert.True(claudeRow["enabled"]!.GetValue<bool>());
+
+            var reenabled = await orchestra.SetCatalogSettingsAsync(new JsonObject
+            {
+                ["providerId"] = "codex",
+                ["allModelsEnabled"] = true
+            });
+            Assert.True(reenabled["ok"]!.GetValue<bool>());
+            Assert.True(orchestra.Store["enabled"]!["codex-a"]!.GetValue<bool>());
+            var codexAfter = Assert.Single(orchestra.Roster().OfType<JsonObject>(), item => Text(item["id"]) == "codex-a");
+            Assert.True(codexAfter["enabled"]!.GetValue<bool>());
+            Assert.True(codexAfter["roles"]!["worker"]!.GetValue<bool>());
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    [Fact]
+    public async Task Add_catalog_provider_appends_cloned_provider_and_models_into_live_catalog()
+    {
+        using var world = new Harness();
+        var provider = new JsonObject
+        {
+            ["id"] = "codex@acc2",
+            ["label"] = "ChatGPT account 2",
+            ["adapter"] = "codex",
+            ["quotaPoolId"] = "ChatGPT@acc2",
+            ["settingsFolder"] = Path.Combine(world.Dir, "acct-2"),
+            ["enabled"] = true
+        };
+        var model = new JsonObject
+        {
+            ["id"] = "worker@acc2",
+            ["label"] = "Worker (account 2)",
+            ["providerId"] = "codex@acc2",
+            ["provider"] = "codex@acc2",
+            ["adapter"] = "codex",
+            ["cli"] = "gpt-worker",
+            ["settingsFolder"] = Path.Combine(world.Dir, "acct-2"),
+            ["enabled"] = false,
+            ["available"] = true,
+            ["workerEligible"] = true
+        };
+        var parentedModels = new JsonArray(model);
+
+        world.Orchestra.AddCatalogProvider(provider, parentedModels.OfType<JsonObject>());
+        provider["label"] = "Mutated outside";
+        model["label"] = "Mutated model outside";
+
+        var addedProvider = Assert.Single(world.Orchestra.ProviderDefinitions.OfType<JsonObject>(), item => Text(item["id"]) == "codex@acc2");
+        Assert.Equal("ChatGPT account 2", Text(addedProvider["label"]));
+        var addedModel = Assert.Single(world.Orchestra.ModelCatalog.OfType<JsonObject>(), item => Text(item["id"]) == "worker@acc2");
+        Assert.Equal("Worker (account 2)", Text(addedModel["label"]));
+
+        var enableResult = await world.Orchestra.SetCatalogSettingsAsync(new JsonObject
+        {
+            ["providerId"] = "codex@acc2",
+            ["allModelsEnabled"] = true
+        });
+        Assert.True(enableResult["ok"]!.GetValue<bool>());
+        var rosterRow = Assert.Single(world.Orchestra.Roster().OfType<JsonObject>(), item => Text(item["id"]) == "worker@acc2");
+        Assert.True(rosterRow["enabled"]!.GetValue<bool>());
+
+        var disableResult = await world.Orchestra.SetCatalogSettingsAsync(new JsonObject
+        {
+            ["providerId"] = "codex@acc2",
+            ["allModelsEnabled"] = false
+        });
+        Assert.True(disableResult["ok"]!.GetValue<bool>());
+        var disabledRow = Assert.Single(world.Orchestra.Roster().OfType<JsonObject>(), item => Text(item["id"]) == "worker@acc2");
+        Assert.False(disabledRow["enabled"]!.GetValue<bool>());
+    }
 }

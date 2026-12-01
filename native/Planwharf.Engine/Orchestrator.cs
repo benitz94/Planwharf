@@ -181,6 +181,11 @@ public sealed partial class Orchestrator
     readonly Func<string> _now;
     readonly JsonArray _models;
     readonly JsonArray _providerDefinitions;
+    readonly InvocationLedger? _ledger;
+    readonly object _ledgerLock = new();
+    readonly Dictionary<string, string> _activeLeadInvocations = new(StringComparer.Ordinal);
+    readonly Dictionary<string, Task> _repositoryPending = new(StringComparer.Ordinal);
+    readonly object _repositoryLock = new();
 
     // Per-project isolation. A project's context, ask token and gate are its own: cancelling or
     // serialising one project never reaches another, and different projects run fully in parallel.
@@ -212,6 +217,7 @@ public sealed partial class Orchestrator
     public string? Dir => _dir;
     public string SessionId => _sessionId;
     public string Now() => _now();
+    public InvocationLedger? Ledger => _ledger;
     public JsonArray ModelCatalog => _models;
     public JsonArray ProviderDefinitions => _providerDefinitions;
     public JsonArray PlansLive => _plansLive;
@@ -233,10 +239,11 @@ public sealed partial class Orchestrator
 
     Orchestrator(OrchestratorOptions options)
     {
-        _options = options;
         _dir = string.IsNullOrWhiteSpace(options.Dir) ? null : options.Dir;
         _now = options.Now ?? (() => DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture));
         _sessionId = string.IsNullOrWhiteSpace(options.SessionId) ? Guid.NewGuid().ToString() : options.SessionId!;
+        _ledger = !string.IsNullOrEmpty(_dir) ? Invocations.CreateInvocationLedger(_dir, _now) : null;
+        _options = WrapOptions(options);
 
         // loadCatalog(opts.providers ? { schema: 3, providers } : opts.models || [])
         var catalog = ProviderCatalog.LoadCatalog(options.Providers is null
@@ -258,6 +265,7 @@ public sealed partial class Orchestrator
             InspectRepository: options.ReadRepository ?? DefaultReadRepositoryAsync,
             RestoreUnavailableModels: RestoreUnavailableModels,
             RefreshPlans: (force, token) => RefreshPlansAsync(force, token),
+            RefreshRepositoryMetadata: (plan, projectId) => RefreshRepositoryMetadata(plan, projectId),
             IsShuttingDown: () => IsShuttingDown,
             Attempts: options.Attempts,
             AttemptAdapter: options.AttemptAdapter,
@@ -281,7 +289,7 @@ public sealed partial class Orchestrator
             Persist = Persist,
             // leadId: () => leadModel()?.id || null
             LeadId = () => LeadModel() is JsonObject lead && Text(lead["id"]) is { Length: > 0 } id ? id : null,
-            SpawnWorker = options.SpawnWorker,
+            SpawnWorker = _options.SpawnWorker,
             IsProcessAlive = options.IsProcessAlive,
             KillWorker = options.KillWorker,
             IsAutoDecide = (projectId, item) => IsAutoDecide(projectId, item?["project"] as JsonObject),
@@ -898,16 +906,464 @@ public sealed partial class Orchestrator
     // The lifecycle facade. Each method delegates to the part that owns the logic.
     // ---------------------------------------------------------------------------------------------
 
+    OrchestratorOptions WrapOptions(OrchestratorOptions options)
+    {
+        if (_ledger is null) return options;
+        var innerAsk = options.AskModel;
+        var innerAbort = options.AbortAsk;
+        var innerSpawn = options.SpawnWorker;
+        return options with
+        {
+            AskModel = innerAsk is null ? null : new LedgerLeadAdapter(this, innerAsk),
+            AbortAsk = innerAbort is null && innerAsk is null ? null : key =>
+            {
+                lock (_ledgerLock)
+                {
+                    foreach (var pair in _activeLeadInvocations.ToList())
+                    {
+                        if (!string.IsNullOrEmpty(key) && pair.Key != key) continue;
+                        _ledger.Finish(pair.Value, "BLOCKED");
+                        _activeLeadInvocations.Remove(pair.Key);
+                    }
+                }
+                innerAbort?.Invoke(key);
+            },
+            SpawnWorker = innerSpawn is null ? null : info =>
+            {
+                ArgumentNullException.ThrowIfNull(info);
+                var worker = info["worker"] as JsonObject;
+                var provider = worker?["providerId"]?.DeepClone() ?? worker?["provider"]?.DeepClone();
+                string id;
+                lock (_ledgerLock)
+                {
+                    id = _ledger.Start(new JsonObject
+                    {
+                        ["role"] = "worker",
+                        ["projectId"] = info["projectId"]?.DeepClone(),
+                        ["megaTaskId"] = info["megaTaskId"]?.DeepClone(),
+                        ["subTaskId"] = info["subTaskId"]?.DeepClone(),
+                        ["attemptId"] = info["attemptId"]?.DeepClone(),
+                        ["provider"] = provider,
+                        ["model"] = worker?["cli"]?.DeepClone(),
+                        ["modelId"] = worker?["id"]?.DeepClone(),
+                        ["accountKey"] = worker?["accountKey"]?.DeepClone(),
+                        ["accountType"] = worker?["accountType"]?.DeepClone(),
+                        ["reason"] = Text(info["job"]?["kind"]) == "research" ? "approved research" : "approved work"
+                    });
+                }
+                try
+                {
+                    var receipt = innerSpawn(info);
+                    lock (_ledgerLock)
+                    {
+                        _ledger.Update(id, new JsonObject
+                        {
+                            ["pid"] = receipt?["pid"]?.DeepClone(),
+                            ["exitPath"] = info["exitPath"]?.DeepClone(),
+                            ["resultPath"] = info["resultPath"]?.DeepClone()
+                        });
+                        if (!Truthy(receipt?["pid"])) _ledger.Finish(id, "FAILED");
+                    }
+                    return receipt!;
+                }
+                catch
+                {
+                    lock (_ledgerLock) _ledger.Finish(id, "FAILED");
+                    throw;
+                }
+            }
+        };
+    }
+
+    sealed class LedgerLeadAdapter(Orchestrator owner, OrchestratorLeadQuestions.ILeadModelAdapter inner)
+        : OrchestratorLeadQuestions.ILeadModelAdapter
+    {
+        public async ValueTask<OrchestratorLeadQuestions.LeadSpokenResponse> AskModelAsync(
+            OrchestratorLeadQuestions.LeadAskInvocation invocation,
+            CancellationToken cancellationToken = default)
+        {
+            var isSupervisor = invocation.Purpose == "supervisor";
+            var modelData = invocation.Model.Data;
+            var provider = modelData["providerId"]?.DeepClone() ?? modelData["provider"]?.DeepClone();
+            var megaTaskId = isSupervisor
+                ? invocation.State["facts"]?["megaTaskId"]?.DeepClone()
+                : invocation.State["executionHandoff"]?["megaTask"]?["id"]?.DeepClone();
+            var key = !string.IsNullOrEmpty(invocation.AskKey)
+                ? invocation.AskKey
+                : "chat:" + (invocation.ProjectId ?? "");
+            string id;
+            lock (owner._ledgerLock)
+            {
+                id = owner._ledger!.Start(new JsonObject
+                {
+                    ["role"] = isSupervisor ? "supervisor" : "orchestrator",
+                    ["projectId"] = invocation.ProjectId,
+                    ["megaTaskId"] = megaTaskId,
+                    ["provider"] = provider,
+                    ["model"] = modelData["cli"]?.DeepClone(),
+                    ["modelId"] = modelData["id"]?.DeepClone(),
+                    ["accountKey"] = modelData["accountKey"]?.DeepClone(),
+                    ["accountType"] = modelData["accountType"]?.DeepClone(),
+                    ["reason"] = isSupervisor
+                        ? "Supervisor advisory question"
+                        : (invocation.AllowActions == false ? "clarification" : "user reasoning request")
+                });
+                if (!isSupervisor) owner._activeLeadInvocations[key] = id;
+            }
+            try
+            {
+                var result = await inner.AskModelAsync(invocation, cancellationToken).ConfigureAwait(false);
+                lock (owner._ledgerLock)
+                {
+                    owner._ledger.Finish(
+                        id,
+                        !string.IsNullOrEmpty(result.Failure) ? "FAILED" : "COMPLETE",
+                        result.ProcessExit is { } exit ? JsonValue.Create(exit) : null,
+                        result.Tokens);
+                }
+                return result;
+            }
+            catch
+            {
+                lock (owner._ledgerLock) owner._ledger.Finish(id, "FAILED");
+                throw;
+            }
+            finally
+            {
+                if (!isSupervisor)
+                {
+                    lock (owner._ledgerLock)
+                    {
+                        if (owner._activeLeadInvocations.TryGetValue(key, out var activeId) && activeId == id)
+                            owner._activeLeadInvocations.Remove(key);
+                    }
+                }
+            }
+        }
+    }
+
     // snapshot: async projectId => { refreshResearch(); return snapshot(await opts.readPlan(), projectId); }
     public async Task<OrchestratorStateSnapshot> SnapshotAsync(string? projectId = null, CancellationToken cancellationToken = default)
     {
         _state.RefreshResearch();
         var plan = await _options.ReadPlan!(cancellationToken).ConfigureAwait(false);
-        return _state.Snapshot(plan, projectId);
+        return EnrichSnapshot(_state.Snapshot(plan, projectId));
     }
 
-    public Task<OrchestratorStateSnapshot> TickAsync(string? projectId = null, CancellationToken cancellationToken = default)
-        => _state.TickAsync(projectId, cancellationToken);
+    public async Task<OrchestratorStateSnapshot> TickAsync(string? projectId = null, CancellationToken cancellationToken = default)
+        => EnrichSnapshot(await _state.TickAsync(projectId, cancellationToken).ConfigureAwait(false));
+
+    public JsonObject AiUsage() => AiUsageView(global::Planwharf.Engine.StepOutcomes.OutcomesSummary(StepOutcomes()));
+
+    OrchestratorStateSnapshot EnrichSnapshot(OrchestratorStateSnapshot snapshot)
+    {
+        var scope = !string.IsNullOrEmpty(CurrentProjectId) ? CurrentProjectId : snapshot.TeamProjectId;
+        return WithTeam(scope, () =>
+        {
+            var plansLive = _plansLive;
+            var plans = plansLive.OfType<JsonObject>().Select(item => (JsonObject)item.DeepClone()).ToArray();
+            var rosterRows = RosterRows();
+            var providerDefs = _providerDefinitions.OfType<JsonObject>().ToList();
+            var planObjs = plansLive.OfType<JsonObject>().ToList();
+
+            var providers = ProviderCatalog.ProviderViews(providerDefs, rosterRows, planObjs, Store);
+            foreach (var provider in providers)
+            {
+                var providerId = Text(provider["id"]);
+                var definition = providerDefs.FirstOrDefault(item => Text(item["id"]) == providerId) ?? provider;
+                var (policy, source) = ProviderPolicy.GetPolicyAndSource(definition, _models, Store);
+                var effective = new JsonObject
+                {
+                    ["minRemainingPercent"] = policy["minRemainingPercent"]?.DeepClone(),
+                    ["warningRemainingPercent"] = policy["warningRemainingPercent"]?.DeepClone(),
+                    ["fallbackModelId"] = null,
+                    ["alwaysApprove"] = policy["alwaysApprove"]?.DeepClone()
+                };
+                provider["policy"] = policy;
+                provider["policySource"] = source;
+                provider["usagePolicy"] = ModelPolicy.UsagePolicy(new JsonObject
+                {
+                    ["policy"] = effective,
+                    ["quotaPoolId"] = provider["quotaPoolId"]?.DeepClone()
+                }, plansLive);
+            }
+
+            var lead = LeadModel();
+            var currentLeadId = lead is not null && Text(lead["id"]) is { Length: > 0 } lid
+                ? lid
+                : (snapshot.OrchestratorId ?? "");
+
+            var orderCandidates = new JsonArray(rosterRows
+                .Where(item =>
+                {
+                    var id = Text(item["id"]);
+                    return (LeadAllowed(id) || (!string.IsNullOrEmpty(currentLeadId) && id == currentLeadId))
+                        && OrchestratorTeamModels.CanOrchestrate(WithOrchestratorRole(item));
+                })
+                .Select(item => (JsonNode)item.DeepClone())
+                .ToArray());
+            var leadOrder = OrchestratorTeamModels.LeadQuality(orderCandidates)
+                .OfType<JsonObject>()
+                .Select(item => Text(item["id"]))
+                .Where(id => !string.IsNullOrEmpty(id))
+                .ToArray();
+
+            var backupCandidates = new JsonArray(rosterRows
+                .Where(item =>
+                {
+                    var id = Text(item["id"]);
+                    return (string.IsNullOrEmpty(currentLeadId) || id != currentLeadId)
+                        && LeadUsable(item, plansLive)
+                        && !CoreIsLowQuota(item);
+                })
+                .Select(item => (JsonNode)item.DeepClone())
+                .ToArray());
+            var leadBackups = OrchestratorTeamModels.LeadRanking(backupCandidates, plansLive)
+                .OfType<JsonObject>()
+                .Select(item => Text(item["id"]))
+                .Where(id => !string.IsNullOrEmpty(id))
+                .Take(5)
+                .ToArray();
+
+            var stepOutcomesSummary = global::Planwharf.Engine.StepOutcomes.OutcomesSummary(StepOutcomes());
+            var aiUsage = AiUsageView(stepOutcomesSummary);
+
+            return snapshot with
+            {
+                Plans = plans,
+                Providers = providers,
+                StepOutcomes = stepOutcomesSummary,
+                AiUsage = aiUsage,
+                LeadOrder = leadOrder,
+                LeadBackups = leadBackups
+            };
+        });
+    }
+
+    JsonObject AiUsageView(IReadOnlyList<JsonObject> stepOutcomesSummary)
+    {
+        JsonObject aiUsage;
+        if (_ledger is not null)
+        {
+            Func<JsonNode?, bool>? isAlive = _options.IsProcessAlive is null
+                ? null
+                : pidNode => pidNode is JsonValue v && (
+                    (v.TryGetValue<int>(out var pidInt) && _options.IsProcessAlive(pidInt)) ||
+                    (v.TryGetValue<long>(out var pidLong) && pidLong >= int.MinValue && pidLong <= int.MaxValue && _options.IsProcessAlive((int)pidLong)));
+            var reconcileSnap = new JsonObject { ["execution"] = Store["execution"]?.DeepClone() };
+            lock (_ledgerLock)
+            {
+                _ledger.Reconcile(reconcileSnap, isAlive);
+                aiUsage = _ledger.View();
+            }
+        }
+        else
+        {
+            aiUsage = OrchestratorStateSnapshot.DefaultAiUsage();
+        }
+        if (!aiUsage.ContainsKey("supervisors")) aiUsage["supervisors"] = new JsonArray();
+        aiUsage["stepOutcomes"] = new JsonArray(stepOutcomesSummary.Select(item => (JsonNode)item.DeepClone()).ToArray());
+        return aiUsage;
+    }
+
+    static JsonObject WithOrchestratorRole(JsonObject model)
+    {
+        var candidate = (JsonObject)model.DeepClone();
+        var roles = candidate["roles"] is JsonObject existing ? (JsonObject)existing.DeepClone() : new JsonObject();
+        roles["orchestrator"] = true;
+        candidate["roles"] = roles;
+        return candidate;
+    }
+
+    bool LeadAllowed(string id)
+    {
+        var target = TeamFor() ?? Store;
+        return !(target["notLead"] as JsonArray ?? []).Any(item => Text(item) == id);
+    }
+
+    bool LeadUsable(JsonObject model, JsonArray plansLive)
+    {
+        var id = Text(model["id"]);
+        if (!LeadAllowed(id)) return false;
+        if (!ModelRoles.RoleEligibility(model)["orchestrator"]) return false;
+        if (!OrchestratorTeamModels.CanOrchestrate(WithOrchestratorRole(model))) return false;
+        if (Truthy(ModelPolicy.UsagePolicy(model, plansLive)["blocked"])) return false;
+        var pool = Text(model["quotaPoolId"]) is { Length: > 0 } q ? q : Text(model["plan"]);
+        if (PlanUsage.PlanExhausted(plansLive, pool)) return false;
+        if (DateTimeOffset.TryParse(Text(_now()), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var now))
+        {
+            var refusal = (Store["refusals"] as JsonObject)?[id];
+            if (DateTimeOffset.TryParse(Text(refusal?["until"]), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var until) && until > now)
+                return false;
+        }
+        return true;
+    }
+
+    public async Task RefreshRepositoriesAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var plan = await _options.ReadPlan!(cancellationToken).ConfigureAwait(false);
+        var tasks = LaunchRepositoryRefreshes(plan, null, cancellationToken);
+        if (tasks.Count > 0) await Task.WhenAll(tasks).WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    void RefreshRepositoryMetadata(NotebookPlan plan, string? projectId)
+        => _ = LaunchRepositoryRefreshes(plan, projectId, CancellationToken.None);
+
+    IReadOnlyList<Task> LaunchRepositoryRefreshes(NotebookPlan plan, string? projectId, CancellationToken cancellationToken)
+    {
+        var tasks = new List<Task>();
+        foreach (var item in (plan.Projects ?? []).Where(p => (string.IsNullOrEmpty(projectId) || p.Id == projectId) && !string.IsNullOrEmpty(p.Github)))
+        {
+            Task work;
+            lock (_repositoryLock)
+            {
+                if (_repositoryPending.TryGetValue(item.Id, out var existing))
+                {
+                    tasks.Add(existing);
+                    continue;
+                }
+                var checkedText = _state.RepositoryCheckedAt(item.Id);
+                if (!string.IsNullOrEmpty(checkedText)
+                    && DateTimeOffset.TryParse(checkedText, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var checkedAt)
+                    && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - checkedAt.ToUnixTimeMilliseconds() < _options.RepositoryPollMs)
+                {
+                    continue;
+                }
+                var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                work = RefreshOneRepositoryAsync(item, ready.Task, cancellationToken);
+                _repositoryPending[item.Id] = work;
+                ready.SetResult();
+            }
+            tasks.Add(work);
+        }
+        return tasks;
+    }
+
+    async Task RefreshOneRepositoryAsync(NotebookProject item, Task startSignal, CancellationToken cancellationToken)
+    {
+        await startSignal.ConfigureAwait(false);
+        try
+        {
+            var readRepository = _options.ReadRepository ?? DefaultReadRepositoryAsync;
+            var folder = item.Folder ?? "";
+            var repository = await readRepository(folder, null, cancellationToken).ConfigureAwait(false);
+            if (IsShuttingDown) return;
+            var repoJson = OrchestratorState.RepositoryToJson(repository);
+            var facts = !string.IsNullOrEmpty(item.Folder) ? Inspect(item.Folder) : null;
+            _state.CommitRepositoryRefresh(item.Id, repoJson, facts, persist: true);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            if (IsShuttingDown) return;
+            var errorRepo = new JsonObject
+            {
+                ["folder"] = string.IsNullOrEmpty(item.Folder) ? null : item.Folder,
+                ["github"] = item.Github,
+                ["checkedAt"] = _now(),
+                ["error"] = "Repository refresh failed.",
+                ["comparison"] = new JsonObject { ["status"] = "unknown", ["ahead"] = null, ["behind"] = null }
+            };
+            _state.CommitRepositoryRefresh(item.Id, errorRepo, null, persist: false);
+        }
+        finally
+        {
+            lock (_repositoryLock) _repositoryPending.Remove(item.Id);
+        }
+    }
+
+    public void PrepareForNewTask(string projectId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
+        var row = EntryRow(projectId);
+        var megaTaskId = Text(row["megaTaskId"]);
+        if (!string.IsNullOrEmpty(megaTaskId))
+        {
+            var mega = _bridge.Target(projectId, megaTaskId);
+            if (Text(mega["status"]) != "COMPLETE")
+            {
+                mega["status"] = "CANCELLED";
+                _bridge.Event(projectId, "MEGATASK_CANCELLED",
+                    $"Superseded {Text(mega["title"])} with a new work request.",
+                    new JsonObject { ["megaTaskId"] = mega["id"]?.DeepClone() });
+            }
+        }
+        var checkpointPath = Text(row["checkpoint"]?["path"]);
+        if (!string.IsNullOrEmpty(checkpointPath) && File.Exists(checkpointPath))
+        {
+            var historyDir = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(checkpointPath)!, "history"));
+            var safeProjectId = Path.GetFileName(projectId);
+            var archive = Path.GetFullPath(Path.Combine(historyDir, $"{safeProjectId}-{Guid.NewGuid():D}.json"));
+            if (ProjectWorkspace.Within(historyDir, archive))
+            {
+                Directory.CreateDirectory(historyDir);
+                File.Copy(checkpointPath, archive, overwrite: false);
+            }
+        }
+        var dispatch = row["dispatch"] as JsonArray;
+        if (dispatch is not null && dispatch.OfType<JsonObject>().Any(part =>
+            Truthy(part["pid"]) || Truthy(part["startedAt"]) || Truthy(part["resultPath"])))
+        {
+            if (Store["workerHistory"] is not JsonArray history)
+            {
+                history = new JsonArray();
+                Store["workerHistory"] = history;
+            }
+            var archivedDispatch = new JsonArray();
+            foreach (var part in dispatch)
+            {
+                if (part is JsonObject partObj)
+                {
+                    var copy = (JsonObject)partObj.DeepClone();
+                    copy["alive"] = false;
+                    archivedDispatch.Add((JsonNode)copy);
+                }
+                else
+                {
+                    archivedDispatch.Add(part?.DeepClone());
+                }
+            }
+            history.Add((JsonNode)new JsonObject
+            {
+                ["id"] = projectId,
+                ["name"] = projectId,
+                ["jobTitle"] = row["jobTitle"]?.DeepClone(),
+                ["attemptId"] = row["attemptId"]?.DeepClone(),
+                ["status"] = "checkpointed",
+                ["dispatch"] = archivedDispatch,
+                ["workerTail"] = Text(row["workerTail"]),
+                ["sessionId"] = Truthy(row["authorizedSessionId"]) ? row["authorizedSessionId"]!.DeepClone() : null
+            });
+        }
+        var active = _options.Attempts?.GetActiveAttempt(new JsonObject { ["projectId"] = projectId }) as JsonObject;
+        if (active is not null)
+        {
+            CoreCloseAttempt(Text(active["id"]), "Superseded by a new chat request; existing execution evidence preserved.");
+        }
+        row["approved"] = false;
+        row["holdApproval"] = true;
+        row["authorizedSessionId"] = _sessionId;
+        row["resumeRequested"] = false;
+        row["checkpoint"] = null;
+        row["dispatch"] = new JsonArray();
+        row["plan"] = new JsonArray();
+        row["tried"] = new JsonArray();
+        row["jobId"] = null;
+        row["jobFingerprint"] = null;
+        row["attemptId"] = null;
+        row["modelId"] = null;
+        row["workerPid"] = null;
+        row["workerAlive"] = false;
+        row["workerLog"] = null;
+        row["resultPath"] = null;
+        row["workerTail"] = "";
+        row["status"] = "needs_approval";
+        Persist();
+    }
 
     public Task<SetFocusResult> SetFocusAsync(string projectId, CancellationToken cancellationToken = default)
         => _state.SetFocusAsync(projectId, cancellationToken);

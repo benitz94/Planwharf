@@ -253,6 +253,21 @@ public sealed record OrchestratorStateSnapshot
     public string OrchestratorLabel { get; init; } = OrchestratorState.OrchestratorDefaultName;
     public IReadOnlyList<OrchestratorChoice> Orchestrators { get; init; } = [];
     public IReadOnlyList<ProjectSnapshot> Projects { get; init; } = [];
+    public IReadOnlyList<JsonObject> Plans { get; init; } = [];
+    public IReadOnlyList<JsonObject> Providers { get; init; } = [];
+    public JsonObject AiUsage { get; init; } = DefaultAiUsage();
+    public IReadOnlyList<JsonObject> StepOutcomes { get; init; } = [];
+    public IReadOnlyList<string> LeadOrder { get; init; } = [];
+    public IReadOnlyList<string> LeadBackups { get; init; } = [];
+
+    internal static JsonObject DefaultAiUsage() => new()
+    {
+        ["orchestrator"] = new JsonArray(),
+        ["workers"] = new JsonArray(),
+        ["supervisors"] = new JsonArray(),
+        ["recent"] = new JsonArray(),
+        ["stepOutcomes"] = new JsonArray()
+    };
 }
 
 public sealed record RepositoryInspectOptions(bool Force = false);
@@ -3401,7 +3416,22 @@ public sealed class OrchestratorState
         Persist();
     }
 
-    private static JsonObject RepositoryToJson(RepositoryInfo value)
+    internal string? RepositoryCheckedAt(string projectId)
+    {
+        using var _ = EnterGate();
+        return StringOrNull(EntryRow(projectId)["repository"]?["checkedAt"]);
+    }
+
+    internal void CommitRepositoryRefresh(string projectId, JsonObject repository, JsonObject? facts, bool persist)
+    {
+        using var _ = EnterGate();
+        var row = EntryRow(projectId);
+        row["repository"] = repository;
+        if (facts is not null) row["facts"] = facts;
+        if (persist) Persist();
+    }
+
+    internal static JsonObject RepositoryToJson(RepositoryInfo value)
     {
         var result = new JsonObject
         {

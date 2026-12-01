@@ -289,18 +289,61 @@ public sealed partial class Orchestrator
         if (string.IsNullOrWhiteSpace(Dir)) return new JsonObject { ["ok"] = false, ["reason"] = "Research report is not available yet." };
         var root = Path.GetFullPath(Path.Combine(Dir, "research", ResearchNumber(record["executionVersion"]) == 2
             ? ResearchText(record, "megaTaskId") : ResearchText(record, "id")));
-        var report = Path.GetFullPath(record["reportPath"] is null ? root : ResearchText(record, "reportPath"));
+        var reportText = ResearchText(record, "reportPath");
+        var report = Path.GetFullPath(string.IsNullOrEmpty(reportText) ? root : reportText);
         var relative = Path.GetRelativePath(root, report);
-        if (relative.StartsWith("..", StringComparison.Ordinal) || Path.IsPathRooted(relative))
+        if (relative == "." || relative.StartsWith("..", StringComparison.Ordinal) || Path.IsPathRooted(relative))
             return new JsonObject { ["ok"] = false, ["reason"] = "Invalid research report path." };
+        var canonicalRoot = ProjectWorkspace.LinkedWorkspace(root);
+        if (canonicalRoot is null)
+            return new JsonObject { ["ok"] = false, ["reason"] = "Research report is not available yet." };
+        var canonicalReport = ResolveCanonicalReportPath(report);
+        if (canonicalReport is null)
+            return new JsonObject { ["ok"] = false, ["reason"] = "Research report is not available yet." };
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var rootPrefix = canonicalRoot.EndsWith(Path.DirectorySeparatorChar)
+            ? canonicalRoot : canonicalRoot + Path.DirectorySeparatorChar;
+        if (!canonicalReport.StartsWith(rootPrefix, comparison))
+            return new JsonObject { ["ok"] = false, ["reason"] = "Research report points outside its isolated folder." };
         try
         {
             return new JsonObject { ["ok"] = true, ["id"] = id, ["status"] = record["status"]?.DeepClone(),
-                ["report"] = File.ReadAllText(report, Encoding.UTF8) };
+                ["report"] = File.ReadAllText(canonicalReport, Encoding.UTF8) };
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
         {
             return new JsonObject { ["ok"] = false, ["reason"] = "Research report is not available yet." };
+        }
+    }
+
+    private static string? ResolveCanonicalReportPath(string report)
+    {
+        try
+        {
+            var parent = ProjectWorkspace.LinkedWorkspace(Path.GetDirectoryName(report));
+            if (parent is null) return null;
+            var candidate = Path.Combine(parent, Path.GetFileName(report));
+            if (!Path.Exists(candidate)) return null;
+            var attributes = File.GetAttributes(candidate);
+            FileSystemInfo info = (attributes & FileAttributes.Directory) != 0
+                ? new DirectoryInfo(candidate) : new FileInfo(candidate);
+            if (info.LinkTarget is null) return candidate;
+            var resolved = info.ResolveLinkTarget(returnFinalTarget: true);
+            if (resolved is null || !Path.Exists(resolved.FullName)) return null;
+            var resolvedPath = resolved.FullName;
+            if (resolvedPath.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+                resolvedPath = @"\\" + resolvedPath[8..];
+            else if (resolvedPath.StartsWith(@"\\?\", StringComparison.Ordinal))
+                resolvedPath = resolvedPath[4..];
+            if ((File.GetAttributes(resolvedPath) & FileAttributes.Directory) != 0)
+                return ProjectWorkspace.LinkedWorkspace(resolvedPath);
+            var targetParent = ProjectWorkspace.LinkedWorkspace(Path.GetDirectoryName(resolvedPath));
+            if (targetParent is null) return null;
+            return Path.Combine(targetParent, Path.GetFileName(resolvedPath));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return null;
         }
     }
 

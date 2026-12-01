@@ -15,6 +15,9 @@
 // - Reading the checkout's plan.json or .git
 //
 // setPlace dropping home on schema 2 lives in plan.js, not engine/notebook-file.cjs.
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json.Nodes;
 using Planwharf.Engine;
 using Xunit;
 
@@ -394,5 +397,130 @@ public sealed class NotebookFileTests : IDisposable
         start.Set();
         foreach (var thread in threads) thread.Join();
         return errors;
+    }
+
+    [Fact]
+    public void PlanVersion_ignores_home_on_schema_1_and_schema_2_and_matches_sha256_compact_json()
+    {
+        var schema1A = JsonNode.Parse("""{"schema":1,"title":"A & B","home":{"lastVisited":"2026-01-01"}}""");
+        var schema1B = JsonNode.Parse("""{"schema":1,"title":"A & B","home":{"lastVisited":"2026-02-02"}}""");
+        var schema1NoHome = JsonNode.Parse("""{"schema":1,"title":"A & B"}""");
+        var expected1 = Convert.ToHexStringLower(SHA256.HashData("""{"schema":1,"title":"A & B"}"""u8));
+
+        Assert.Equal(expected1, NotebookFile.PlanVersion(schema1A));
+        Assert.Equal(expected1, NotebookFile.PlanVersion(schema1B));
+        Assert.Equal(expected1, NotebookFile.PlanVersion(schema1NoHome));
+
+        var schema2A = JsonNode.Parse("""{"schema":2,"projects":[{"id":"p1","home":{"x":1}}]}""");
+        var schema2B = JsonNode.Parse("""{"schema":2,"projects":[{"id":"p1","home":{"x":2}}]}""");
+        var expected2 = Convert.ToHexStringLower(SHA256.HashData("""{"schema":2,"projects":[{"id":"p1"}]}"""u8));
+
+        Assert.Equal(expected2, NotebookFile.PlanVersion(schema2A));
+        Assert.Equal(expected2, NotebookFile.PlanVersion(schema2B));
+    }
+
+    [Fact]
+    public async Task ReadPlanAsync_validates_and_optionally_seeds_default_notebook()
+    {
+        var root = Path.Combine(home, "read-plan");
+        var starter = Path.Combine(root, "fixtures", "starter-notebook.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(starter)!);
+        var validJson = """
+            {"schema":2,"projects":[{"schema":1,"project":{"id":"p1","name":"P1"},"revisions":[{"id":1,"mode":"manual","title":"","createdAt":"2026-10-09T00:00:00.000Z","direction":"","state":"","closed":[],"open":[]}],"tasks":[]}]}
+            """;
+        File.WriteAllText(starter, validJson);
+        var planPath = Path.Combine(root, "plan.json");
+
+        var seeded = await NotebookFile.ReadPlanAsync(planPath, root);
+        Assert.Equal(2, seeded["schema"]?.GetValue<int>());
+        Assert.Equal(seeded.ToJsonString(), NotebookFile.ReadPlan(planPath).ToJsonString());
+
+        var invalidPath = Path.Combine(root, "invalid.json");
+        File.WriteAllText(invalidPath, """{"schema":999}""");
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => NotebookFile.ReadPlanAsync(invalidPath));
+        Assert.Equal(Strings.T("The plan file is invalid."), error.Message);
+    }
+
+    [Fact]
+    public async Task WritePlanAsync_writes_utf8_no_bom_lf_with_trailing_newline_and_cleans_up_temp_files()
+    {
+        var root = Path.Combine(home, "write-plan");
+        Directory.CreateDirectory(root);
+        var planPath = Path.Combine(root, "plan.json");
+        var data = JsonNode.Parse("""{"schema":2,"projects":[{"id":"p1","name":"A & B"}],"activeProjectId":"p1"}""")!;
+
+        await NotebookFile.WritePlanAsync(planPath, data);
+
+        var bytes = File.ReadAllBytes(planPath);
+        Assert.False(bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF);
+        var text = Encoding.UTF8.GetString(bytes);
+        Assert.DoesNotContain("\r\n", text);
+        Assert.EndsWith("\n", text);
+        Assert.Contains("  \"projects\": [\n", text);
+        Assert.Contains("\"name\": \"A & B\"", text);
+        Assert.Empty(Directory.GetFiles(root, "*.tmp"));
+
+        // Failure during replace (e.g. target is a directory) still cleans up the .tmp file.
+        var dirTarget = Path.Combine(root, "occupied-dir");
+        Directory.CreateDirectory(dirTarget);
+        await Assert.ThrowsAnyAsync<Exception>(() => NotebookFile.WritePlanAsync(dirTarget, data));
+        Assert.Empty(Directory.GetFiles(root, "*.tmp"));
+    }
+
+    [Fact]
+    public void PlanVersion_hashes_null_and_non_object_nodes_without_throwing()
+    {
+        var nullHash = Convert.ToHexStringLower(SHA256.HashData("null"u8));
+        Assert.Equal(nullHash, NotebookFile.PlanVersion(null));
+
+        var array = JsonNode.Parse("""[1,"A & B"]""");
+        var expectedArray = Convert.ToHexStringLower(SHA256.HashData("""[1,"A & B"]"""u8));
+        Assert.Equal(expectedArray, NotebookFile.PlanVersion(array));
+
+        var mixed = JsonNode.Parse("""{"schema":2,"projects":[{"id":"p1","home":{"x":1}},"skip",{"id":"p2","home":{"y":2}}]}""");
+        var expectedMixed = Convert.ToHexStringLower(SHA256.HashData("""{"schema":2,"projects":[{"id":"p1"},"skip",{"id":"p2"}]}"""u8));
+        Assert.Equal(expectedMixed, NotebookFile.PlanVersion(mixed));
+    }
+
+    [Fact]
+    public async Task ReadPlanAsync_rejects_unreadable_json_and_WritePlanAsync_cleans_up_on_cancel()
+    {
+        var root = Path.Combine(home, "read-write-edges");
+        Directory.CreateDirectory(root);
+        var broken = Path.Combine(root, "broken.json");
+        File.WriteAllText(broken, "{not json");
+        await Assert.ThrowsAnyAsync<System.Text.Json.JsonException>(() => NotebookFile.ReadPlanAsync(broken));
+
+        var missing = Path.Combine(root, "missing.json");
+        await Assert.ThrowsAsync<FileNotFoundException>(() => NotebookFile.ReadPlanAsync(missing));
+
+        var planPath = Path.Combine(root, "plan.json");
+        var data = JsonNode.Parse("""{"schema":2,"projects":[]}""")!;
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => NotebookFile.WritePlanAsync(planPath, data, cts.Token));
+        Assert.Empty(Directory.GetFiles(root, "*.tmp"));
+    }
+
+    [Fact]
+    public async Task Concurrent_WritePlanAsync_calls_leave_one_valid_notebook()
+    {
+        var root = Path.Combine(home, "write-race");
+        Directory.CreateDirectory(root);
+        var planPath = Path.Combine(root, "plan.json");
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writers = Enumerable.Range(0, 8).Select(async n =>
+        {
+            await start.Task;
+            var data = JsonNode.Parse($$"""{"schema":2,"n":{{n}},"projects":[]}""")!;
+            await NotebookFile.WritePlanAsync(planPath, data);
+        }).ToArray();
+        start.SetResult();
+        await Task.WhenAll(writers);
+
+        var parsed = JsonNode.Parse(File.ReadAllText(planPath));
+        Assert.NotNull(parsed);
+        Assert.Equal(2, parsed!["schema"]!.GetValue<int>());
+        Assert.Empty(Directory.GetFiles(root, "*.tmp"));
     }
 }

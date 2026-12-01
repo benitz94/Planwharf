@@ -1,6 +1,9 @@
+using System.Collections;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Planwharf.Engine;
@@ -13,45 +16,76 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
 {
     // Shown when a live owner already holds this data, including a Node owner that published a URL.
     internal const string AlreadyUsingMessage = "Planwharf is already using this data. Close the other Planwharf and try again.";
+    internal const string LegacyReason = "This work was saved by an older version of Planwharf and cannot continue. Start it again with Let the crew do it: files in the project folder stay as they are.";
 
     static readonly Regex WindowsPlanwharf = new(@"node\.exe|Planwharf", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     static readonly Regex UnixPlanwharf = new(@"node|Planwharf", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     static readonly UTF8Encoding Utf8 = new(encoderShouldEmitUTF8Identifier: false);
+    static readonly JsonSerializerOptions CamelJson = new()
+    {
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+    };
 
     readonly object _queueGate = new();
+    readonly object _syncLock = new();
+    readonly object _catalogLock = new();
+    readonly object _monitorLock = new();
     readonly AsyncLocal<int> _writeDepth = new();
     Task _queueTail = Task.CompletedTask;
+    Task _legacyClosed = Task.CompletedTask;
+    Task _initialModelsSync = Task.CompletedTask;
+    Task? _accountSync;
     int _writesActive;
     int _accepting;
     int _acceptCallbacks = 1;
     int _disposeOnce;
+    int _modelsChecking;
+    int _monitoring;
+    bool _defaultModelsLoaded;
     string? _ownerId;
     string? _lockFile;
+
+    readonly ThreadSafeJsonList _providers = new();
+    readonly ThreadSafeJsonList _models = new();
+    readonly List<JsonObject> _connections = [];
+    readonly List<AccountFolderRecord> _addedAccounts = [];
+    readonly Dictionary<string, ProviderAccounts.AccountMetadata> _accountStates = new(StringComparer.Ordinal);
 
     public string DataFolder { get; private set; } = ServerHost.ResolveDataFolder(dataFolder);
     public string PlanFile { get; private set; } = Path.Combine(ServerHost.ResolveDataFolder(dataFolder), "plan.json");
     public string AttemptsFolder { get; private set; } = Path.Combine(ServerHost.ResolveDataFolder(dataFolder), ".attempts-plan");
+    public string? AppRoot { get; private set; } = ServerHost.FindAppFolder(AppContext.BaseDirectory);
+    public bool ModelsChecking => Volatile.Read(ref _modelsChecking) != 0;
+    public bool RefreshModelsEnabled => RefreshModelsOverride ?? _defaultModelsLoaded;
+    public JsonArray LiveModels => Orchestrator.ModelCatalog;
     public Func<string> Now { get; } = () => DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture);
     public Orchestrator Orchestrator => _orchestrator ?? throw NotAnswering();
     public ProviderModels.IProviderModelsInstance? ProviderModels { get; private set; }
 
     Orchestrator? _orchestrator;
+    PhoneNotifier? _phoneNotifier;
+    PeriodicTimer? _monitorTimer;
+    CancellationTokenSource? _monitorCts;
+    Task _monitorLoop = Task.CompletedTask;
+    Task? _activeMonitorTick;
 
-    // Sheet part 2 starts the four-second monitor. DisposeAsync clears this first so a callback
-    // that is already queued does not start new work. Part 2 must add, inside MonitorTick:
-    // account sync, the plan.json.settings.json settings file, the plan version hash, repository
-    // refresh, a tick while work is watching, and the autonomy and quota ticks. None of those run here.
     internal int AcceptCallbacks => Volatile.Read(ref _acceptCallbacks);
+    internal Func<JsonObject, Task<ProviderAccounts.AccountMetadata?>>? ReadAccount { get; set; }
+    internal int MonitorIntervalMs { get; set; } = 4000;
+    internal bool? RefreshModelsOverride { get; set; }
+    internal Func<JsonObject?, Task<JsonObject>>? DiscoverModels { get; set; }
+    internal string? AppRootOverride { get; set; }
+    internal bool Phase2 { get; set; } = true;
+    internal PhoneNotifier? PhoneNotifier => _phoneNotifier;
 
-    internal void MonitorTick()
-    {
-        if (Volatile.Read(ref _acceptCallbacks) == 0 || Volatile.Read(ref _accepting) == 0) return;
-    }
+    internal void MonitorTick() => _ = MonitorTickAsync();
 
     public async Task StartAsync(string version, TimeSpan timeout, CancellationToken ct = default)
     {
         if (Volatile.Read(ref _accepting) != 0) return;
         _ = version;
+        AppRoot = AppRootOverride ?? ServerHost.FindAppFolder(AppContext.BaseDirectory);
         DataFolder = ServerHost.ResolveDataFolder(dataFolder);
         PlanFile = Path.Combine(DataFolder, "plan.json");
         AttemptsFolder = Path.Combine(DataFolder, ".attempts-plan");
@@ -63,6 +97,7 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
         try
         {
             _orchestrator = CreateOrchestrator();
+            _phoneNotifier = CreatePhoneNotifier();
         }
         catch
         {
@@ -70,13 +105,15 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
             throw;
         }
         Volatile.Write(ref _accepting, 1);
+        LaunchStartupTasks();
+        StartMonitorLoop();
     }
 
     // Same first-start copy as ServerHost: the bundled starter notebook, only when plan.json is absent.
     void CopyStarterNotebook()
     {
         if (File.Exists(PlanFile)) return;
-        var app = ServerHost.FindAppFolder(AppContext.BaseDirectory);
+        var app = AppRoot;
         if (app is null) return;
         var starter = Path.Combine(app, "fixtures", "starter-notebook.json");
         if (File.Exists(starter)) File.Copy(starter, PlanFile);
@@ -241,6 +278,7 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
 
     Orchestrator CreateOrchestrator()
     {
+        var (providers, models) = LoadInitialCatalogs();
         var attempts = AttemptEngine.Create(AttemptsFolder);
         Orchestrator? created = null;
         var sentinel = Sentinel.CreateSentinel(new SentinelEngine(), new SentinelHooks
@@ -255,9 +293,13 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
         {
             Dir = AttemptsFolder,
             ReadPlan = ReadPlanAsync,
+            CompleteTasks = CompleteTasksAsync,
+            KeepWorkPlan = () => ServerSettings.ReadKeepWorkPlan(PlanFile),
+            PrepareTask = PrepareTaskAsync,
+            FetchPlans = FetchPlansAsync,
             Attempts = attempts,
             Sentinel = sentinel,
-            Phase2 = true,
+            Phase2 = Phase2,
             EnforceSessionBoundary = true,
             Now = Now,
             Files = new ExecutionFiles(),
@@ -269,11 +311,54 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
             AskModel = new PromptedLead(),
             AbortAsk = key => { Runner.AbortAsk(key); },
             AbortSupervisor = () => { Runner.AbortSupervisor(); },
-            Providers = LoadProviders()
+            Providers = ToJsonArray(providers),
+            Models = ToJsonArray(models)
         });
-        ProviderModels = CreateModels(created.ProviderDefinitions);
+
+        lock (_catalogLock)
+        {
+            _providers.Clear();
+            _models.Clear();
+            foreach (var p in created.ProviderDefinitions.OfType<JsonObject>())
+                _providers.Add(p);
+            foreach (var m in created.ModelCatalog.OfType<JsonObject>())
+                _models.Add(m);
+        }
+
+        var innerModels = Planwharf.Engine.ProviderModels.CreateProviderModels(_models, new Planwharf.Engine.ProviderModels.ProviderModelsOptions
+        {
+            Providers = _providers,
+            CacheFile = Path.Combine(AttemptsFolder, "provider-model-catalogs.json"),
+            Discover = DiscoverModels is null ? null : provider => DiscoverModels(provider)
+        });
+        ProviderModels = new SyncedProviderModels(innerModels, SyncDiscoveredModels);
         return created;
     }
+
+    PhoneNotifier CreatePhoneNotifier() => new(new PhoneNotifierOptions
+    {
+        StoreDir = AttemptsFolder,
+        GetSnapshot = async () =>
+        {
+            var snap = await Orchestrator.SnapshotAsync().ConfigureAwait(false);
+            return JsonSerializer.SerializeToNode(snap, CamelJson) as JsonObject;
+        },
+        OnStopProject = projectId => InWriteQueueAsync(async () =>
+        {
+            await Orchestrator.StopAsync(projectId).ConfigureAwait(false);
+            return 0;
+        }),
+        OnResumeProject = projectId => InWriteQueueAsync(async () =>
+        {
+            await Orchestrator.ResumeAsync(projectId).ConfigureAwait(false);
+            return 0;
+        }),
+        OnAnswerDecision = (projectId, decisionId, answer) =>
+            InWriteQueueAsync(() => Task.FromResult<JsonObject?>(Orchestrator.AnswerDecision(projectId, decisionId, answer))),
+        OnDelegateDecision = (projectId, decisionId) =>
+            InWriteQueueAsync(() => Task.FromResult<JsonObject?>(Orchestrator.DelegateDecision(projectId, decisionId))),
+        GetDecisions = async () => await Orchestrator.DecisionsInboxAsync().ConfigureAwait(false)
+    });
 
     static JsonObject LaunchWorker(JsonObject info)
     {
@@ -281,78 +366,589 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
         return new JsonObject { ["pid"] = launched.Pid, ["logPath"] = launched.LogPath, ["inputPath"] = launched.InputPath };
     }
 
-    JsonArray? LoadProviders()
+    (List<JsonObject> Providers, List<JsonObject> Models) LoadInitialCatalogs()
     {
-        var app = ServerHost.FindAppFolder(AppContext.BaseDirectory);
-        if (app is null) return null;
-        var modelsFile = Path.Combine(app, "models.json");
-        if (!File.Exists(modelsFile)) return null;
-        if (JsonNode.Parse(File.ReadAllText(modelsFile)) is not JsonObject catalog) return null;
-        return catalog["providers"] as JsonArray;
+        CatalogResult baseCatalog;
+        var modelsFile = AppRoot is null ? null : Path.Combine(AppRoot, "models.json");
+        if (modelsFile is not null && File.Exists(modelsFile))
+        {
+            var catalogNode = JsonNode.Parse(File.ReadAllText(modelsFile, Utf8));
+            baseCatalog = ProviderCatalog.LoadCatalog(catalogNode);
+            _defaultModelsLoaded = true;
+        }
+        else
+        {
+            baseCatalog = ProviderCatalog.LoadCatalog(new JsonArray());
+            _defaultModelsLoaded = false;
+        }
+
+        var providers = new List<JsonObject>(baseCatalog.Providers);
+        var models = new List<JsonObject>(baseCatalog.Models);
+
+        var connectionFile = Path.Combine(AttemptsFolder, "provider-connections.json");
+        _connections.Clear();
+        if (File.Exists(connectionFile))
+        {
+            var parsedConnections = JsonNode.Parse(File.ReadAllText(connectionFile, Utf8));
+            if (parsedConnections is not JsonArray connArray)
+                throw Fail("Invalid provider connections file.");
+            foreach (var saved in connArray)
+            {
+                var provider = ProviderConnections.Connection(saved);
+                var providerId = Text(provider["id"]);
+                if (providers.Any(item => Text(item["id"]) == providerId))
+                    throw Fail("Duplicate saved provider connection: " + providerId);
+                var extra = ProviderCatalog.LoadCatalog(new JsonObject
+                {
+                    ["schema"] = 3,
+                    ["providers"] = new JsonArray((JsonNode)provider.DeepClone())
+                });
+                foreach (var extraModel in extra.Models)
+                {
+                    var modelId = Text(extraModel["id"]);
+                    if (models.Any(existing => Text(existing["id"]) == modelId))
+                        throw Fail("Duplicate saved model connection: " + modelId);
+                }
+                _connections.Add((JsonObject)saved!.DeepClone());
+                providers.AddRange(extra.Providers);
+                models.AddRange(extra.Models);
+            }
+        }
+
+        var accountsFile = Path.Combine(AttemptsFolder, "accounts.json");
+        var accountsRoot = Path.Combine(AttemptsFolder, "accounts");
+        _addedAccounts.Clear();
+        _addedAccounts.AddRange(AccountFolders.ReadAccounts(accountsFile, accountsRoot));
+        foreach (var row in _addedAccounts)
+        {
+            var (provider, clones) = BuildAccountAttachment(row, providers, models);
+            providers.Add(provider);
+            models.AddRange(clones);
+        }
+
+        return (providers, models);
     }
 
-    Planwharf.Engine.ProviderModels.IProviderModelsInstance CreateModels(JsonArray providers)
+    (JsonObject Provider, List<JsonObject> Clones) BuildAccountAttachment(
+        AccountFolderRecord row,
+        IReadOnlyList<JsonObject> providers,
+        IReadOnlyList<JsonObject> models)
     {
-        var models = new List<JsonObject>();
-        var copies = new List<JsonObject>();
-        foreach (var provider in providers.OfType<JsonObject>())
+        var baseProvider = providers.FirstOrDefault(p => Text(p["id"]) == row.ProviderId && Text(p["adapter"]) == row.Adapter)
+            ?? throw Fail("Account has no configured AI tool.");
+        var sameProviderAccounts = _addedAccounts.Where(item => item.ProviderId == row.ProviderId).ToList();
+        var accountIndex = sameProviderAccounts.FindIndex(item => item.Id == row.Id);
+        var accountNumber = (accountIndex >= 0 ? accountIndex : sameProviderAccounts.Count) + 2;
+
+        var baseId = Text(baseProvider["id"]);
+        var baseLabel = Text(baseProvider["label"]);
+        var basePoolId = Text(baseProvider["quotaPoolId"]);
+        var id = row.ProviderId + "@" + row.Id;
+        var poolId = basePoolId + "@" + row.Id;
+
+        var provider = (JsonObject)baseProvider.DeepClone();
+        provider["id"] = id;
+        provider["companyId"] = baseId;
+        provider["label"] = $"{baseLabel} account {accountNumber}";
+        provider["quotaPoolId"] = poolId;
+        provider["settingsFolder"] = row.Folder;
+        provider["account"] = AccountToJson(ProviderAccounts.UnknownAccount());
+        var providerModelsArray = new JsonArray();
+
+        var clones = new List<JsonObject>();
+        foreach (var model in models)
         {
-            copies.Add((JsonObject)provider.DeepClone());
-            if (provider["models"] is not JsonArray rows) continue;
-            foreach (var row in rows.OfType<JsonObject>()) models.Add((JsonObject)row.DeepClone());
+            var modelProvider = Text(model["providerId"]) is { Length: > 0 } pid ? pid : Text(model["provider"]);
+            if (modelProvider != baseId) continue;
+            var clone = (JsonObject)model.DeepClone();
+            clone["id"] = $"{Text(model["id"])}@{row.Id}";
+            clone["providerId"] = id;
+            clone["provider"] = id;
+            clone["companyId"] = baseId;
+            clone["companyPoolId"] = basePoolId;
+            clone["quotaPoolId"] = poolId;
+            clone["plan"] = poolId;
+            clone["settingsFolder"] = row.Folder;
+            clone["enabled"] = false;
+            clone["roles"] = new JsonObject();
+            clone["label"] = $"{Text(model["label"])} (account {accountNumber})";
+            clones.Add(clone);
+            providerModelsArray.Add((JsonNode)clone.DeepClone());
         }
-        return Planwharf.Engine.ProviderModels.CreateProviderModels(models, new Planwharf.Engine.ProviderModels.ProviderModelsOptions
+        provider["models"] = providerModelsArray;
+        return (provider, clones);
+    }
+
+    static JsonArray ToJsonArray(IEnumerable<JsonObject> items)
+        => new(items.Select(item => (JsonNode)item.DeepClone()).ToArray());
+
+    void AppendLiveCatalogEntries(int modelCount)
+    {
+        var liveProvider = (JsonObject)Orchestrator.ProviderDefinitions[^1]!;
+        var liveModels = new List<JsonObject>(modelCount);
+        var start = Orchestrator.ModelCatalog.Count - modelCount;
+        for (var i = start; i < Orchestrator.ModelCatalog.Count; i++)
+            liveModels.Add((JsonObject)Orchestrator.ModelCatalog[i]!);
+        _providers.Add(liveProvider);
+        _models.AddRange(liveModels);
+    }
+
+    void SyncDiscoveredModels()
+    {
+        if (_orchestrator is null) return;
+        lock (_catalogLock)
         {
-            Providers = copies,
-            CacheFile = Path.Combine(AttemptsFolder, "provider-model-catalogs.json")
+            var known = new HashSet<string>(
+                _orchestrator.ModelCatalog.OfType<JsonObject>().Select(m => Text(m["id"])),
+                StringComparer.Ordinal);
+            foreach (var model in _models)
+            {
+                var id = Text(model["id"]);
+                if (!string.IsNullOrEmpty(id) && known.Add(id))
+                    _orchestrator.ModelCatalog.Add((JsonNode)model);
+            }
+        }
+    }
+
+    public Task WaitStartupAsync(bool waitModels, bool waitLegacy, CancellationToken ct = default)
+    {
+        if (!waitModels && !waitLegacy) return Task.CompletedTask;
+        return WaitStartupCoreAsync(waitModels, waitLegacy, ct);
+    }
+
+    async Task WaitStartupCoreAsync(bool waitModels, bool waitLegacy, CancellationToken ct)
+    {
+        if (waitLegacy)
+            await _legacyClosed.WaitAsync(ct).ConfigureAwait(false);
+        if (waitModels)
+            await _initialModelsSync.WaitAsync(ct).ConfigureAwait(false);
+    }
+
+    public Task SyncAccountsAsync(CancellationToken ct = default)
+    {
+        if (ReadAccount is null && (!RefreshModelsEnabled || DiscoverModels is not null))
+            return Task.CompletedTask;
+
+        Task sync;
+        lock (_syncLock)
+        {
+            if (_accountSync is null || _accountSync.IsCompleted)
+                _accountSync = RunSyncAccountsCoreAsync();
+            sync = _accountSync;
+        }
+        return sync.WaitAsync(ct);
+    }
+
+    async Task RunSyncAccountsCoreAsync()
+    {
+        try
+        {
+            List<JsonObject> providerSnapshot;
+            lock (_catalogLock) providerSnapshot = [.. _providers];
+
+            foreach (var provider in providerSnapshot)
+            {
+                ProviderAccounts.AccountMetadata? account = null;
+                try
+                {
+                    account = ReadAccount is not null
+                        ? await ReadAccount(provider).ConfigureAwait(false)
+                        : ProviderAdapters.AdapterFor(provider)?.Account?.Invoke(provider);
+                }
+                catch { account = null; }
+                account ??= ProviderAccounts.UnknownAccount();
+
+                var providerId = Text(provider["id"]);
+                _accountStates.TryGetValue(providerId, out var previous);
+                provider["account"] = AccountToJson(account);
+                ProviderModels?.ObserveScope(providerId);
+
+                // Do not commit the new account identity before its stale access cache
+                // has been durably invalidated. Failed writes must be retried on restart.
+                var changedOnDisk = Orchestrator.BindAccount(providerId, account.Key, commit: false);
+                if (changedOnDisk || (previous is not null && !string.Equals(previous.Key, account.Key, StringComparison.Ordinal)))
+                {
+                    if (ProviderModels is not null)
+                        await ProviderModels.InvalidateAsync(providerId).ConfigureAwait(false);
+
+                    List<JsonObject> modelSnapshot;
+                    lock (_catalogLock) modelSnapshot = [.. _models];
+                    foreach (var model in modelSnapshot.Where(m => Text(m["providerId"]) == providerId))
+                    {
+                        model["available"] = false;
+                        model["unavailableReason"] = "CLI account changed. Access must be verified for the current login.";
+                    }
+
+                    Orchestrator.InvalidateAccountCache(providerId);
+                    if ((previous is not null || !RefreshModelsEnabled) && ProviderModels is not null)
+                        await ProviderModels.RefreshAsync(true, providerId).ConfigureAwait(false);
+                }
+
+                Orchestrator.BindAccount(providerId, account.Key);
+                _accountStates[providerId] = account;
+            }
+        }
+        finally
+        {
+            lock (_syncLock) _accountSync = null;
+        }
+    }
+
+    public Task<JsonObject> AddAccountAsync(string providerId, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        _ = Orchestrator;
+
+        string adapter;
+        JsonArray existingArray;
+        lock (_catalogLock)
+        {
+            var baseProvider = _providers.FirstOrDefault(p => Text(p["id"]) == providerId);
+            adapter = Text(baseProvider?["adapter"]);
+            if (baseProvider is null || adapter is not ("claude" or "codex") || Text(baseProvider["id"]) != adapter)
+                throw StatusError(400, "This AI tool does not support another account.");
+
+            existingArray = new JsonArray(_addedAccounts.Select(item => (JsonNode)new JsonObject
+            {
+                ["id"] = item.Id,
+                ["adapter"] = item.Adapter,
+                ["providerId"] = item.ProviderId,
+                ["folder"] = item.Folder
+            }).ToArray());
+        }
+
+        var accountsFile = Path.Combine(AttemptsFolder, "accounts.json");
+        var accountsRoot = Path.Combine(AttemptsFolder, "accounts");
+        var row = AccountFolders.AddAccount(accountsFile, accountsRoot, adapter, providerId, existingArray);
+        var record = new AccountFolderRecord(row.Id, row.Adapter, row.ProviderId, row.Folder);
+
+        lock (_catalogLock)
+        {
+            _addedAccounts.Add(record);
+            var (newProvider, clones) = BuildAccountAttachment(record, _providers, _models);
+            Orchestrator.AddCatalogProvider(newProvider, clones);
+            AppendLiveCatalogEntries(clones.Count);
+        }
+        ProviderModels?.ObserveScope(row.ProviderId + "@" + row.Id);
+
+        return Task.FromResult(new JsonObject
+        {
+            ["providerId"] = row.ProviderId,
+            ["folder"] = row.Folder,
+            ["signInCommand"] = row.SignInCommand
         });
+    }
+
+    public async Task<JsonObject> AddConnectionAsync(JsonObject input, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        _ = Orchestrator;
+
+        JsonObject provider;
+        try { provider = ProviderConnections.Connection(input); }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            throw StatusError(400, ex.Message);
+        }
+
+        var providerId = Text(provider["id"]);
+        return await InWriteQueueAsync(async () =>
+        {
+            CatalogResult extra;
+            lock (_catalogLock)
+            {
+                if (_providers.Any(item => Text(item["id"]) == providerId))
+                    throw StatusError(400, "Provider ID already exists. Use a new connection ID.");
+                extra = ProviderCatalog.LoadCatalog(new JsonObject
+                {
+                    ["schema"] = 3,
+                    ["providers"] = new JsonArray((JsonNode)provider.DeepClone())
+                });
+                if (extra.Models.Any(model => _models.Any(existing => Text(existing["id"]) == Text(model["id"]))))
+                    throw StatusError(400, "Model ID already exists.");
+            }
+
+            Directory.CreateDirectory(AttemptsFolder);
+            var connectionsArray = new JsonArray();
+            lock (_catalogLock)
+            {
+                foreach (var saved in _connections)
+                    connectionsArray.Add((JsonNode)saved.DeepClone());
+            }
+            connectionsArray.Add((JsonNode)input.DeepClone());
+            await NotebookFile.WritePlanAsync(Path.Combine(AttemptsFolder, "provider-connections.json"), connectionsArray, ct).ConfigureAwait(false);
+
+            lock (_catalogLock)
+            {
+                _connections.Add((JsonObject)input.DeepClone());
+                Orchestrator.AddCatalogProvider(extra.Providers[0], extra.Models);
+                AppendLiveCatalogEntries(extra.Models.Count);
+            }
+            ProviderModels?.ObserveScope(providerId);
+            return (JsonObject)extra.Providers[0].DeepClone();
+        }, ct).ConfigureAwait(false);
     }
 
     async Task<NotebookPlan> ReadPlanAsync(CancellationToken ct)
     {
-        var text = await File.ReadAllTextAsync(PlanFile, ct).ConfigureAwait(false);
-        if (JsonNode.Parse(text) is not JsonObject root || !Plan.Validate(root))
-            throw new InvalidOperationException(Strings.T("The plan file is invalid."));
+        var root = await NotebookFile.ReadPlanAsync(PlanFile, AppRoot, ct).ConfigureAwait(false) as JsonObject
+            ?? throw new InvalidOperationException(Strings.T("The plan file is invalid."));
         return NotebookFrom(root);
+    }
+
+    Task<NotebookPlan> CompleteTasksAsync(IReadOnlyList<CompletedNotebookTask> completions, CancellationToken ct)
+        => InWriteQueueAsync(async () =>
+        {
+            var current = await NotebookFile.ReadPlanAsync(PlanFile, AppRoot, ct).ConfigureAwait(false) as JsonObject
+                ?? throw new InvalidOperationException(Strings.T("The plan file is invalid."));
+            var changed = false;
+            foreach (var item in ProjectsOf(current))
+            {
+                var projectId = Text(item["project"]?["id"]);
+                if (item["tasks"] is not JsonArray tasks) continue;
+                foreach (var taskObj in tasks.OfType<JsonObject>())
+                {
+                    var taskId = Text(taskObj["id"]);
+                    var completion = completions.FirstOrDefault(r => r.ProjectId == projectId && r.TaskId == taskId);
+                    if (completion is null || Text(taskObj["status"]) != "running") continue;
+                    if (OrchestratorState.JobFingerprint(TaskFrom(taskObj)) != completion.Fingerprint) continue;
+                    changed = true;
+                    taskObj["status"] = "complete";
+                    taskObj["completedAt"] = Now();
+                    taskObj["attemptId"] = completion.AttemptId;
+                    if (!string.IsNullOrEmpty(completion.MegaTaskId))
+                        taskObj["megaTaskId"] = completion.MegaTaskId;
+                }
+            }
+            if (changed)
+            {
+                if (!Plan.Validate(current))
+                    throw Fail("Completed tasks failed notebook validation.");
+                await NotebookFile.WritePlanAsync(PlanFile, current, ct).ConfigureAwait(false);
+            }
+            return NotebookFrom(current);
+        }, ct);
+
+    async ValueTask<JsonObject> PrepareTaskAsync(OrchestratorLeadQuestions.TaskPreparationRequest request, CancellationToken ct)
+        => await InWriteQueueAsync(async () =>
+        {
+            var current = await NotebookFile.ReadPlanAsync(PlanFile, AppRoot, ct).ConfigureAwait(false) as JsonObject
+                ?? throw new InvalidOperationException(Strings.T("The plan file is invalid."));
+            var item = ProjectsOf(current).FirstOrDefault(p => Text(p["project"]?["id"]) == request.ProjectId);
+            if (item is null)
+                return new JsonObject { ["ok"] = false, ["reason"] = "Selected project no longer exists." };
+
+            var snapshot = await Orchestrator.SnapshotAsync(request.ProjectId, ct).ConfigureAwait(false);
+            var live = snapshot.Projects.FirstOrDefault(row => row.Id == request.ProjectId);
+            if (live is not null && live.WorkerAlive)
+                return new JsonObject { ["ok"] = false, ["reason"] = "This project has active workers. Stop its current job before preparing a new task." };
+            if (!request.IsCurrent())
+                return new JsonObject { ["ok"] = false, ["reason"] = "Request cancelled before creating the task." };
+
+            var revisions = item["revisions"] as JsonArray;
+            var latestRevision = revisions?.LastOrDefault() as JsonObject;
+            var firstLine = (request.Question ?? "").Split('\n')[0];
+            var title = firstLine.Length > 120 ? firstLine[..120] : firstLine;
+            var task = new JsonObject
+            {
+                ["id"] = "chat-" + Guid.NewGuid().ToString("D"),
+                ["projectId"] = request.ProjectId,
+                ["revision_id"] = latestRevision?["id"]?.DeepClone(),
+                ["title"] = title,
+                ["detail"] = request.Question,
+                ["status"] = "running"
+            };
+            if (Phase2) task["executionVersion"] = 2;
+            task["source"] = "chat";
+            if (request.GoldModel is not null) task["goldModel"] = request.GoldModel.DeepClone();
+            task["createdAt"] = Now();
+            task["timing"] = "discretion";
+            task["kind"] = "implementation";
+
+            if (item["tasks"] is not JsonArray tasks)
+            {
+                tasks = new JsonArray();
+                item["tasks"] = tasks;
+            }
+            foreach (var existing in tasks.OfType<JsonObject>())
+            {
+                if (Text(existing["status"]) == "running")
+                    existing["status"] = "superseded";
+            }
+            tasks.Add((JsonNode)task);
+
+            if (!Plan.Validate(current))
+                return new JsonObject { ["ok"] = false, ["reason"] = "New task failed notebook validation." };
+
+            await NotebookFile.WritePlanAsync(PlanFile, current, ct).ConfigureAwait(false);
+            Orchestrator.PrepareForNewTask(request.ProjectId);
+            var ticked = await Orchestrator.TickAsync(request.ProjectId, ct).ConfigureAwait(false);
+            return new JsonObject
+            {
+                ["ok"] = true,
+                ["task"] = task.DeepClone(),
+                ["snapshot"] = JsonSerializer.SerializeToNode(ticked, CamelJson)
+            };
+        }, ct).ConfigureAwait(false);
+
+    internal async Task<JsonArray> FetchPlansAsync(CancellationToken ct = default)
+    {
+        List<JsonObject> providerSnapshot;
+        lock (_catalogLock) providerSnapshot = [.. _providers];
+
+        var seenPools = new HashSet<string>(StringComparer.Ordinal);
+        var pools = new JsonArray();
+        foreach (var provider in providerSnapshot)
+        {
+            var poolId = Text(provider["quotaPoolId"]);
+            if (!seenPools.Add(poolId)) continue;
+
+            var accountNode = provider["account"] as JsonObject;
+            var expectedAccount = NonEmptyOrNull(accountNode?["key"]);
+
+            JsonObject? quota = null;
+            try
+            {
+                var adapter = ProviderAdapters.AdapterFor(provider);
+                if (adapter is not null)
+                    quota = await adapter.QuotaAsync(provider, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch { quota = null; }
+
+            if (accountNode is not null)
+            {
+                ProviderAccounts.AccountMetadata? current = null;
+                try
+                {
+                    current = ReadAccount is not null
+                        ? await ReadAccount(provider).ConfigureAwait(false)
+                        : ProviderAdapters.AdapterFor(provider)?.Account?.Invoke(provider);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+                catch { current = null; }
+
+                var currentKey = string.IsNullOrEmpty(current?.Key) ? null : current!.Key;
+                if (!string.Equals(expectedAccount, currentKey, StringComparison.Ordinal))
+                    quota = null;
+            }
+
+            var entry = quota is not null
+                ? (JsonObject)quota.DeepClone()
+                : new JsonObject
+                {
+                    ["readable"] = false,
+                    ["exhausted"] = false,
+                    ["leftPct"] = null
+                };
+            entry["id"] = poolId;
+            entry["label"] = ProviderAccounts.AccountLabel(Text(provider["label"]), AccountFromJson(accountNode));
+            entry["accountKey"] = expectedAccount;
+            pools.Add((JsonNode)entry);
+        }
+        return pools;
+    }
+
+    static IEnumerable<JsonObject> ProjectsOf(JsonObject root)
+    {
+        if (root["schema"] is JsonValue schema && schema.TryGetValue<int>(out var number) && number == 2 && root["projects"] is JsonArray list)
+        {
+            foreach (var item in list.OfType<JsonObject>()) yield return item;
+            yield break;
+        }
+        yield return root;
     }
 
     static NotebookPlan NotebookFrom(JsonObject root)
     {
         var projects = new List<NotebookProject>();
-        if (root["schema"] is JsonValue schema && schema.TryGetValue<int>(out var number) && number == 2 && root["projects"] is JsonArray list)
-        {
-            foreach (var item in list.OfType<JsonObject>()) projects.Add(ProjectFrom(item));
-        }
-        else projects.Add(ProjectFrom(root));
+        foreach (var item in ProjectsOf(root)) projects.Add(ProjectFrom(item));
         return new NotebookPlan(projects, (JsonObject)root.DeepClone());
     }
 
     static NotebookProject ProjectFrom(JsonObject item)
     {
         var project = item["project"] as JsonObject;
+        var revisions = new List<NotebookRevision>();
+        if (item["revisions"] is JsonArray revRows)
+        {
+            foreach (var rev in revRows.OfType<JsonObject>())
+            {
+                revisions.Add(new NotebookRevision(
+                    Direction: TextOrNull(rev["direction"]),
+                    State: Text(rev["state"]),
+                    Open: (rev["open"] as JsonArray)?.Select(Text).ToArray() ?? [],
+                    Closed: (rev["closed"] as JsonArray)?.Select(Text).ToArray() ?? [],
+                    Id: IdTextOrNull(rev["id"]),
+                    Title: TextOrNull(rev["title"]),
+                    Mode: TextOrNull(rev["mode"])));
+            }
+        }
         var tasks = new List<NotebookTask>();
         if (item["tasks"] is JsonArray rows)
         {
-            foreach (var node in rows.OfType<JsonObject>())
-            {
-                tasks.Add(new NotebookTask(
-                    Text(node["id"]),
-                    Text(node["title"]),
-                    Text(node["detail"]),
-                    Text(node["status"]),
-                    TextOrNull(node["revision_id"]),
-                    node["executionVersion"] is JsonValue version && version.TryGetValue<int>(out var execution) ? execution : 1,
-                    Raw: (JsonObject)node.DeepClone()));
-            }
+            foreach (var node in rows.OfType<JsonObject>()) tasks.Add(TaskFrom(node));
         }
+        var latest = revisions.LastOrDefault();
         return new NotebookProject(
             Text(project?["id"]),
             Text(project?["name"]),
             TextOrNull(project?["folder"]),
             TextOrNull(project?["github"]),
+            Revisions: revisions,
             Tasks: tasks,
+            Goal: latest?.Direction ?? "",
+            StateArt: latest?.State ?? "",
+            Open: latest?.Open ?? [],
             Raw: (JsonObject)item.DeepClone());
     }
+
+    static NotebookTask TaskFrom(JsonObject node)
+    {
+        var gold = node["goldModel"] is JsonObject gm
+            ? new ModelCandidate(Text(gm["id"]), Text(gm["label"]), TextOrNull(gm["provider"]))
+            : null;
+        return new NotebookTask(
+            Text(node["id"]),
+            Text(node["title"]),
+            Text(node["detail"]),
+            Text(node["status"]),
+            IdTextOrNull(node["revision_id"]),
+            node["executionVersion"] is JsonValue version && version.TryGetValue<int>(out var execution) ? execution : 1,
+            Timing: Text(node["timing"]) is { Length: > 0 } timing ? timing : "discretion",
+            DeadlineAt: TextOrNull(node["deadlineAt"]),
+            MegaTaskId: TextOrNull(node["megaTaskId"]),
+            Raw: (JsonObject)node.DeepClone(),
+            Source: TextOrNull(node["source"]),
+            GoldModel: gold);
+    }
+
+    static JsonObject AccountToJson(ProviderAccounts.AccountMetadata account) => new()
+    {
+        ["key"] = account.Key,
+        ["type"] = account.Type,
+        ["source"] = account.Source,
+        ["checkedAt"] = account.CheckedAt
+    };
+
+    static ProviderAccounts.AccountMetadata? AccountFromJson(JsonObject? node) => node is null
+        ? null
+        : new ProviderAccounts.AccountMetadata(
+            NonEmptyOrNull(node["key"]),
+            Text(node["type"]) is { Length: > 0 } t ? t : "unread",
+            Text(node["source"]),
+            TextOrNull(node["checkedAt"]));
+
+    static string? IdTextOrNull(JsonNode? node)
+    {
+        if (node is not JsonValue value) return null;
+        if (value.TryGetValue<string>(out var text)) return text;
+        if (value.TryGetValue<long>(out var number)) return number.ToString(CultureInfo.InvariantCulture);
+        return null;
+    }
+
+    static string? NonEmptyOrNull(JsonNode? node)
+        => node is JsonValue value && value.TryGetValue<string>(out var text) && text.Length > 0 ? text : null;
 
     static string Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : "";
     static string? TextOrNull(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
@@ -432,9 +1028,10 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
         var delay = Task.Delay(Timeout.InfiniteTimeSpan, linked.Token);
         try
         {
-            try { await Task.WhenAny(dispatch, delay).ConfigureAwait(false); }
+            Task? winner = null;
+            try { winner = await Task.WhenAny(dispatch, delay).ConfigureAwait(false); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-            if (dispatch.IsCompleted) return await FinishDispatch(dispatch).ConfigureAwait(false);
+            if (winner == dispatch) return await FinishDispatch(dispatch).ConfigureAwait(false);
             if (ct.IsCancellationRequested) throw new OperationCanceledException(ct);
             // The deadline won. A mutation still inside the writer is drained before the timeout is answered.
             if (Volatile.Read(ref _writesActive) > 0)
@@ -483,18 +1080,193 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
     }
 
     static InvalidOperationException NotAnswering() => new(Strings.T("Planwharf is not answering: "));
+    static InvalidOperationException Fail(string message) => new(message);
+    static EngineStatusException StatusError(int status, string message) => new(status, message);
+
+    void LaunchStartupTasks()
+    {
+        _legacyClosed = Phase2 ? CloseLegacyTasksAsync() : Task.CompletedTask;
+        Interlocked.Exchange(ref _modelsChecking, 1);
+        _initialModelsSync = RunInitialModelsSyncAsync();
+    }
+
+    async Task CloseLegacyTasksAsync()
+    {
+        try
+        {
+            await InWriteQueueAsync(async () =>
+            {
+                var current = await NotebookFile.ReadPlanAsync(PlanFile, AppRoot, CancellationToken.None).ConfigureAwait(false) as JsonObject;
+                if (current is null) return 0;
+                var changed = false;
+                foreach (var project in ProjectsOf(current))
+                {
+                    if (project["tasks"] is not JsonArray tasks) continue;
+                    foreach (var task in tasks.OfType<JsonObject>())
+                    {
+                        var version = task["executionVersion"] is JsonValue value && value.TryGetValue<int>(out var execution) ? execution : 1;
+                        if (Text(task["status"]) == "running" && version != 2)
+                        {
+                            task["status"] = "superseded";
+                            task["supersededReason"] = LegacyReason;
+                            changed = true;
+                        }
+                    }
+                }
+                if (changed)
+                    await NotebookFile.WritePlanAsync(PlanFile, current, CancellationToken.None).ConfigureAwait(false);
+                return 0;
+            }).ConfigureAwait(false);
+        }
+        catch (FileNotFoundException) { /* missing notebook is expected on a fresh folder */ }
+        catch (DirectoryNotFoundException) { /* missing notebook folder is expected on a fresh folder */ }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine("Closing old work failed: " + error.Message);
+        }
+    }
+
+    async Task RunInitialModelsSyncAsync()
+    {
+        try
+        {
+            await SyncAccountsAsync().ConfigureAwait(false);
+            if (RefreshModelsEnabled && ProviderModels is not null)
+                await ProviderModels.RefreshAsync(true).ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine("Initial model discovery failed: " + error.Message);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _modelsChecking, 0);
+        }
+    }
+
+    void StartMonitorLoop()
+    {
+        if (MonitorIntervalMs <= 0) return;
+        _monitorCts = new CancellationTokenSource();
+        _monitorTimer = new PeriodicTimer(TimeSpan.FromMilliseconds(MonitorIntervalMs));
+        _monitorLoop = RunMonitorLoopAsync(_monitorTimer, _monitorCts.Token);
+    }
+
+    async Task RunMonitorLoopAsync(PeriodicTimer timer, CancellationToken ct)
+    {
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+            {
+                if (Volatile.Read(ref _acceptCallbacks) == 0 || Volatile.Read(ref _accepting) == 0) break;
+                await MonitorTickAsync().ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) { /* stopped on DisposeAsync */ }
+    }
+
+    internal Task MonitorTickAsync()
+    {
+        if (Volatile.Read(ref _acceptCallbacks) == 0 || Volatile.Read(ref _accepting) == 0
+            || Interlocked.Exchange(ref _monitoring, 1) != 0)
+            return Task.CompletedTask;
+
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_monitorLock) _activeMonitorTick = gate.Task;
+        return RunMonitorTickCoreAsync(gate);
+    }
+
+    async Task RunMonitorTickCoreAsync(TaskCompletionSource gate)
+    {
+        try
+        {
+            await _initialModelsSync.ConfigureAwait(false);
+            if (Volatile.Read(ref _acceptCallbacks) == 0 || Volatile.Read(ref _accepting) == 0) return;
+            await SyncAccountsAsync().ConfigureAwait(false);
+            if (Volatile.Read(ref _acceptCallbacks) == 0 || Volatile.Read(ref _accepting) == 0) return;
+            await Orchestrator.RefreshRepositoriesAsync().ConfigureAwait(false);
+            if (Volatile.Read(ref _acceptCallbacks) == 0 || Volatile.Read(ref _accepting) == 0) return;
+            var state = await Orchestrator.SnapshotAsync().ConfigureAwait(false);
+            if (Volatile.Read(ref _acceptCallbacks) == 0 || Volatile.Read(ref _accepting) == 0) return;
+            if (IsWatching(state))
+            {
+                await InWriteQueueAsync(() =>
+                {
+                    if (Volatile.Read(ref _acceptCallbacks) == 0 || Volatile.Read(ref _accepting) == 0)
+                        return Orchestrator.SnapshotAsync();
+                    return Orchestrator.TickAsync();
+                }).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine("Execution monitoring failed: " + error.Message);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _monitoring, 0);
+        }
+
+        try
+        {
+            if (Volatile.Read(ref _acceptCallbacks) != 0 && Volatile.Read(ref _accepting) != 0)
+            {
+                _ = ObserveBackgroundAsync(() => Orchestrator.AutonomyTickAsync(), "Project autonomy failed: ");
+                _ = ObserveBackgroundAsync(() => Orchestrator.QuotaWatchTickAsync(), "Automatic model switch failed: ");
+                if (_phoneNotifier is not null)
+                {
+                    _ = ObserveBackgroundAsync(() => _phoneNotifier.CheckTransitionsAsync(), "Phone alert transitions failed: ");
+                    _ = ObserveBackgroundAsync(() => _phoneNotifier.PollUpdatesAsync(), "Telegram bot polling failed: ");
+                }
+            }
+        }
+        finally
+        {
+            lock (_monitorLock)
+            {
+                if (ReferenceEquals(_activeMonitorTick, gate.Task))
+                    _activeMonitorTick = null;
+            }
+            gate.TrySetResult();
+        }
+    }
+
+    static bool IsWatching(OrchestratorStateSnapshot state)
+        => state.Projects.Any(row => row.Status == "watching")
+            || state.Researches.Any(row => row.Status == "watching");
+
+    static async Task ObserveBackgroundAsync(Func<Task> work, string prefix)
+    {
+        try { await work().ConfigureAwait(false); }
+        catch (OperationCanceledException) { }
+        catch (Exception error) { Console.Error.WriteLine(prefix + error.Message); }
+    }
 
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposeOnce, 1) != 0) return;
         Volatile.Write(ref _acceptCallbacks, 0);
         Volatile.Write(ref _accepting, 0);
+        try { _monitorCts?.Cancel(); } catch (ObjectDisposedException) { }
+        _monitorTimer?.Dispose();
+        _monitorTimer = null;
         Note("stop");
-        Task tail;
-        lock (_queueGate) tail = _queueTail;
+
+        Task? inFlightMonitor;
+        lock (_monitorLock) inFlightMonitor = _activeMonitorTick;
+        var monitorLoop = _monitorLoop;
+
         var closed = false;
         try
         {
+            if (inFlightMonitor is not null)
+                await inFlightMonitor.WaitAsync(ShutdownTimeout).ConfigureAwait(false);
+            try { await monitorLoop.WaitAsync(ShutdownTimeout).ConfigureAwait(false); }
+            catch (OperationCanceledException) { }
+            Note("monitor");
+            Task tail;
+            lock (_queueGate) tail = _queueTail;
             await tail.WaitAsync(ShutdownTimeout).ConfigureAwait(false);
             Note("drain");
             if (_orchestrator is not null)
@@ -506,6 +1278,11 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
         }
         catch (TimeoutException) { Note("timeout"); }
         catch (Exception) { Note("uncertain"); }
+        finally
+        {
+            _monitorCts?.Dispose();
+            _monitorCts = null;
+        }
         if (!closed)
         {
             // Fail closed: a write or shutdown may still be in progress. Leave the lock.
@@ -537,6 +1314,56 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
     void Note(string step)
     {
         lock (LifetimeTrace) LifetimeTrace.Add(step);
+    }
+
+    sealed class SyncedProviderModels(
+        ProviderModels.IProviderModelsInstance inner,
+        Action syncModels) : ProviderModels.IProviderModelsInstance
+    {
+        public async Task<JsonObject> RefreshAsync(bool force = false, string? providerId = null)
+        {
+            var result = await inner.RefreshAsync(force, providerId).ConfigureAwait(false);
+            syncModels();
+            return result;
+        }
+
+        public JsonObject Snapshot() => inner.Snapshot();
+        public Task InvalidateAsync(string providerId) => inner.InvalidateAsync(providerId);
+        public void ObserveScope(string? providerId = null) => inner.ObserveScope(providerId);
+    }
+
+    sealed class ThreadSafeJsonList : IList<JsonObject>, IReadOnlyList<JsonObject>
+    {
+        readonly object _gate = new();
+        readonly List<JsonObject> _items = [];
+
+        public int Count { get { lock (_gate) return _items.Count; } }
+        public bool IsReadOnly => false;
+
+        public JsonObject this[int index]
+        {
+            get { lock (_gate) return _items[index]; }
+            set { lock (_gate) _items[index] = value; }
+        }
+
+        public void Add(JsonObject item) { lock (_gate) _items.Add(item); }
+        public void AddRange(IEnumerable<JsonObject> items) { lock (_gate) _items.AddRange(items); }
+        public void Clear() { lock (_gate) _items.Clear(); }
+        public bool Contains(JsonObject item) { lock (_gate) return _items.Contains(item); }
+        public void CopyTo(JsonObject[] array, int arrayIndex) { lock (_gate) _items.CopyTo(array, arrayIndex); }
+        public int IndexOf(JsonObject item) { lock (_gate) return _items.IndexOf(item); }
+        public void Insert(int index, JsonObject item) { lock (_gate) _items.Insert(index, item); }
+        public bool Remove(JsonObject item) { lock (_gate) return _items.Remove(item); }
+        public void RemoveAt(int index) { lock (_gate) _items.RemoveAt(index); }
+
+        public IEnumerator<JsonObject> GetEnumerator()
+        {
+            JsonObject[] snapshot;
+            lock (_gate) snapshot = [.. _items];
+            return ((IEnumerable<JsonObject>)snapshot).GetEnumerator();
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     // ChatMode.TalkInstruction and AdditionInstruction are the hooks Runner.AskPrompt already takes.

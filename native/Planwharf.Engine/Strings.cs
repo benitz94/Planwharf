@@ -918,6 +918,7 @@ public static class Strings
         "Failed to read or save file. No revision was added.",
         "ACTIVE GRILL ME SESSION:",
         "Conduct the interview in this chat. Use the selected project goal, existing decisions and prior answers. Inspect available project facts with your lead tools. Ask the currently answerable frontier, one decision per question, each with your recommended answer, then wait for the user. Do not create implementation tasks, modify project source or dispatch workers. Only an explicit Start or approval after clarification may prepare execution.",
+        "Invalid projects folder settings.",
     };
     // The catalog of keys, for the check that every text on screen is listed here.
     static readonly Dictionary<string, string> English = Keys.ToDictionary(key => key, key => key, StringComparer.Ordinal);

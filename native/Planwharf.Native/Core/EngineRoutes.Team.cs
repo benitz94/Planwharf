@@ -1,5 +1,5 @@
 // Team, model, provider, supervisor, phone, skills, pull-request read and quota routes.
-// Sheet parts 2 and 3 stay on services.NotPorted: provider connection file wiring is registered here.
+// Provider connection, account, models.json, models refresh, and catalog routes are wired here.
 using System.Net.Http;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -27,9 +27,11 @@ public static partial class EngineRoutes
         table["POST /api/attempts"] = AttemptsPost;
         table["GET /api/provider-status"] = ProviderStatusRoute;
         table["GET /api/models/status"] = ModelsStatus;
+        table["POST /api/models/refresh"] = ModelsRefresh;
+        table["GET /models.json"] = ModelsJson;
+        table["POST /api/accounts"] = AccountsPost;
         table["GET /api/skills"] = SkillsRoute;
-        // The connection file, the live catalog write and the duplicate checks are sheet part 2.
-        table["POST /api/providers/connections"] = NotPorted;
+        table["POST /api/providers/connections"] = ProviderConnectionsPost;
         table["GET /api/orchestrator/auto-switch"] = AutoSwitchGet;
         table["POST /api/orchestrator/auto-switch"] = AutoSwitchPost;
         table["POST /api/catalog/settings"] = CatalogSettings;
@@ -65,6 +67,76 @@ public static partial class EngineRoutes
     {
         if (services.ProviderModels is null) return Task.FromResult(services.NotPorted("GET", "/api/models/status"));
         return Task.FromResult(Ok(services.ProviderModels.Snapshot()));
+    }
+
+    static async Task<EngineReply> ModelsRefresh(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
+    {
+        await WaitStartupAndSyncAsync(services, cancellationToken).ConfigureAwait(false);
+        if (services.ProviderModels is not null)
+            await services.ProviderModels.RefreshAsync(force: true).ConfigureAwait(false);
+        await services.Orchestrator.TickAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+        var snapshot = await services.Orchestrator.SnapshotAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+        return SnapshotReply(snapshot, services);
+    }
+
+    static async Task<EngineReply> ModelsJson(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
+    {
+        await services.WaitStartupAsync(waitModels: true, waitLegacy: false, cancellationToken).ConfigureAwait(false);
+        return Ok(services.LiveModels);
+    }
+
+    static async Task<EngineReply> AccountsPost(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
+    {
+        var input = RequireObject(ReadJson(request), "Invalid account request.");
+        if (!IsString(input["providerId"], out var providerId) || !OnlyKeys(input, "providerId"))
+            throw new RouteFailure(400, "Invalid account request.");
+        var baseProvider = services.Orchestrator.ProviderDefinitions
+            .OfType<JsonObject>()
+            .FirstOrDefault(provider => Text(provider["id"]) == providerId);
+        var adapter = Text(baseProvider?["adapter"]);
+        if (baseProvider is null || adapter is not ("claude" or "codex") || Text(baseProvider["id"]) != adapter)
+            throw new RouteFailure(400, "This AI tool does not support another account.");
+        JsonObject added;
+        try
+        {
+            added = await services.AddAccountAsync(providerId, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is InvalidOperationException or ArgumentException)
+        {
+            throw new RouteFailure(400, error.Message);
+        }
+        var snapshot = await services.Orchestrator.SnapshotAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+        return Ok(new JsonObject
+        {
+            ["providerId"] = added["providerId"]?.DeepClone() ?? JsonNode.Parse("null"),
+            ["folder"] = added["folder"]?.DeepClone() ?? JsonNode.Parse("null"),
+            ["signInCommand"] = added["signInCommand"]?.DeepClone() ?? JsonNode.Parse("null"),
+            ["snapshot"] = JsonNode.Parse(SnapshotReply(snapshot, services).Body)
+        });
+    }
+
+    static async Task<EngineReply> ProviderConnectionsPost(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
+    {
+        var parsed = ReadJson(request);
+        try
+        {
+            ProviderConnections.Connection(parsed);
+        }
+        catch (Exception error) when (error is InvalidOperationException or ArgumentException)
+        {
+            throw new RouteFailure(400, error.Message);
+        }
+        var input = (JsonObject)parsed!;
+        try
+        {
+            await services.InWriteQueueAsync(() => services.AddConnectionAsync(input, cancellationToken), cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is InvalidOperationException or ArgumentException)
+        {
+            throw new RouteFailure(400, error.Message);
+        }
+        var snapshot = await services.Orchestrator.SnapshotAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+        return SnapshotReply(snapshot, services);
     }
 
     static Task<EngineReply> SkillsRoute(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
@@ -117,16 +189,14 @@ public static partial class EngineRoutes
         return Task.FromResult(Ok(result, result["ok"]?.GetValue<bool>() == true ? 201 : 409));
     }
 
-    static Task<EngineReply> CatalogSettings(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
+    static async Task<EngineReply> CatalogSettings(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
     {
+        await WaitStartupAndSyncAsync(services, cancellationToken).ConfigureAwait(false);
         var input = RequireObject(ReadJson(request), "Invalid provider catalog settings.");
         if (!IsString(input["providerId"], out _) || !OnlyKeys(input, "providerId", "enabled", "showAll", "allModelsEnabled")
             || !OptionalBool(input, "enabled") || !OptionalBool(input, "showAll") || !OptionalBool(input, "allModelsEnabled"))
             throw new RouteFailure(400, "Invalid provider catalog settings.");
-        // Turning every model off is still missing from SetCatalogSettings. Do not save a partial change.
-        if (IsBool(input["allModelsEnabled"], out var allModels) && !allModels)
-            return Task.FromResult(services.NotPorted("POST", "/api/catalog/settings"));
-        return services.InWriteQueueAsync(() => SaveSnapshot(services, () => services.Orchestrator.SetCatalogSettingsAsync(input), cancellationToken), cancellationToken);
+        return await services.InWriteQueueAsync(() => SaveSnapshot(services, () => services.Orchestrator.SetCatalogSettingsAsync(input), cancellationToken), cancellationToken).ConfigureAwait(false);
     }
 
     static async Task<EngineReply> Lead(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
@@ -151,8 +221,9 @@ public static partial class EngineRoutes
         }, cancellationToken);
     }
 
-    static Task<EngineReply> RolesMany(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
+    static async Task<EngineReply> RolesMany(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
     {
+        await WaitStartupAndSyncAsync(services, cancellationToken).ConfigureAwait(false);
         var input = RequireObject(ReadJson(request), "Invalid role settings.");
         if (input["ids"] is not JsonArray ids || !OnlyKeys(input, "ids", "roles", "projectId") || !NullOrString(input["projectId"]))
             throw new RouteFailure(400, "Invalid role settings.");
@@ -165,7 +236,7 @@ public static partial class EngineRoutes
             updates.Add(update);
         }
         var projectId = BlankToNull(input, "projectId");
-        return services.InWriteQueueAsync(() => SaveSnapshot(services, () => services.Orchestrator.SetRolesForManyAsync(updates, projectId), cancellationToken), cancellationToken);
+        return await services.InWriteQueueAsync(() => SaveSnapshot(services, () => services.Orchestrator.SetRolesForManyAsync(updates, projectId), cancellationToken), cancellationToken).ConfigureAwait(false);
     }
 
     static Task<EngineReply> LeadAllowed(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
@@ -182,18 +253,20 @@ public static partial class EngineRoutes
         }, cancellationToken);
     }
 
-    static Task<EngineReply> ModelRoles(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
+    static async Task<EngineReply> ModelRoles(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
     {
+        await WaitStartupAndSyncAsync(services, cancellationToken).ConfigureAwait(false);
         var input = RequireObject(ReadJson(request), "Invalid model role settings.");
         if (!IsString(input["id"], out var id) || !OnlyKeys(input, "id", "roles", "projectId") || !NullOrString(input["projectId"]))
             throw new RouteFailure(400, "Invalid model role settings.");
         var roles = input["roles"] as JsonObject ?? new JsonObject();
         var projectId = BlankToNull(input, "projectId");
-        return services.InWriteQueueAsync(() => SaveSnapshot(services, () => services.Orchestrator.SetModelRolesAsync(id, roles, projectId), cancellationToken), cancellationToken);
+        return await services.InWriteQueueAsync(() => SaveSnapshot(services, () => services.Orchestrator.SetModelRolesAsync(id, roles, projectId), cancellationToken), cancellationToken).ConfigureAwait(false);
     }
 
     static async Task<EngineReply> QuotaLimit(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
     {
+        await WaitStartupAndSyncAsync(services, cancellationToken).ConfigureAwait(false);
         var input = RequireObject(ReadJson(request), "Invalid data.");
         if ((!IsString(input["id"], out _) && !IsString(input["pool"], out _))
             || !OnlyKeys(input, "id", "pool", "fiveHourPercent", "weeklyPercent", "none", "reset"))
@@ -239,6 +312,7 @@ public static partial class EngineRoutes
 
     static async Task<EngineReply> Supervisor(string action, EngineRequest request, IEngineServices services, CancellationToken cancellationToken)
     {
+        await WaitStartupAndSyncAsync(services, cancellationToken).ConfigureAwait(false);
         var input = RequireObject(ReadJson(request, 16000, "Supervisor request too large."), "Invalid Supervisor request.");
         var allowed = action == "settings" ? new[] { "name", "modelId", "autoReview" }
             : action == "ignore" ? new[] { "projectId", "alertId" } : new[] { "projectId", "question" };
@@ -356,4 +430,10 @@ public static partial class EngineRoutes
 
     static string? BlankToNull(JsonObject obj, string key)
         => IsString(obj[key], out var text) && text.Length > 0 ? text : null;
+
+    static async Task WaitStartupAndSyncAsync(IEngineServices services, CancellationToken cancellationToken)
+    {
+        await services.WaitStartupAsync(waitModels: true, waitLegacy: false, cancellationToken).ConfigureAwait(false);
+        await services.SyncAccountsAsync(cancellationToken).ConfigureAwait(false);
+    }
 }

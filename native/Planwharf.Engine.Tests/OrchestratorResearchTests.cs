@@ -171,4 +171,90 @@ public sealed class OrchestratorResearchTests
         Assert.Single(world.Spawned);
         Assert.Equal("RESEARCH", Text(world.Orchestra.Store["execution"]!["subTasks"]![0]!["type"]));
     }
+
+    [Fact]
+    public void Report_rejects_junction_or_symlink_pointing_outside_isolated_folder()
+    {
+        using var world = new Harness();
+        var outside = Path.Combine(world.Dir, "outside-secret");
+        Directory.CreateDirectory(outside);
+        File.WriteAllText(Path.Combine(outside, "report.md"), "Secret\n");
+
+        var id = "research-escape";
+        var isolatedRoot = Path.Combine(world.Dir, "research", id);
+        Directory.CreateDirectory(isolatedRoot);
+        var linkedDir = Path.Combine(isolatedRoot, "attempt-1");
+        Links.Folder(linkedDir, outside);
+
+        var rows = (JsonArray)world.Orchestra.Store["researches"]!;
+        rows.Add(new JsonObject
+        {
+            ["id"] = id,
+            ["status"] = "complete",
+            ["executionVersion"] = 1,
+            ["reportPath"] = Path.Combine(linkedDir, "report.md")
+        });
+
+        var result = world.Orchestra.ResearchReport(id);
+
+        Assert.False(result["ok"]!.GetValue<bool>());
+        Assert.Equal("Research report points outside its isolated folder.", Text(result["reason"]));
+        Assert.Null(result["report"]);
+
+        // Also verify a direct file symlink escape when the OS account permits creating file symlinks.
+        var fileId = "research-file-escape";
+        var directFolder = Path.Combine(world.Dir, "research", fileId, "attempt-2");
+        Directory.CreateDirectory(directFolder);
+        var fileLink = Path.Combine(directFolder, "report.md");
+        if (Links.TryFile(fileLink, Path.Combine(outside, "report.md")))
+        {
+            rows.Add(new JsonObject
+            {
+                ["id"] = fileId,
+                ["status"] = "complete",
+                ["executionVersion"] = 1,
+                ["reportPath"] = fileLink
+            });
+            var fileResult = world.Orchestra.ResearchReport(fileId);
+            Assert.False(fileResult["ok"]!.GetValue<bool>());
+            Assert.Equal("Research report points outside its isolated folder.", Text(fileResult["reason"]));
+        }
+    }
+
+    [Fact]
+    public void Report_succeeds_when_research_root_is_a_junction_and_report_stays_inside()
+    {
+        using var world = new Harness();
+        var realDir = Path.Combine(world.Dir, "real-data");
+        var linkedDir = Path.Combine(world.Dir, "linked-data");
+        Directory.CreateDirectory(realDir);
+        Links.Folder(linkedDir, realDir);
+
+        var orchestra = Orchestrator.Create(new OrchestratorOptions
+        {
+            Dir = linkedDir,
+            SessionId = "research-link-session",
+            Now = () => "2026-01-01T00:00:00.000Z",
+            ReadPlan = _ => Task.FromResult(new NotebookPlan([new NotebookProject("alpha", "alpha", world.Dir)])),
+            Attempts = AttemptEngine.Create(Path.Combine(world.Dir, "attempts-linked"))
+        });
+
+        var id = "research-inside";
+        var folder = Path.Combine(linkedDir, "research", id, "attempt-1");
+        Directory.CreateDirectory(folder);
+        var reportPath = Path.Combine(folder, "report.md");
+        File.WriteAllText(reportPath, "Verified inside\n");
+        ((JsonArray)orchestra.Store["researches"]!).Add(new JsonObject
+        {
+            ["id"] = id,
+            ["status"] = "complete",
+            ["executionVersion"] = 1,
+            ["reportPath"] = reportPath
+        });
+
+        var result = orchestra.ResearchReport(id);
+
+        Assert.True(result["ok"]!.GetValue<bool>(), result.ToJsonString());
+        Assert.Equal("Verified inside\n", Text(result["report"]));
+    }
 }

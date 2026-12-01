@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Planwharf.Engine;
 using Planwharf.Native.Core;
@@ -14,7 +15,9 @@ public sealed class EngineRoutesTests
         Assert.Contains("GET /api/orchestrator", EngineRoutes.Table.Keys);
         Assert.Contains("POST /api/focus", EngineRoutes.Table.Keys);
         Assert.Contains("POST /api/orchestrator/ask", EngineRoutes.Table.Keys);
-        Assert.Contains("GET /api/plan", EngineRoutes.SheetParts2And3);
+        Assert.Contains("GET /api/plan", EngineRoutes.Table.Keys);
+        Assert.Contains("GET /api/prs", EngineRoutes.SheetParts2And3);
+        Assert.DoesNotContain("GET /api/plan", EngineRoutes.SheetParts2And3);
         Assert.DoesNotContain(EngineRoutes.Table.Keys, key => key.Contains('?', StringComparison.Ordinal));
     }
 
@@ -35,9 +38,9 @@ public sealed class EngineRoutesTests
     public async Task Not_ported_route_names_itself()
     {
         using var world = new World();
-        var reply = await world.Send("GET", "/api/plan");
+        var reply = await world.Send("GET", "/api/prs");
         Assert.Equal(501, reply.StatusCode);
-        Assert.Contains("GET /api/plan", reply.Body, StringComparison.Ordinal);
+        Assert.Contains("GET /api/prs", reply.Body, StringComparison.Ordinal);
         Assert.DoesNotContain("\"ok\":true", reply.Body, StringComparison.Ordinal);
     }
 
@@ -79,8 +82,11 @@ public sealed class EngineRoutesTests
         Assert.Equal(200, reply.StatusCode);
         var json = JsonNode.Parse(reply.Body) as JsonObject;
         Assert.NotNull(json!["projects"]);
-        Assert.DoesNotContain("modelsChecking", reply.Body, StringComparison.Ordinal);
-        Assert.DoesNotContain("\"plans\"", reply.Body, StringComparison.Ordinal);
+        Assert.False(json["modelsChecking"]!.GetValue<bool>());
+        Assert.NotNull(json["plans"]);
+        Assert.Single(world.WaitStartupCalls);
+        Assert.Equal((true, true), world.WaitStartupCalls[0]);
+        Assert.Equal(1, world.SyncAccountsCalls);
     }
 
     [Fact]
@@ -314,6 +320,500 @@ public sealed class EngineRoutesTests
         Assert.Equal(new[] { "team", "team", "readOnly" }, query.Keys);
     }
 
+    [Fact]
+    public async Task Plan_get_waits_legacy_and_returns_plan_and_version()
+    {
+        using var world = new World();
+        world.WriteNotebook();
+        var reply = await world.Send("GET", "/api/plan");
+        Assert.Equal(200, reply.StatusCode);
+        var json = JsonNode.Parse(reply.Body)!.AsObject();
+        var plan = json["plan"]!.AsObject();
+        Assert.Equal(NotebookFile.PlanVersion(plan), json["version"]!.GetValue<string>());
+        Assert.Equal("alpha", plan["projects"]![0]!["project"]!["id"]!.GetValue<string>());
+        Assert.Single(world.WaitStartupCalls);
+        Assert.Equal((false, true), world.WaitStartupCalls[0]);
+        Assert.Equal(0, world.SyncAccountsCalls);
+    }
+
+    [Fact]
+    public async Task Snapshot_quick_read_skips_model_wait_and_account_sync_while_checking()
+    {
+        using var world = new World { ModelsChecking = true };
+        var reply = await world.Send("GET", "/api/orchestrator?readOnly=1");
+        Assert.Equal(200, reply.StatusCode);
+        var json = JsonNode.Parse(reply.Body)!.AsObject();
+        Assert.True(json["modelsChecking"]!.GetValue<bool>());
+        Assert.Single(world.WaitStartupCalls);
+        Assert.Equal((false, true), world.WaitStartupCalls[0]);
+        Assert.Equal(0, world.SyncAccountsCalls);
+    }
+
+    [Fact]
+    public async Task Orchestrator_post_routes_wait_startup_and_sync_except_stop_and_propose_refreshes()
+    {
+        using var world = new World
+        {
+            RefreshModelsEnabled = true,
+            Models = new FakeModels()
+        };
+        world.WriteNotebook();
+
+        var mode = await world.Send("POST", "/api/orchestrator/mode", """{"mode":"auto"}""");
+        Assert.Equal(200, mode.StatusCode);
+        Assert.Equal((true, true), world.WaitStartupCalls[^1]);
+        Assert.Equal(1, world.SyncAccountsCalls);
+
+        var stop = await world.Send("POST", "/api/orchestrator/stop", """{"projectId":"alpha"}""");
+        Assert.Equal(400, stop.StatusCode);
+        Assert.Equal((false, true), world.WaitStartupCalls[^1]);
+        Assert.Equal(1, world.SyncAccountsCalls);
+
+        var proposal = """{"projectId":"alpha","title":"Ship it","goal":"Build the route","subTasks":[{"title":"Write it","detail":"Add the route","assignedModelId":"fixture"}]}""";
+        var proposed = await world.Send("POST", "/api/orchestrator/propose", proposal);
+        Assert.Equal(201, proposed.StatusCode);
+        Assert.Equal((true, true), world.WaitStartupCalls[^1]);
+        Assert.Equal(2, world.SyncAccountsCalls);
+        Assert.Equal(1, world.Models!.RefreshCalls);
+    }
+
+    [Fact]
+    public async Task Settings_get_and_post_validate_and_persist()
+    {
+        using var world = new World();
+        var initial = await world.Send("GET", "/api/settings");
+        Assert.Equal(200, initial.StatusCode);
+        var initialJson = JsonNode.Parse(initial.Body)!.AsObject();
+        Assert.Equal("", initialJson["projectsRoot"]!.GetValue<string>());
+        Assert.False(initialJson["keepWorkPlan"]!.GetValue<bool>());
+
+        var extra = await world.Send("POST", "/api/settings", """{"extra":1}""");
+        Assert.Equal(400, extra.StatusCode);
+        Assert.Contains("Invalid settings.", extra.Body, StringComparison.Ordinal);
+
+        var badKeep = await world.Send("POST", "/api/settings", """{"keepWorkPlan":"yes"}""");
+        Assert.Equal(400, badKeep.StatusCode);
+        Assert.Contains("Invalid work plan preference.", badKeep.Body, StringComparison.Ordinal);
+
+        var relative = await world.Send("POST", "/api/settings", """{"projectsRoot":"relative/path"}""");
+        Assert.Equal(400, relative.StatusCode);
+        Assert.Contains("Use an absolute projects folder path.", relative.Body, StringComparison.Ordinal);
+
+        var missing = await world.Send("POST", "/api/settings", JsonSerializer.Serialize(new { projectsRoot = Path.Combine(world.Dir, "missing") }));
+        Assert.Equal(400, missing.StatusCode);
+        Assert.Contains("Folder not found.", missing.Body, StringComparison.Ordinal);
+
+        var rootDir = Path.Combine(world.Dir, "projects");
+        Directory.CreateDirectory(rootDir);
+        var saved = await world.Send("POST", "/api/settings", JsonSerializer.Serialize(new { projectsRoot = rootDir, keepWorkPlan = true }));
+        Assert.Equal(200, saved.StatusCode);
+        var savedJson = JsonNode.Parse(saved.Body)!.AsObject();
+        Assert.Equal(Path.GetFullPath(rootDir), savedJson["projectsRoot"]!.GetValue<string>());
+        Assert.True(savedJson["keepWorkPlan"]!.GetValue<bool>());
+
+        var reloaded = await world.Send("GET", "/api/settings");
+        Assert.Equal(200, reloaded.StatusCode);
+        Assert.True(JsonNode.Parse(reloaded.Body)!["keepWorkPlan"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public async Task Settings_browser_post_validates_and_saves_file()
+    {
+        using var world = new World();
+        var invalid = await world.Send("POST", "/api/settings/browser", """{"id":"unknown"}""");
+        Assert.Equal(400, invalid.StatusCode);
+        Assert.Contains("Invalid browser selection.", invalid.Body, StringComparison.Ordinal);
+
+        var saved = await world.Send("POST", "/api/settings/browser", """{"id":"default"}""");
+        Assert.Equal(200, saved.StatusCode);
+        var json = JsonNode.Parse(saved.Body)!.AsObject();
+        Assert.Equal("default", json["selected"]!["id"]!.GetValue<string>());
+        Assert.NotEmpty(json["browsers"]!.AsArray());
+        Assert.True(File.Exists(world.PlanFile + ".browser.json"));
+    }
+
+    [Fact]
+    public async Task Projects_post_creates_project_with_folder_and_rolls_back_empty_dir_on_save_error()
+    {
+        using var world = new World();
+        world.WriteNotebook();
+        var planReply = await world.Send("GET", "/api/plan");
+        var version = JsonNode.Parse(planReply.Body)!["version"]!.GetValue<string>();
+
+        var stale = await world.Send("POST", "/api/projects", """{"version":"stale","project":{"name":"Beta","direction":"Goal"}}""");
+        Assert.Equal(409, stale.StatusCode);
+
+        var noRoot = await world.Send("POST", "/api/projects", JsonSerializer.Serialize(new { version, createFolder = true, project = new { name = "Beta", direction = "Goal" } }));
+        Assert.Equal(400, noRoot.StatusCode);
+        Assert.Contains("Choose a projects folder first.", noRoot.Body, StringComparison.Ordinal);
+
+        var rootDir = Path.Combine(world.Dir, "projects");
+        Directory.CreateDirectory(rootDir);
+        await world.Send("POST", "/api/settings", JsonSerializer.Serialize(new { projectsRoot = rootDir }));
+
+        var conflict = await world.Send("POST", "/api/projects", JsonSerializer.Serialize(new { version, createFolder = true, project = new { name = "Beta", direction = "Goal", folder = world.Dir } }));
+        Assert.Equal(400, conflict.StatusCode);
+        Assert.Contains("Choose either a new folder or an existing folder.", conflict.Body, StringComparison.Ordinal);
+
+        var created = await world.Send("POST", "/api/projects", JsonSerializer.Serialize(new { version, createFolder = true, project = new { name = "Beta", direction = "Build Beta" } }));
+        Assert.Equal(201, created.StatusCode);
+        var createdJson = JsonNode.Parse(created.Body)!.AsObject();
+        var betaFolder = createdJson["plan"]!["projects"]![1]!["project"]!["folder"]!.GetValue<string>();
+        Assert.True(Directory.Exists(betaFolder));
+        Assert.Equal(Path.GetFullPath(rootDir), Path.GetDirectoryName(betaFolder));
+        var nextVersion = createdJson["version"]!.GetValue<string>();
+
+        // Verify empty-dir rollback if saving the notebook fails after CreateProjectFolderAsync. The save writes a
+        // new file next to the notebook and renames it over: on Linux and macOS a read-only notebook does not stop
+        // that, a folder that cannot be written does (the projects folder below it stays writable).
+        var planFolder = Path.GetDirectoryName(world.PlanFile)!;
+        if (OperatingSystem.IsWindows()) File.SetAttributes(world.PlanFile, FileAttributes.ReadOnly);
+        else File.SetUnixFileMode(planFolder, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            var failed = await world.Send("POST", "/api/projects", JsonSerializer.Serialize(new { version = nextVersion, createFolder = true, project = new { name = "RollbackMe", direction = "Fail save" } }));
+            Assert.Equal(500, failed.StatusCode);
+            Assert.False(Directory.Exists(Path.Combine(rootDir, "RollbackMe")));
+        }
+        finally
+        {
+            if (OperatingSystem.IsWindows()) File.SetAttributes(world.PlanFile, FileAttributes.Normal);
+            else File.SetUnixFileMode(planFolder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    [Fact]
+    public async Task Place_post_validates_version_and_folder_and_updates_project()
+    {
+        using var world = new World();
+        world.WriteNotebook();
+        var version = JsonNode.Parse((await world.Send("GET", "/api/plan")).Body)!["version"]!.GetValue<string>();
+
+        var stale = await world.Send("POST", "/api/place", """{"version":"stale","project":{"id":"alpha"}}""");
+        Assert.Equal(409, stale.StatusCode);
+
+        var missingFolder = await world.Send("POST", "/api/place", JsonSerializer.Serialize(new { version, project = new { id = "alpha", folder = Path.Combine(world.Dir, "nope") } }));
+        Assert.Equal(400, missingFolder.StatusCode);
+        Assert.Contains("Folder not found.", missingFolder.Body, StringComparison.Ordinal);
+
+        var nextDir = Path.Combine(world.Dir, "placed");
+        Directory.CreateDirectory(nextDir);
+        var placed = await world.Send("POST", "/api/place", JsonSerializer.Serialize(new { version, project = new { id = "alpha", folder = nextDir, github = "https://github.com/org/repo" } }));
+        Assert.Equal(201, placed.StatusCode);
+        var json = JsonNode.Parse(placed.Body)!.AsObject();
+        Assert.Equal(nextDir, json["plan"]!["projects"]![0]!["project"]!["folder"]!.GetValue<string>());
+        Assert.Equal("https://github.com/org/repo", json["plan"]!["projects"]![0]!["project"]!["github"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Start_over_and_remove_project_archive_state_and_close_active_attempts()
+    {
+        using var world = new World { UseDiskPlan = true };
+        world.WriteNotebook();
+        var version = JsonNode.Parse((await world.Send("GET", "/api/plan")).Body)!["version"]!.GetValue<string>();
+
+        // Cannot remove the sole remaining project.
+        var lastProject = await world.Send("POST", "/api/remove-project", JsonSerializer.Serialize(new { version, projectId = "alpha" }));
+        Assert.Equal(400, lastProject.StatusCode);
+        Assert.Contains("The notebook must keep at least one project.", lastProject.Body, StringComparison.Ordinal);
+
+        // Add a second project and claim active attempts on both.
+        var added = await world.Send("POST", "/api/projects", JsonSerializer.Serialize(new { version, project = new { name = "Beta", direction = "Build Beta", folder = world.Dir } }));
+        Assert.Equal(201, added.StatusCode);
+        version = JsonNode.Parse(added.Body)!["version"]!.GetValue<string>();
+
+        var attempts = world.Orchestrator.Options.Attempts!;
+        var a1 = attempts.Claim(new JsonObject { ["taskId"] = "t-alpha", ["projectId"] = "alpha", ["modelId"] = "fixture", ["candidates"] = new JsonArray(new JsonObject { ["id"] = "fixture", ["enabled"] = true }) });
+        Assert.True(a1["ok"]!.GetValue<bool>());
+        var a2 = attempts.Claim(new JsonObject { ["taskId"] = "t-beta", ["projectId"] = "beta", ["modelId"] = "fixture", ["candidates"] = new JsonArray(new JsonObject { ["id"] = "fixture", ["enabled"] = true }) });
+        Assert.True(a2["ok"]!.GetValue<bool>());
+
+        // Start over resets alpha, keeps team, archives, and closes alpha's active attempt.
+        world.Orchestrator.EnsureTeam("alpha")["orchestratorId"] = "fixture";
+        var reset = await world.Send("POST", "/api/start-over", JsonSerializer.Serialize(new { version, projectId = "alpha" }));
+        Assert.Equal(201, reset.StatusCode);
+        var resetJson = JsonNode.Parse(reset.Body)!.AsObject();
+        Assert.Equal("Not set yet: tell the lead in the chat what to build.", resetJson["plan"]!["projects"]![0]!["revisions"]![0]!["direction"]!.GetValue<string>());
+        Assert.Equal("start over", resetJson["archived"]!["reason"]!.GetValue<string>());
+        Assert.NotNull(world.Orchestrator.Store["projectTeams"]?["alpha"]);
+        Assert.Equal("closed", attempts.GetAttempts().First(a => a["projectId"]!.GetValue<string>() == "alpha")["status"]!.GetValue<string>());
+        Assert.Equal("active", attempts.GetAttempts().First(a => a["projectId"]!.GetValue<string>() == "beta")["status"]!.GetValue<string>());
+
+        version = resetJson["version"]!.GetValue<string>();
+        var removed = await world.Send("POST", "/api/remove-project", JsonSerializer.Serialize(new { version, projectId = "beta" }));
+        Assert.Equal(201, removed.StatusCode);
+        var removedJson = JsonNode.Parse(removed.Body)!.AsObject();
+        Assert.Single(removedJson["plan"]!["projects"]!.AsArray());
+        Assert.Equal("closed", attempts.GetAttempts().First(a => a["projectId"]!.GetValue<string>() == "beta")["status"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Notes_add_pin_relevance_delete_and_limits_preserve_plan_version()
+    {
+        using var world = new World();
+        world.WriteNotebook();
+        var versionBefore = JsonNode.Parse((await world.Send("GET", "/api/plan")).Body)!["version"]!.GetValue<string>();
+
+        var missingProj = await world.Send("POST", "/api/notes", """{"projectId":"other","action":"add","text":"hello"}""");
+        Assert.Equal(404, missingProj.StatusCode);
+
+        var blank = await world.Send("POST", "/api/notes", """{"projectId":"alpha","action":"add","text":"   "}""");
+        Assert.Equal(400, blank.StatusCode);
+        Assert.Contains("Enter a note of up to 10,000 characters.", blank.Body, StringComparison.Ordinal);
+
+        var tooLong = await world.Send("POST", "/api/notes", JsonSerializer.Serialize(new { projectId = "alpha", action = "add", text = new string('x', 10001) }));
+        Assert.Equal(400, tooLong.StatusCode);
+
+        var added = await world.Send("POST", "/api/notes", """{"projectId":"alpha","action":"add","text":"  Keep tests fast  ","aiRelevant":true}""");
+        Assert.Equal(200, added.StatusCode);
+        var notes = JsonNode.Parse(added.Body)!["notes"]!.AsArray();
+        Assert.Single(notes);
+        var noteId = notes[0]!["id"]!.GetValue<string>();
+        Assert.Equal("Keep tests fast", notes[0]!["text"]!.GetValue<string>());
+        Assert.False(notes[0]!["pinned"]!.GetValue<bool>());
+        Assert.True(notes[0]!["aiRelevant"]!.GetValue<bool>());
+
+        // Plan version ignores home.notes.
+        var versionAfter = JsonNode.Parse((await world.Send("GET", "/api/plan")).Body)!["version"]!.GetValue<string>();
+        Assert.Equal(versionBefore, versionAfter);
+
+        var pinned = await world.Send("POST", "/api/notes", JsonSerializer.Serialize(new { projectId = "alpha", action = "pin", id = noteId, pinned = true }));
+        Assert.Equal(200, pinned.StatusCode);
+        Assert.True(JsonNode.Parse(pinned.Body)!["notes"]![0]!["pinned"]!.GetValue<bool>());
+
+        var relevance = await world.Send("POST", "/api/notes", JsonSerializer.Serialize(new { projectId = "alpha", action = "relevance", id = noteId, aiRelevant = false }));
+        Assert.Equal(200, relevance.StatusCode);
+        Assert.False(JsonNode.Parse(relevance.Body)!["notes"]![0]!["aiRelevant"]!.GetValue<bool>());
+
+        var badAction = await world.Send("POST", "/api/notes", JsonSerializer.Serialize(new { projectId = "alpha", action = "rename", id = noteId }));
+        Assert.Equal(400, badAction.StatusCode);
+
+        var deleted = await world.Send("POST", "/api/notes", JsonSerializer.Serialize(new { projectId = "alpha", action = "delete", id = noteId }));
+        Assert.Equal(200, deleted.StatusCode);
+        Assert.Empty(JsonNode.Parse(deleted.Body)!["notes"]!.AsArray());
+
+        var missingNote = await world.Send("POST", "/api/notes", JsonSerializer.Serialize(new { projectId = "alpha", action = "delete", id = noteId }));
+        Assert.Equal(404, missingNote.StatusCode);
+
+        var notebook = JsonNode.Parse(File.ReadAllText(world.PlanFile))!.AsObject();
+        var filled = new JsonArray();
+        for (var i = 0; i < 1000; i++)
+        {
+            filled.Add(new JsonObject
+            {
+                ["id"] = "note-" + i,
+                ["text"] = "n" + i,
+                ["createdAt"] = "2026-01-01T00:00:00.000Z",
+                ["pinned"] = false,
+                ["aiRelevant"] = false
+            });
+        }
+        notebook["projects"]![0]!["home"] = new JsonObject { ["notes"] = filled };
+        File.WriteAllText(world.PlanFile, notebook.ToJsonString());
+        var atCap = await world.Send("POST", "/api/notes", """{"projectId":"alpha","action":"add","text":"one more"}""");
+        Assert.Equal(400, atCap.StatusCode);
+        Assert.Contains("Enter a note of up to 10,000 characters.", atCap.Body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Projects_post_accepts_a_projects_root_with_a_trailing_slash()
+    {
+        using var world = new World();
+        world.WriteNotebook();
+        var version = JsonNode.Parse((await world.Send("GET", "/api/plan")).Body)!["version"]!.GetValue<string>();
+        var rootDir = Path.Combine(world.Dir, "slash-projects");
+        Directory.CreateDirectory(rootDir);
+        var withSlash = rootDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        var saved = await world.Send("POST", "/api/settings", JsonSerializer.Serialize(new { projectsRoot = withSlash }));
+        Assert.Equal(200, saved.StatusCode);
+        var storedRoot = JsonNode.Parse(saved.Body)!["projectsRoot"]!.GetValue<string>();
+        Assert.False(storedRoot.EndsWith(Path.DirectorySeparatorChar) || storedRoot.EndsWith(Path.AltDirectorySeparatorChar));
+
+        var created = await world.Send("POST", "/api/projects", JsonSerializer.Serialize(new { version, createFolder = true, project = new { name = "SlashChild", direction = "Build it" } }));
+        Assert.Equal(201, created.StatusCode);
+        var folder = JsonNode.Parse(created.Body)!["plan"]!["projects"]![1]!["project"]!["folder"]!.GetValue<string>();
+        Assert.True(Directory.Exists(folder));
+        Assert.Equal(Path.Combine(storedRoot, "SlashChild"), folder);
+    }
+
+    [Fact]
+    public async Task Revisions_grill_import_tasks_and_remove_task_update_notebook_and_close_attempts()
+    {
+        using var world = new World { UseDiskPlan = true };
+        world.WriteNotebook();
+        var version = JsonNode.Parse((await world.Send("GET", "/api/plan")).Body)!["version"]!.GetValue<string>();
+
+        var stale = await world.Send("POST", "/api/revisions", """{"version":"stale","projectId":"alpha","draft":{"title":"T","direction":"D","state":"S","closed":[],"open":[]}}""");
+        Assert.Equal(409, stale.StatusCode);
+
+        var revReply = await world.Send("POST", "/api/revisions", JsonSerializer.Serialize(new
+        {
+            version,
+            projectId = "alpha",
+            draft = new { title = "Rev 2", direction = "Ship routes", state = "Ready", closed = new[] { "Auth done" }, open = new[] { "Which port?" } }
+        }));
+        Assert.Equal(201, revReply.StatusCode);
+        version = JsonNode.Parse(revReply.Body)!["version"]!.GetValue<string>();
+
+        var grillReply = await world.Send("POST", "/api/grill", JsonSerializer.Serialize(new
+        {
+            version,
+            projectId = "alpha",
+            round = new { title = "Answered", answers = new[] { new { question = "Which port?", action = "close", answer = "4173" } } }
+        }));
+        Assert.Equal(201, grillReply.StatusCode);
+        version = JsonNode.Parse(grillReply.Body)!["version"]!.GetValue<string>();
+
+        var badImport = await world.Send("POST", "/api/import", JsonSerializer.Serialize(new { version, projectId = "alpha", json = 123 }));
+        Assert.Equal(400, badImport.StatusCode);
+        Assert.Contains("Invalid import JSON.", badImport.Body, StringComparison.Ordinal);
+
+        var importJson = JsonSerializer.Serialize(new { title = "Imported", direction = "Ship routes", state = "Imported state", closed = Array.Empty<string>(), open = Array.Empty<string>() });
+        var imported = await world.Send("POST", "/api/import", JsonSerializer.Serialize(new { version, projectId = "alpha", json = importJson }));
+        Assert.Equal(201, imported.StatusCode);
+        version = JsonNode.Parse(imported.Body)!["version"]!.GetValue<string>();
+
+        var taskReply = await world.Send("POST", "/api/tasks", JsonSerializer.Serialize(new
+        {
+            version,
+            projectId = "alpha",
+            task = new { title = "Execute slice", detail = "Build it", revision_id = 4, timing = "discretion" }
+        }));
+        Assert.Equal(201, taskReply.StatusCode);
+        var taskJson = JsonNode.Parse(taskReply.Body)!.AsObject();
+        var createdTask = taskJson["plan"]!["projects"]![0]!["tasks"]![0]!.AsObject();
+        var taskId = createdTask["id"]!.GetValue<string>();
+        Assert.StartsWith("task-", taskId, StringComparison.Ordinal);
+        Assert.Equal(2, createdTask["executionVersion"]!.GetValue<int>());
+        version = taskJson["version"]!.GetValue<string>();
+
+        var attempts = world.Orchestrator.Options.Attempts!;
+        var claimed = attempts.Claim(new JsonObject { ["taskId"] = taskId, ["projectId"] = "alpha", ["modelId"] = "fixture", ["candidates"] = new JsonArray(new JsonObject { ["id"] = "fixture", ["enabled"] = true }) });
+        Assert.True(claimed["ok"]!.GetValue<bool>());
+
+        var removedTask = await world.Send("POST", "/api/remove-task", JsonSerializer.Serialize(new { version, projectId = "alpha", task = new { id = taskId } }));
+        Assert.Equal(201, removedTask.StatusCode);
+        Assert.Empty(JsonNode.Parse(removedTask.Body)!["plan"]!["projects"]![0]!["tasks"]!.AsArray());
+        Assert.Equal("closed", attempts.GetAttempts().First(a => a["taskId"]!.GetValue<string>() == taskId)["status"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Grill_start_supports_me_and_docs_modes()
+    {
+        using var world = new World
+        {
+            InspectFolderOverride = _ => new JsonObject
+            {
+                ["git"] = false,
+                ["dirty"] = new JsonArray(),
+                ["fileCount"] = 1,
+                ["docs"] = new JsonArray("README.md")
+            }
+        };
+        world.WriteNotebook();
+        var version = JsonNode.Parse((await world.Send("GET", "/api/plan")).Body)!["version"]!.GetValue<string>();
+
+        var badKind = await world.Send("POST", "/api/grill-start", JsonSerializer.Serialize(new { version, projectId = "alpha", kind = "other" }));
+        Assert.Equal(400, badKind.StatusCode);
+
+        var startedMe = await world.Send("POST", "/api/grill-start", JsonSerializer.Serialize(new { version, projectId = "alpha", kind = "me" }));
+        Assert.Equal(201, startedMe.StatusCode);
+        var meJson = JsonNode.Parse(startedMe.Body)!.AsObject();
+        var meRevisions = meJson["plan"]!["projects"]![0]!["revisions"]!.AsArray();
+        Assert.Equal("Grill me", meRevisions[^1]!["title"]!.GetValue<string>());
+        Assert.NotEmpty(meRevisions[^1]!["open"]!.AsArray());
+        version = meJson["version"]!.GetValue<string>();
+
+        // Clear open questions then test docs grill mode.
+        var cleared = await world.Send("POST", "/api/revisions", JsonSerializer.Serialize(new
+        {
+            version,
+            projectId = "alpha",
+            draft = new { title = "Clear", direction = "Build it", state = "Clean", closed = Array.Empty<string>(), open = Array.Empty<string>() }
+        }));
+        version = JsonNode.Parse(cleared.Body)!["version"]!.GetValue<string>();
+
+        var startedDocs = await world.Send("POST", "/api/grill-start", JsonSerializer.Serialize(new { version, projectId = "alpha", kind = "docs" }));
+        Assert.Equal(201, startedDocs.StatusCode);
+        var docsRevisions = JsonNode.Parse(startedDocs.Body)!["plan"]!["projects"]![0]!["revisions"]!.AsArray();
+        Assert.Equal("Grill with the docs", docsRevisions[^1]!["title"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Orchestrator_grill_toggles_propose_and_skips_open_questions()
+    {
+        using var world = new World { UseDiskPlan = true };
+        world.WriteNotebook();
+        var version = JsonNode.Parse((await world.Send("GET", "/api/plan")).Body)!["version"]!.GetValue<string>();
+
+        var badKind = await world.Send("POST", "/api/orchestrator/grill", """{"propose":true,"kind":"invalid"}""");
+        Assert.Equal(400, badKind.StatusCode);
+
+        var set = await world.Send("POST", "/api/orchestrator/grill", """{"propose":true,"kind":"docs"}""");
+        Assert.Equal(200, set.StatusCode);
+        var setJson = JsonNode.Parse(set.Body)!.AsObject();
+        Assert.True(setJson["grillPropose"]!.GetValue<bool>());
+        Assert.Equal("docs", setJson["grillKind"]!.GetValue<string>());
+
+        var started = await world.Send("POST", "/api/grill-start", JsonSerializer.Serialize(new { version, projectId = "alpha", kind = "me" }));
+        version = JsonNode.Parse(started.Body)!["version"]!.GetValue<string>();
+
+        var stale = await world.Send("POST", "/api/orchestrator/grill", """{"projectId":"alpha","skip":true,"version":"stale"}""");
+        Assert.Equal(409, stale.StatusCode);
+
+        var skipped = await world.Send("POST", "/api/orchestrator/grill", JsonSerializer.Serialize(new { projectId = "alpha", skip = true, version }));
+        Assert.Equal(200, skipped.StatusCode);
+        var skipJson = JsonNode.Parse(skipped.Body)!.AsObject();
+        var latestRev = skipJson["plan"]!["projects"]![0]!["revisions"]!.AsArray()[^1]!.AsObject();
+        Assert.Equal("Skip grill", latestRev["title"]!.GetValue<string>());
+        Assert.Empty(latestRev["open"]!.AsArray());
+        Assert.NotNull(skipJson["snapshot"]);
+    }
+
+    [Fact]
+    public async Task Orchestrator_start_enters_grill_then_creates_phase2_task_and_ticks()
+    {
+        using var world = new World { UseDiskPlan = true };
+        world.WriteNotebook();
+        var version = JsonNode.Parse((await world.Send("GET", "/api/plan")).Body)!["version"]!.GetValue<string>();
+
+        var stale = await world.Send("POST", "/api/orchestrator/start", """{"version":"stale","projectId":"alpha"}""");
+        Assert.Equal(409, stale.StatusCode);
+
+        await world.Send("POST", "/api/orchestrator/grill", """{"propose":true,"kind":"me"}""");
+
+        var grillPhase = await world.Send("POST", "/api/orchestrator/start", JsonSerializer.Serialize(new { version, projectId = "alpha", timing = "discretion" }));
+        Assert.True(grillPhase.StatusCode == 200, $"Expected 200 but got {grillPhase.StatusCode}: {grillPhase.Body}");
+        var grillJson = JsonNode.Parse(grillPhase.Body)!.AsObject();
+        Assert.Equal("grill", grillJson["phase"]!.GetValue<string>());
+        Assert.True(grillJson["ok"]!.GetValue<bool>());
+        version = grillJson["version"]!.GetValue<string>();
+        Assert.NotEmpty(grillJson["plan"]!["projects"]![0]!["revisions"]!.AsArray()[^1]!["open"]!.AsArray());
+
+        // Second start proceeds to plan phase and creates a Phase 2 task.
+        var planPhase = await world.Send("POST", "/api/orchestrator/start", JsonSerializer.Serialize(new { version, projectId = "alpha" }));
+        Assert.Equal(201, planPhase.StatusCode);
+        var planJson = JsonNode.Parse(planPhase.Body)!.AsObject();
+        Assert.Equal("plan", planJson["phase"]!.GetValue<string>());
+        var tasks = planJson["plan"]!["projects"]![0]!["tasks"]!.AsArray();
+        Assert.Single(tasks);
+        var firstTaskId = tasks[0]!["id"]!.GetValue<string>();
+        Assert.StartsWith("task-", firstTaskId, StringComparison.Ordinal);
+        Assert.Equal(2, tasks[0]!["executionVersion"]!.GetValue<int>());
+        Assert.NotNull(planJson["snapshot"]);
+
+        // Starting again with grillPropose disabled supersedes the running Phase 2 task (clearJob) and creates a replacement task.
+        await world.Send("POST", "/api/orchestrator/grill", """{"propose":false}""");
+        version = planJson["version"]!.GetValue<string>();
+        var restarted = await world.Send("POST", "/api/orchestrator/start", JsonSerializer.Serialize(new { version, projectId = "alpha" }));
+        Assert.Equal(201, restarted.StatusCode);
+        var nextTasks = JsonNode.Parse(restarted.Body)!["plan"]!["projects"]![0]!["tasks"]!.AsArray();
+        Assert.Equal(2, nextTasks.Count);
+        Assert.Equal("superseded", nextTasks[0]!["status"]!.GetValue<string>());
+        Assert.Equal("running", nextTasks[1]!["status"]!.GetValue<string>());
+        Assert.NotEqual(firstTaskId, nextTasks[1]!["id"]!.GetValue<string>());
+    }
+
     sealed class World : IEngineServices, IDisposable
     {
         readonly SemaphoreSlim _gate = new(1, 1);
@@ -324,7 +824,14 @@ public sealed class EngineRoutesTests
         public string PlanFile { get; }
         public string AttemptsFolder { get; }
         public Func<string> Now { get; } = () => "2026-01-01T00:00:00.000Z";
-        public ProviderModels.IProviderModelsInstance? ProviderModels => null;
+        public ProviderModels.IProviderModelsInstance? ProviderModels => Models;
+        public FakeModels? Models { get; set; }
+        public bool ModelsChecking { get; set; }
+        public bool RefreshModelsEnabled { get; set; }
+        public bool UseDiskPlan { get; set; }
+        public Func<string, JsonObject>? InspectFolderOverride { get; set; }
+        public List<(bool WaitModels, bool WaitLegacy)> WaitStartupCalls { get; } = [];
+        public int SyncAccountsCalls { get; private set; }
 
         public World()
         {
@@ -339,7 +846,9 @@ public sealed class EngineRoutesTests
                 Phase2 = true,
                 SessionId = "session-routes",
                 Now = Now,
-                ReadPlan = _ => Task.FromResult(_override ?? Plan()),
+                ReadPlan = async ct => UseDiskPlan
+                    ? ReadDiskNotebookPlan(await NotebookFile.ReadPlanAsync(PlanFile, ct: ct).ConfigureAwait(false))
+                    : (_override ?? Plan()),
                 Attempts = AttemptEngine.Create(AttemptsFolder),
                 Models = new JsonArray(new JsonObject
                 {
@@ -351,12 +860,65 @@ public sealed class EngineRoutesTests
                     ["available"] = true,
                     ["roles"] = new JsonObject { ["orchestrator"] = true, ["worker"] = true, ["reviewer"] = true }
                 }),
-                InspectFolder = _ => new JsonObject { ["git"] = false, ["dirty"] = new JsonArray(), ["fileCount"] = 0 },
+                InspectFolder = folder => InspectFolderOverride?.Invoke(folder)
+                    ?? new JsonObject { ["git"] = false, ["dirty"] = new JsonArray(), ["fileCount"] = 0 },
                 SpawnWorker = _ => new JsonObject { ["pid"] = 1 },
                 IsProcessAlive = _ => false,
                 KillWorker = _ => true
             });
             Orchestrator.Store["orchestratorId"] = "fixture";
+        }
+
+        public Task WaitStartupAsync(bool waitModels, bool waitLegacy, CancellationToken ct = default)
+        {
+            WaitStartupCalls.Add((waitModels, waitLegacy));
+            return Task.CompletedTask;
+        }
+
+        public Task SyncAccountsAsync(CancellationToken ct = default)
+        {
+            SyncAccountsCalls++;
+            return Task.CompletedTask;
+        }
+
+        static NotebookPlan ReadDiskNotebookPlan(JsonNode node)
+        {
+            var root = node.AsObject();
+            var list = root["schema"] is JsonValue s && s.TryGetValue<int>(out var n) && n == 2 && root["projects"] is JsonArray arr
+                ? arr.OfType<JsonObject>()
+                : [root];
+            var projects = new List<NotebookProject>();
+            foreach (var item in list)
+            {
+                var proj = item["project"] as JsonObject;
+                var revisions = (item["revisions"] as JsonArray ?? []).OfType<JsonObject>().Select(r =>
+                    new NotebookRevision(
+                        r["direction"]?.GetValue<string>(),
+                        r["state"]?.GetValue<string>() ?? "",
+                        (r["open"] as JsonArray ?? []).OfType<JsonValue>().Select(v => v.GetValue<string>()).ToList(),
+                        (r["closed"] as JsonArray ?? []).OfType<JsonValue>().Select(v => v.GetValue<string>()).ToList(),
+                        r["id"]?.ToString(),
+                        r["title"]?.GetValue<string>(),
+                        r["mode"]?.GetValue<string>())).ToList();
+                var tasks = (item["tasks"] as JsonArray ?? []).OfType<JsonObject>().Select(t =>
+                    new NotebookTask(
+                        t["id"]!.GetValue<string>(),
+                        t["title"]!.GetValue<string>(),
+                        t["detail"]?.GetValue<string>() ?? "",
+                        t["status"]?.GetValue<string>() ?? "",
+                        t["revision_id"]?.ToString(),
+                        t["executionVersion"] is JsonValue ev && ev.TryGetValue<int>(out var ver) ? ver : 1,
+                        Raw: (JsonObject)t.DeepClone())).ToList();
+                projects.Add(new NotebookProject(
+                    proj!["id"]!.GetValue<string>(),
+                    proj["name"]!.GetValue<string>(),
+                    proj["folder"]?.GetValue<string>(),
+                    proj["github"]?.GetValue<string>(),
+                    Revisions: revisions,
+                    Tasks: tasks,
+                    Raw: (JsonObject)item.DeepClone()));
+            }
+            return new NotebookPlan(projects, (JsonObject)root.DeepClone());
         }
 
         public NotebookPlan Plan() => new(
@@ -426,5 +988,18 @@ public sealed class EngineRoutesTests
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
+    }
+
+    sealed class FakeModels : ProviderModels.IProviderModelsInstance
+    {
+        public int RefreshCalls { get; private set; }
+        public Task<JsonObject> RefreshAsync(bool force = false, string? providerId = null)
+        {
+            RefreshCalls++;
+            return Task.FromResult(Snapshot());
+        }
+        public JsonObject Snapshot() => new() { ["status"] = "current", ["checking"] = false };
+        public Task InvalidateAsync(string providerId) => Task.CompletedTask;
+        public void ObserveScope(string? providerId = null) { }
     }
 }

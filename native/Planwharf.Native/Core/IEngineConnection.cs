@@ -1,4 +1,5 @@
 using System.Net.Http.Headers;
+using System.Text.Json.Nodes;
 using Planwharf.Engine;
 
 namespace Planwharf.Native.Core;
@@ -75,6 +76,32 @@ public interface IEngineServices
     // The standard answer for a route sheet parts 2 and 3 will fill. It never fakes success and never
     // guesses a response; it returns a reply naming the route so the facade and the owner see the gap.
     EngineReply NotPorted(string method, string path);
+
+    // The resolved app folder containing models.json and fixtures, or null if unavailable.
+    string? AppRoot => null;
+
+    // Whether startup models discovery is currently in flight.
+    bool ModelsChecking => false;
+
+    // Whether background models refresh is active.
+    bool RefreshModelsEnabled => false;
+
+    // Awaits initialModelsSync and/or legacyClosed startup tasks.
+    Task WaitStartupAsync(bool waitModels, bool waitLegacy, CancellationToken ct = default) => Task.CompletedTask;
+
+    // Synchronizes account folders and credentials with the live provider catalog.
+    Task SyncAccountsAsync(CancellationToken ct = default) => Task.CompletedTask;
+
+    // Attaches a new provider account folder for the given base provider ID.
+    Task<JsonObject> AddAccountAsync(string providerId, CancellationToken ct = default)
+        => Task.FromException<JsonObject>(new NotSupportedException());
+
+    // Validates and persists a new provider connection and updates the live catalog.
+    Task<JsonObject> AddConnectionAsync(JsonObject input, CancellationToken ct = default)
+        => Task.FromException<JsonObject>(new NotSupportedException());
+
+    // The live model catalog array exposed for /models.json and route handlers.
+    JsonArray LiveModels => Orchestrator.ModelCatalog;
 }
 
 // ---------------------------------------------------------------------------------------------

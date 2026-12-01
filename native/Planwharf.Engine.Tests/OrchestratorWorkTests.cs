@@ -185,4 +185,47 @@ public sealed class OrchestratorWorkTests
         }
         finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
     }
+
+    [Fact]
+    public async Task Start_auto_task_forwards_keep_work_plan_option_to_plan_prepare()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "planwharf-work-keep-" + Guid.NewGuid().ToString("N"));
+        var repo = Path.Combine(dir, "repo");
+        Directory.CreateDirectory(repo);
+        try
+        {
+            var git = new ProcessPlanGit();
+            Assert.True(git.Run(repo, ["init"]).Ok);
+            Assert.True(git.Run(repo, ["config", "user.email", "test@example.com"]).Ok);
+            Assert.True(git.Run(repo, ["config", "user.name", "Test"]).Ok);
+            Assert.True(git.Run(repo, ["commit", "--allow-empty", "-m", "init"]).Ok);
+
+            var keep = true;
+            var root = Orchestrator.Create(new OrchestratorOptions
+            {
+                Dir = Path.Combine(dir, "data"),
+                Attempts = AttemptEngine.Create(Path.Combine(dir, "attempts")),
+                ReadPlan = _ => Task.FromResult(new NotebookPlan([
+                    new NotebookProject("a", "A", repo, Revisions: [new NotebookRevision("Build", Id: "1")])])),
+                Now = () => "2026-01-01T00:00:00.000Z",
+                KeepWorkPlan = () => keep,
+                InspectFolder = _ => new JsonObject { ["git"] = true, ["dirty"] = new JsonArray(), ["fileCount"] = 0, ["names"] = new JsonArray() }
+            });
+            root.Store["grillPropose"] = false;
+
+            var first = await root.StartAutoTaskAsync("a");
+            Assert.True(first.Ok, first.Reason);
+            Assert.True(File.Exists(PlanFile.PlanPath(repo)));
+            var excludePath = Path.Combine(repo, ".git", "info", "exclude");
+            var excludeWithKeep = File.Exists(excludePath) ? File.ReadAllText(excludePath) : "";
+            Assert.DoesNotContain(PlanFile.ExcludeLine, excludeWithKeep, StringComparison.Ordinal);
+
+            keep = false;
+            var second = await root.StartAutoTaskAsync("a");
+            Assert.True(second.Ok, second.Reason);
+            var excludeWithoutKeep = File.ReadAllText(excludePath);
+            Assert.Contains(PlanFile.ExcludeLine, excludeWithoutKeep, StringComparison.Ordinal);
+        }
+        finally { try { Directory.Delete(dir, true); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
+    }
 }

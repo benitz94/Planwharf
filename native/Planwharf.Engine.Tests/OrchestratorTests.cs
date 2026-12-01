@@ -2,6 +2,7 @@
 // engine/parallel-projects.test.cjs, engine/activity-sessions.test.cjs, engine/project-tools.test.cjs,
 // engine/repository.test.cjs, engine/step-outcomes.test.cjs, engine/worker-containment.test.cjs and
 // engine/app-updates.test.cjs that the Job 52 composition root owns.
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Planwharf.Engine;
 using Xunit;
@@ -533,5 +534,509 @@ public sealed class OrchestratorTests
             ReadPlan = _ => Task.FromResult(new NotebookPlan([]))
         }));
         Assert.Throws<ArgumentNullException>(() => Orchestrator.Create(null!));
+    }
+
+    sealed class RecordingLeadAdapter : OrchestratorLeadQuestions.ILeadModelAdapter
+    {
+        public TaskCompletionSource<OrchestratorLeadQuestions.LeadSpokenResponse>? Pending { get; set; }
+        public TaskCompletionSource? Entered { get; set; }
+        public ValueTask<OrchestratorLeadQuestions.LeadSpokenResponse> AskModelAsync(
+            OrchestratorLeadQuestions.LeadAskInvocation invocation,
+            CancellationToken cancellationToken = default)
+        {
+            if (Pending is not null)
+            {
+                Entered?.TrySetResult();
+                cancellationToken.Register(() => Pending.TrySetCanceled(cancellationToken));
+                return new ValueTask<OrchestratorLeadQuestions.LeadSpokenResponse>(Pending.Task);
+            }
+            return ValueTask.FromResult(new OrchestratorLeadQuestions.LeadSpokenResponse(
+                Answer: "All clear.",
+                ProcessExit: 0,
+                Tokens: new JsonObject { ["input"] = 12, ["output"] = 7 }));
+        }
+    }
+
+    [Fact]
+    public async Task Snapshot_and_tick_enrich_parity_fields_and_serialize_camel_case_json()
+    {
+        using var withoutDir = new Harness(withDir: false);
+        Assert.Null(withoutDir.Orchestra.Ledger);
+        var defaultSnap = await withoutDir.Orchestra.SnapshotAsync();
+        Assert.Empty(defaultSnap.StepOutcomes);
+        Assert.NotNull(defaultSnap.AiUsage["orchestrator"]);
+        Assert.NotNull(defaultSnap.AiUsage["workers"]);
+        Assert.NotNull(defaultSnap.AiUsage["supervisors"]);
+        Assert.NotNull(defaultSnap.AiUsage["recent"]);
+        Assert.NotNull(defaultSnap.AiUsage["stepOutcomes"]);
+
+        var dir = Path.Combine(Path.GetTempPath(), "planwharf-parity-snap-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var providers = new JsonArray(
+                new JsonObject
+                {
+                    ["id"] = "claude", ["label"] = "Claude Code", ["adapter"] = "claude", ["quotaPoolId"] = "Claude", ["enabled"] = true,
+                    ["models"] = new JsonArray(
+                        new JsonObject { ["id"] = "lead-current", ["cli"] = "claude-opus-4-6", ["label"] = "Opus", ["kind"] = "premium", ["enabled"] = true },
+                        new JsonObject { ["id"] = "backup-1", ["cli"] = "claude-sonnet-4-6", ["label"] = "Sonnet", ["kind"] = "default", ["enabled"] = true })
+                },
+                new JsonObject
+                {
+                    ["id"] = "codex", ["label"] = "ChatGPT", ["adapter"] = "codex", ["quotaPoolId"] = "ChatGPT", ["enabled"] = true,
+                    ["models"] = new JsonArray(
+                        new JsonObject { ["id"] = "backup-2", ["cli"] = "gpt-6-astra", ["label"] = "Astra", ["kind"] = "premium", ["enabled"] = true },
+                        new JsonObject { ["id"] = "backup-3", ["cli"] = "gpt-5.4", ["label"] = "GPT 5.4", ["kind"] = "default", ["enabled"] = true },
+                        new JsonObject { ["id"] = "backup-4", ["cli"] = "gpt-5.3", ["label"] = "GPT 5.3", ["kind"] = "default", ["enabled"] = true },
+                        new JsonObject { ["id"] = "backup-5", ["cli"] = "gpt-5.2", ["label"] = "GPT 5.2", ["kind"] = "default", ["enabled"] = true },
+                        new JsonObject { ["id"] = "backup-6", ["cli"] = "gpt-5.1", ["label"] = "GPT 5.1", ["kind"] = "default", ["enabled"] = true },
+                        new JsonObject { ["id"] = "benched", ["cli"] = "gpt-6-luna", ["label"] = "Benched", ["kind"] = "local", ["enabled"] = true })
+                },
+                new JsonObject
+                {
+                    ["id"] = "grok", ["label"] = "Grok", ["adapter"] = "grok", ["quotaPoolId"] = "Grok", ["enabled"] = true,
+                    ["models"] = new JsonArray(
+                        new JsonObject { ["id"] = "low-backup", ["cli"] = "grok-4", ["label"] = "Grok 4", ["kind"] = "premium", ["enabled"] = true })
+                });
+
+            var plansPayload = new JsonArray(
+                new JsonObject { ["id"] = "Claude", ["readable"] = true, ["leftPct"] = 80, ["pct"] = 20 },
+                new JsonObject { ["id"] = "ChatGPT", ["readable"] = true, ["leftPct"] = 70, ["pct"] = 30 },
+                new JsonObject { ["id"] = "Grok", ["readable"] = true, ["leftPct"] = 10, ["pct"] = 90 });
+
+            var orchestra = Orchestrator.Create(new OrchestratorOptions
+            {
+                Dir = dir,
+                Phase2 = true,
+                SessionId = "snap-session",
+                Now = () => "2026-01-01T00:00:00.000Z",
+                ReadPlan = _ => Task.FromResult(new NotebookPlan([new NotebookProject("alpha", "Alpha", dir)])),
+                Attempts = AttemptEngine.Create(Path.Combine(dir, "attempts")),
+                Providers = providers,
+                FetchPlans = _ => Task.FromResult((JsonArray)plansPayload.DeepClone())
+            });
+            orchestra.Store["orchestratorId"] = "lead-current";
+            orchestra.Store["notLead"] = new JsonArray("lead-current", "backup-6");
+            orchestra.Store["enabled"] = new JsonObject { ["benched"] = false };
+            orchestra.Store["modelRoles"] = new JsonObject
+            {
+                ["benched"] = new JsonObject { ["orchestrator"] = false, ["worker"] = false, ["verifier"] = false, ["reviewer"] = false }
+            };
+            orchestra.Store["providerPolicies"] = new JsonObject
+            {
+                ["claude"] = new JsonObject { ["minRemainingPercent"] = 20, ["alwaysApprove"] = true }
+            };
+            StepOutcomes.AppendStepOutcome(dir, new JsonObject
+            {
+                ["model"] = "backup-2", ["role"] = "Build", ["accepted"] = true
+            });
+
+            await orchestra.RefreshPlansAsync(force: true);
+
+            foreach (var snap in new[] { await orchestra.SnapshotAsync(), await orchestra.TickAsync() })
+            {
+                Assert.Equal(3, snap.Plans.Count);
+                Assert.Equal("Claude", Text(snap.Plans[0]["id"]));
+                // Snapshot plans are cloned so mutating them never mutates _plansLive.
+                snap.Plans[0]["leftPct"] = 1;
+                Assert.Equal(80, orchestra.PlansLive[0]!["leftPct"]!.GetValue<int>());
+
+                var claudeProvider = Assert.Single(snap.Providers, p => Text(p["id"]) == "claude");
+                Assert.Equal("saved", Text(claudeProvider["policySource"]));
+                Assert.True(claudeProvider["policy"]!["alwaysApprove"]!.GetValue<bool>());
+                Assert.Equal("ok", Text(claudeProvider["usagePolicy"]!["state"]));
+
+                var outcome = Assert.Single(snap.StepOutcomes);
+                Assert.Equal("backup-2", Text(outcome["model"]));
+                Assert.Equal(1, outcome["steps"]!.GetValue<int>());
+                Assert.Single((JsonArray)snap.AiUsage["stepOutcomes"]!);
+
+                // Current orchestratorId stays in LeadOrder even when marked notLead, while benched & other notLead stay out.
+                Assert.Contains("lead-current", snap.LeadOrder);
+                Assert.DoesNotContain("benched", snap.LeadOrder);
+                Assert.DoesNotContain("backup-6", snap.LeadOrder);
+
+                // LeadBackups excludes current lead, low-quota grok, notLead backup-6, and caps at 5.
+                Assert.Equal(5, snap.LeadBackups.Count);
+                Assert.DoesNotContain("lead-current", snap.LeadBackups);
+                Assert.DoesNotContain("low-backup", snap.LeadBackups);
+                Assert.DoesNotContain("backup-6", snap.LeadBackups);
+
+                var json = JsonSerializer.SerializeToNode(snap, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase })!.AsObject();
+                foreach (var key in new[] { "plans", "providers", "aiUsage", "stepOutcomes", "leadOrder", "leadBackups" })
+                    Assert.True(json.ContainsKey(key), $"Missing serialized key '{key}'.");
+            }
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
+    [Fact]
+    public async Task Invocation_ledger_records_lead_abort_and_worker_reconcile_into_ai_usage()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "planwharf-ledger-orch-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var live = new HashSet<int>();
+            var lead = new RecordingLeadAdapter();
+            var orchestra = Orchestrator.Create(new OrchestratorOptions
+            {
+                Dir = dir,
+                Phase2 = true,
+                SessionId = "ledger-session",
+                Now = () => "2026-01-01T00:00:00.000Z",
+                ReadPlan = _ => Task.FromResult(new NotebookPlan([new NotebookProject("alpha", "Alpha", dir,
+                    Revisions: [new NotebookRevision("Ship it", Id: "1")],
+                    Tasks: [new NotebookTask("job-alpha", "Build it", "Fixture", "running", "1", 2)])])),
+                Attempts = AttemptEngine.Create(Path.Combine(dir, "attempts")),
+                Models = FixtureModels(),
+                InspectFolder = _ => new JsonObject { ["git"] = false, ["dirty"] = new JsonArray(), ["fileCount"] = 0, ["names"] = new JsonArray() },
+                IsProcessAlive = pid => live.Contains(pid),
+                KillWorker = pid => live.Remove(pid),
+                SpawnWorker = _ => { live.Add(701); return new JsonObject { ["pid"] = 701 }; },
+                AskModel = lead
+            });
+            orchestra.Store["orchestratorId"] = "fixture";
+
+            var asked = await orchestra.AskAsync("How is alpha?", "alpha");
+            Assert.True(asked["ok"]!.GetValue<bool>());
+
+            // Hold a second ask open and cancel it so AbortAsk marks it BLOCKED in the ledger.
+            lead.Entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            lead.Pending = new TaskCompletionSource<OrchestratorLeadQuestions.LeadSpokenResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var inFlight = orchestra.AskAsync("Still there?", "alpha");
+            await lead.Entered.Task;
+            await orchestra.AbortAskAsync("alpha");
+            lead.Pending.TrySetResult(new OrchestratorLeadQuestions.LeadSpokenResponse(Answer: "late"));
+            var cancelled = await inFlight;
+            Assert.True(cancelled["cancelled"]!.GetValue<bool>());
+
+            var job = new JsonObject { ["id"] = "job-alpha", ["title"] = "Build it", ["detail"] = "Fixture", ["revision_id"] = "1", ["executionVersion"] = 2 };
+            var mega = orchestra.Bridge.Propose(
+                new JsonObject { ["project"] = new JsonObject { ["id"] = "alpha", ["name"] = "Alpha", ["folder"] = dir }, ["revisions"] = new JsonArray() },
+                job,
+                [Harness.Part()]);
+            orchestra.Bridge.Approve("alpha", Text(mega["id"]));
+            orchestra.Bridge.Advance(
+                new JsonObject { ["project"] = new JsonObject { ["id"] = "alpha", ["name"] = "Alpha", ["folder"] = dir }, ["revisions"] = new JsonArray() },
+                job,
+                [Harness.Part()]);
+
+            // Process exits while result file lacks STATUS: COMPLETE -> SnapshotAsync reconciles worker as BLOCKED.
+            live.Clear();
+            var snap = await orchestra.SnapshotAsync("alpha");
+            Assert.NotNull(orchestra.Ledger);
+            Assert.True(File.Exists(Path.Combine(dir, "invocations.jsonl")));
+            var orchRow = Assert.IsType<JsonObject>(Assert.Single((JsonArray)snap.AiUsage["orchestrator"]!));
+            Assert.Equal(2, orchRow["calls"]!.GetValue<int>());
+            Assert.Equal(1, orchRow["COMPLETE"]!.GetValue<int>());
+            Assert.Equal(1, orchRow["BLOCKED"]!.GetValue<int>());
+            var workerRow = Assert.IsType<JsonObject>(Assert.Single((JsonArray)snap.AiUsage["workers"]!));
+            Assert.Equal(1, workerRow["calls"]!.GetValue<int>());
+            Assert.Equal(1, workerRow["BLOCKED"]!.GetValue<int>());
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
+    [Fact]
+    public async Task Refresh_repositories_deduplicates_inflight_respects_poll_ms_and_handles_errors()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "planwharf-repo-refresh-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            File.WriteAllText(Path.Combine(dir, "README.md"), "# Repo\n");
+            var plan = new NotebookPlan([
+                new NotebookProject("alpha", "Alpha", dir, Github: "https://github.com/org/alpha"),
+                new NotebookProject("beta", "Beta", dir)
+            ]);
+            var gate = new TaskCompletionSource<RepositoryInfo>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var calls = 0;
+            var fail = false;
+            var pollMs = 60_000;
+
+            Orchestrator Build(int poll) => Orchestrator.Create(new OrchestratorOptions
+            {
+                Dir = dir,
+                Phase2 = true,
+                SessionId = "repo-session",
+                Now = () => "2026-01-01T00:00:00.000Z",
+                ReadPlan = _ => Task.FromResult(plan),
+                Attempts = AttemptEngine.Create(Path.Combine(dir, "attempts")),
+                Models = FixtureModels(),
+                RepositoryPollMs = poll,
+                InspectFolder = _ => new JsonObject { ["git"] = false, ["dirty"] = new JsonArray(), ["fileCount"] = 1, ["names"] = new JsonArray("README.md") },
+                ReadRepository = (_, _, _) =>
+                {
+                    Interlocked.Increment(ref calls);
+                    if (fail) return Task.FromException<RepositoryInfo>(new IOException("network down"));
+                    return gate.Task;
+                }
+            });
+
+            var orchestra = Build(pollMs);
+            var first = orchestra.RefreshRepositoriesAsync();
+            var second = orchestra.RefreshRepositoriesAsync();
+            // TickAsync triggers RefreshRepositoryMetadata through OrchestratorStateCollaborators and deduplicates on the same in-flight task.
+            await orchestra.TickAsync("alpha");
+            Assert.Equal(1, calls);
+
+            gate.SetResult(new RepositoryInfo(
+                CheckedAt: DateTimeOffset.UtcNow.ToString("O"),
+                Folder: dir,
+                Github: "https://github.com/org/alpha",
+                Comparison: new JsonObject { ["status"] = "in-sync", ["ahead"] = 0, ["behind"] = 0 }));
+            await Task.WhenAll(first, second);
+
+            var row = orchestra.EntryRow("alpha");
+            Assert.Equal("in-sync", Text(row["repository"]!["comparison"]!["status"]));
+            Assert.Equal(1, row["facts"]!["fileCount"]!.GetValue<int>());
+            Assert.Null(orchestra.EntryRow("beta")["repository"]);
+
+            // Subsequent refresh within RepositoryPollMs skips calling ReadRepository again.
+            await orchestra.RefreshRepositoriesAsync();
+            Assert.Equal(1, calls);
+
+            // With poll interval = 0, failures record fallback repository metadata without throwing.
+            var zeroPoll = Build(0);
+            fail = true;
+            await zeroPoll.RefreshRepositoriesAsync();
+            Assert.Equal(2, calls);
+            Assert.Equal("Repository refresh failed.", Text(zeroPoll.EntryRow("alpha")["repository"]!["error"]));
+            Assert.Equal("unknown", Text(zeroPoll.EntryRow("alpha")["repository"]!["comparison"]!["status"]));
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
+    [Fact]
+    public void Prepare_for_new_task_cancels_megatask_archives_checkpoint_and_resets_row()
+    {
+        using var world = new Harness(["alpha", "beta"]);
+        var orchestra = world.Orchestra;
+        var mega = world.StartWork("alpha");
+        var megaId = Text(mega["id"]);
+        var row = orchestra.EntryRow("alpha");
+        Assert.Equal(megaId, Text(row["megaTaskId"]));
+
+        var cpPath = Path.Combine(world.Dir, "checkpoints", "alpha.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(cpPath)!);
+        File.WriteAllText(cpPath, "{\"checkpoint\":true}");
+        row["checkpoint"] = new JsonObject { ["path"] = cpPath };
+        row["workerTail"] = "last log line";
+        row["authorizedSessionId"] = "prior-session";
+        row["plan"] = new JsonArray("step 1");
+        row["tried"] = new JsonArray("fixture");
+
+        orchestra.PrepareForNewTask("alpha");
+
+        Assert.Equal("CANCELLED", Text(orchestra.Bridge.Target("alpha", megaId)["status"]));
+        Assert.Contains(orchestra.Bridge.Data.Timeline.OfType<JsonObject>(),
+            e => Text(e["type"]) == "MEGATASK_CANCELLED" && Text(e["projectId"]) == "alpha");
+
+        var historyFiles = Directory.GetFiles(Path.Combine(world.Dir, "checkpoints", "history"), "alpha-*.json");
+        Assert.Single(historyFiles);
+        Assert.Equal("{\"checkpoint\":true}", File.ReadAllText(historyFiles[0]));
+
+        var workerHistory = Assert.IsType<JsonArray>(orchestra.Store["workerHistory"]);
+        var historyEntry = Assert.IsType<JsonObject>(Assert.Single(workerHistory));
+        Assert.Equal("alpha", Text(historyEntry["id"]));
+        Assert.Equal("checkpointed", Text(historyEntry["status"]));
+        Assert.Equal("last log line", Text(historyEntry["workerTail"]));
+        Assert.Equal("prior-session", Text(historyEntry["sessionId"]));
+        Assert.False(historyEntry["dispatch"]![0]!["alive"]!.GetValue<bool>());
+
+        Assert.Null(orchestra.Options.Attempts!.GetActiveAttempt(new JsonObject { ["projectId"] = "alpha" }));
+
+        Assert.Equal("needs_approval", Text(row["status"]));
+        Assert.False(row["approved"]!.GetValue<bool>());
+        Assert.True(row["holdApproval"]!.GetValue<bool>());
+        Assert.Equal(orchestra.SessionId, Text(row["authorizedSessionId"]));
+        Assert.False(row["resumeRequested"]!.GetValue<bool>());
+        Assert.Null(row["checkpoint"]);
+        Assert.Empty((JsonArray)row["dispatch"]!);
+        Assert.Empty((JsonArray)row["plan"]!);
+        Assert.Empty((JsonArray)row["tried"]!);
+        Assert.Null(row["jobId"]);
+        Assert.Null(row["jobFingerprint"]);
+        Assert.Null(row["attemptId"]);
+        Assert.Null(row["modelId"]);
+        Assert.Null(row["workerPid"]);
+        Assert.False(row["workerAlive"]!.GetValue<bool>());
+        Assert.Null(row["workerLog"]);
+        Assert.Null(row["resultPath"]);
+        Assert.Equal("", Text(row["workerTail"]));
+
+        var persisted = JsonNode.Parse(File.ReadAllText(Path.Combine(world.Dir, "orchestrator.json")))!;
+        Assert.Equal("needs_approval", Text(persisted["projects"]!["alpha"]!["status"]));
+
+        // Complete MegaTasks are never cancelled on PrepareForNewTask.
+        var betaMega = orchestra.Bridge.Propose(world.Item("beta"), world.Job("beta"), [Harness.Part()]);
+        var betaId = Text(betaMega["id"]);
+        betaMega["status"] = "COMPLETE";
+        orchestra.EntryRow("beta")["megaTaskId"] = betaId;
+        orchestra.PrepareForNewTask("beta");
+        Assert.Equal("COMPLETE", Text(orchestra.Bridge.Target("beta", betaId)["status"]));
+    }
+
+    [Fact]
+    public async Task Supervisor_ledger_invocation_survives_chat_abort_and_records_under_supervisors()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "planwharf-sup-ledger-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var lead = new RecordingLeadAdapter
+            {
+                Entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+                Pending = new TaskCompletionSource<OrchestratorLeadQuestions.LeadSpokenResponse>(TaskCreationOptions.RunContinuationsAsynchronously)
+            };
+            var models = new JsonArray(new JsonObject
+            {
+                ["id"] = "sup-model", ["provider"] = "codex", ["cli"] = "gpt-5.4", ["label"] = "Sup",
+                ["enabled"] = true, ["available"] = true, ["cost"] = 1, ["limit"] = 100,
+                ["roles"] = new JsonObject { ["supervisor"] = true }
+            });
+            var orchestra = Orchestrator.Create(new OrchestratorOptions
+            {
+                Dir = dir,
+                Phase2 = true,
+                SessionId = "sup-session",
+                Now = () => "2026-01-01T00:00:00.000Z",
+                ReadPlan = _ => Task.FromResult(new NotebookPlan([new NotebookProject("alpha", "Alpha", dir)])),
+                Attempts = AttemptEngine.Create(Path.Combine(dir, "attempts")),
+                Models = models,
+                AskModel = lead
+            });
+
+            var reviewTask = orchestra.Options.AskModel!.AskModelAsync(new OrchestratorLeadQuestions.LeadAskInvocation(
+                Question: "Review status",
+                Model: new OrchestratorLeadQuestions.Model((JsonObject)orchestra.Roster()[0]!),
+                ProjectId: "alpha",
+                AskKey: null,
+                Folder: null,
+                Github: null,
+                State: new JsonObject { ["facts"] = new JsonObject { ["megaTaskId"] = "MT-9" } },
+                AllowActions: false,
+                Purpose: "supervisor")).AsTask();
+            await lead.Entered.Task;
+
+            // Aborting chat for alpha must not mark an active supervisor invocation as BLOCKED.
+            await orchestra.AbortAskAsync("alpha");
+            lead.Pending.TrySetResult(new OrchestratorLeadQuestions.LeadSpokenResponse(
+                Answer: "Looks healthy.",
+                ProcessExit: 0,
+                Tokens: new JsonObject { ["input"] = 10, ["output"] = 5 }));
+            await reviewTask;
+
+            var aiUsage = orchestra.AiUsage();
+            var supRow = Assert.IsType<JsonObject>(Assert.Single((JsonArray)aiUsage["supervisors"]!));
+            Assert.Equal(1, supRow["calls"]!.GetValue<int>());
+            Assert.Equal(1, supRow["COMPLETE"]!.GetValue<int>());
+            Assert.Equal(0, supRow["BLOCKED"]!.GetValue<int>());
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
+    [Fact]
+    public async Task Snapshot_enrich_respects_project_own_team_when_project_id_is_passed()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "planwharf-own-team-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var providers = new JsonArray(new JsonObject
+            {
+                ["id"] = "codex", ["label"] = "ChatGPT", ["adapter"] = "codex", ["quotaPoolId"] = "ChatGPT", ["enabled"] = true,
+                ["models"] = new JsonArray(
+                    new JsonObject { ["id"] = "lead-a", ["cli"] = "gpt-5.4", ["label"] = "GPT 5.4", ["kind"] = "premium", ["enabled"] = true },
+                    new JsonObject { ["id"] = "lead-b", ["cli"] = "gpt-5.3", ["label"] = "GPT 5.3", ["kind"] = "default", ["enabled"] = true })
+            });
+            var orchestra = Orchestrator.Create(new OrchestratorOptions
+            {
+                Dir = dir,
+                Phase2 = true,
+                SessionId = "own-team-session",
+                Now = () => "2026-01-01T00:00:00.000Z",
+                ReadPlan = _ => Task.FromResult(new NotebookPlan([new NotebookProject("alpha", "Alpha", dir)])),
+                Attempts = AttemptEngine.Create(Path.Combine(dir, "attempts")),
+                Providers = providers
+            });
+            await orchestra.SetOrchestratorAsync("lead-a");
+            await orchestra.SetOrchestratorAsync("lead-b", "alpha");
+            await orchestra.SetLeadAllowedAsync("lead-a", false, "alpha");
+
+            var sharedSnap = await orchestra.SnapshotAsync();
+            Assert.Contains("lead-a", sharedSnap.LeadOrder);
+
+            var alphaSnap = await orchestra.SnapshotAsync("alpha");
+            Assert.Equal("alpha", alphaSnap.TeamProjectId);
+            Assert.DoesNotContain("lead-a", alphaSnap.LeadOrder);
+            Assert.Contains("lead-b", alphaSnap.LeadOrder);
+            Assert.DoesNotContain("lead-b", alphaSnap.LeadBackups);
+            Assert.DoesNotContain("lead-a", alphaSnap.LeadBackups);
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
+    [Fact]
+    public async Task Refresh_repositories_honors_cancellation_and_skips_inspect_without_folder()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "planwharf-repo-cancel-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var inspectCalls = 0;
+            var gate = new TaskCompletionSource<RepositoryInfo>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var orchestra = Orchestrator.Create(new OrchestratorOptions
+            {
+                Dir = dir,
+                Phase2 = true,
+                SessionId = "repo-cancel-session",
+                Now = () => "2026-01-01T00:00:00.000Z",
+                ReadPlan = _ => Task.FromResult(new NotebookPlan([new NotebookProject("alpha", "Alpha", null, Github: "https://github.com/org/alpha")])),
+                Attempts = AttemptEngine.Create(Path.Combine(dir, "attempts")),
+                Models = FixtureModels(),
+                RepositoryPollMs = 0,
+                InspectFolder = _ => { inspectCalls++; return new JsonObject(); },
+                ReadRepository = (_, _, ct) =>
+                {
+                    ct.Register(() => gate.TrySetCanceled(ct));
+                    return gate.Task;
+                }
+            });
+
+            using var cts = new CancellationTokenSource();
+            var refresh = orchestra.RefreshRepositoriesAsync(cts.Token);
+            cts.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => refresh);
+            Assert.Equal(0, inspectCalls);
+
+            // Next call creates a fresh pending task and succeeds without inspecting a null folder.
+            gate = new TaskCompletionSource<RepositoryInfo>(TaskCreationOptions.RunContinuationsAsynchronously);
+            gate.SetResult(new RepositoryInfo(CheckedAt: "2026-01-01T00:00:00.000Z", Folder: null, Github: "https://github.com/org/alpha"));
+            await orchestra.RefreshRepositoriesAsync();
+            Assert.Equal(0, inspectCalls);
+            Assert.Null(orchestra.EntryRow("alpha")["facts"]);
+            Assert.Equal("https://github.com/org/alpha", Text(orchestra.EntryRow("alpha")["repository"]!["github"]));
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
+    [Fact]
+    public void Prepare_for_new_task_handles_idle_project_without_checkpoint_or_dispatch()
+    {
+        using var world = new Harness(["alpha"]);
+        var orchestra = world.Orchestra;
+        var row = orchestra.EntryRow("alpha");
+        row["status"] = "idle";
+        row["approved"] = true;
+
+        orchestra.PrepareForNewTask("alpha");
+
+        Assert.Equal("needs_approval", Text(row["status"]));
+        Assert.False(row["approved"]!.GetValue<bool>());
+        Assert.Empty(orchestra.Store["workerHistory"] as JsonArray ?? []);
+        Assert.ThrowsAny<ArgumentException>(() => orchestra.PrepareForNewTask(" "));
     }
 }
