@@ -30,8 +30,7 @@ public static partial class EngineRoutes
             var (path, query) = Split(request.Path);
             if (Routes.TryGetValue(method + " " + path, out var handler))
             {
-                if (!ReferenceEquals(handler, (RouteHandler)NotPorted)
-                    && path.StartsWith("/api/orchestrator/", StringComparison.Ordinal)
+                if (path.StartsWith("/api/orchestrator/", StringComparison.Ordinal)
                     && path is not ("/api/orchestrator/propose" or "/api/orchestrator/start"))
                 {
                     var syncAccounts = method == "POST" && !IsStopOrAbort(path);
@@ -59,47 +58,17 @@ public static partial class EngineRoutes
 
     internal static IReadOnlyDictionary<string, RouteHandler> Table => Routes;
 
-    // Declared before Routes: Build() reads this array, and static fields run in source order.
-    // Routes whose JavaScript glue belongs to sheet part 3 (commit and push, PR panel, updates,
-    // app windows, quit, heartbeat, static pages, OS open).
-    internal static readonly string[] SheetParts2And3 =
-    [
-        "POST /api/repository/commit",
-        "GET /api/prs",
-        "POST /api/prs/fix",
-        "POST /api/prs/fix/stop",
-        "GET /api/app/updates",
-        "POST /api/app/updates/check",
-        "POST /api/app/updates/install",
-        "GET /api/app",
-        "POST /api/app/heartbeat",
-        "POST /api/app/quit",
-        "POST /api/planwharf/window",
-        "POST /api/orchestrator/window",
-        "POST /api/open",
-        "POST /api/skills/open",
-        "GET /",
-        "GET /advanced",
-        "GET /index.html",
-        "GET /orchestrator.html",
-        "GET /chat.css",
-        "GET /chat-ui.js",
-        "GET /work-summary.js",
-        "GET /icon.svg",
-        "GET /ship.svg"
-    ];
-
     static readonly Dictionary<string, RouteHandler> Routes = Build();
 
-    // Implemented by EngineRoutes.Team.cs and EngineRoutes.Projects.cs. Missing implementations are no-ops.
+    // Implemented by EngineRoutes.Team.cs, EngineRoutes.Projects.cs, EngineRoutes.PullRequests.cs and EngineRoutes.App.cs.
     static partial void AddTeamRoutes(IDictionary<string, RouteHandler> table);
     static partial void AddProjectRoutes(IDictionary<string, RouteHandler> table);
+    static partial void AddPullRequestRoutes(IDictionary<string, RouteHandler> table);
+    static partial void AddAppRoutes(IDictionary<string, RouteHandler> table);
 
     static Dictionary<string, RouteHandler> Build()
     {
         var table = new Dictionary<string, RouteHandler>(StringComparer.Ordinal);
-        // Sheet part 3 owns the glue for these routes. Never invent a success for them.
-        foreach (var key in SheetParts2And3) table[key] = NotPorted;
         table["POST /api/focus"] = Focus;
         table["GET /api/decisions"] = Decisions;
         table["POST /api/decisions/answer"] = AnswerDecision;
@@ -130,13 +99,10 @@ public static partial class EngineRoutes
         table["POST /api/project-home"] = ProjectHome;
         AddTeamRoutes(table);
         AddProjectRoutes(table);
+        AddRepositoryRoutes(table);
+        AddPullRequestRoutes(table);
+        AddAppRoutes(table);
         return table;
-    }
-
-    static Task<EngineReply> NotPorted(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
-    {
-        var (path, _) = Split(request.Path);
-        return Task.FromResult(services.NotPorted(request.Method ?? "", path));
     }
 
     static async Task<EngineReply> Focus(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken ct)

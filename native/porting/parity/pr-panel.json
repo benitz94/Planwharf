@@ -1,0 +1,556 @@
+[
+  {
+    "fn": "checkState",
+    "args": [],
+    "result": "running"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      null
+    ],
+    "result": "running"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {}
+    ],
+    "result": "running"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": null,
+        "status": null,
+        "state": null
+      }
+    ],
+    "result": "running"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": "",
+        "status": "",
+        "state": ""
+      }
+    ],
+    "result": "running"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      false
+    ],
+    "result": "running"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      "SUCCESS"
+    ],
+    "result": "running"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": "SUCCESS"
+      }
+    ],
+    "result": "green"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": "NEUTRAL"
+      }
+    ],
+    "result": "green"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": "SKIPPED"
+      }
+    ],
+    "result": "green"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": "success",
+        "status": "COMPLETED"
+      }
+    ],
+    "result": "green"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": "Neutral"
+      }
+    ],
+    "result": "green"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": "sKiPpEd"
+      }
+    ],
+    "result": "green"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": "CANCELLED"
+      }
+    ],
+    "result": "cancelled"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": "STARTUP_FAILURE"
+      }
+    ],
+    "result": "cancelled"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": "cancelled"
+      }
+    ],
+    "result": "cancelled"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": "Startup_Failure"
+      }
+    ],
+    "result": "cancelled"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": "FAILURE"
+      }
+    ],
+    "result": "red"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": "TIMED_OUT"
+      }
+    ],
+    "result": "red"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": "ACTION_REQUIRED"
+      }
+    ],
+    "result": "red"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": "ERROR"
+      }
+    ],
+    "result": "red"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": "failure",
+        "status": "completed"
+      }
+    ],
+    "result": "red"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": "Timed_Out"
+      }
+    ],
+    "result": "red"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": "Action_Required"
+      }
+    ],
+    "result": "red"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": "error"
+      }
+    ],
+    "result": "red"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": "",
+        "status": "IN_PROGRESS"
+      }
+    ],
+    "result": "running"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": "",
+        "status": "QUEUED"
+      }
+    ],
+    "result": "running"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": "",
+        "status": "PENDING"
+      }
+    ],
+    "result": "running"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": "",
+        "status": "WAITING"
+      }
+    ],
+    "result": "running"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": "",
+        "status": "REQUESTED"
+      }
+    ],
+    "result": "running"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": "",
+        "status": "EXPECTED"
+      }
+    ],
+    "result": "running"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "status": "in_progress"
+      }
+    ],
+    "result": "running"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "status": "Queued"
+      }
+    ],
+    "result": "running"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "status": "Pending"
+      }
+    ],
+    "result": "running"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "status": "waiting"
+      }
+    ],
+    "result": "running"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "status": "Requested"
+      }
+    ],
+    "result": "running"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "status": "expected"
+      }
+    ],
+    "result": "running"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": "PENDING"
+      }
+    ],
+    "result": "running"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": "EXPECTED"
+      }
+    ],
+    "result": "running"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": "pending"
+      }
+    ],
+    "result": "running"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": "Expected"
+      }
+    ],
+    "result": "running"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": "UNKNOWN_CONCLUSION",
+        "status": "COMPLETED"
+      }
+    ],
+    "result": "running"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "state": "SUCCESS"
+      }
+    ],
+    "result": "green"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "state": "success"
+      }
+    ],
+    "result": "green"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "state": "FAILURE"
+      }
+    ],
+    "result": "red"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "state": "ERROR"
+      }
+    ],
+    "result": "red"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "state": "PENDING"
+      }
+    ],
+    "result": "running"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "state": "EXPECTED"
+      }
+    ],
+    "result": "running"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "state": "Mixed_Case_Unknown"
+      }
+    ],
+    "result": "running"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": "",
+        "state": "SUCCESS"
+      }
+    ],
+    "result": "green"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": null,
+        "state": "FAILURE"
+      }
+    ],
+    "result": "red"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": "",
+        "state": "error"
+      }
+    ],
+    "result": "red"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": "",
+        "state": "Cancelled"
+      }
+    ],
+    "result": "cancelled"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": "FAILURE",
+        "state": "SUCCESS"
+      }
+    ],
+    "result": "red"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": "SUCCESS",
+        "state": "FAILURE"
+      }
+    ],
+    "result": "green"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "conclusion": "CANCELLED",
+        "state": "ERROR"
+      }
+    ],
+    "result": "cancelled"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "name": "build",
+        "conclusion": "FAILURE",
+        "status": "COMPLETED"
+      }
+    ],
+    "result": "red"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "name": "lint",
+        "conclusion": "",
+        "status": "IN_PROGRESS"
+      }
+    ],
+    "result": "running"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "context": "ci/circleci",
+        "state": "PENDING"
+      }
+    ],
+    "result": "running"
+  },
+  {
+    "fn": "checkState",
+    "args": [
+      {
+        "context": "ci/circleci",
+        "state": "success"
+      }
+    ],
+    "result": "green"
+  }
+]

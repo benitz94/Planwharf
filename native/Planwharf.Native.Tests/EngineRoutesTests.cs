@@ -16,8 +16,34 @@ public sealed class EngineRoutesTests
         Assert.Contains("POST /api/focus", EngineRoutes.Table.Keys);
         Assert.Contains("POST /api/orchestrator/ask", EngineRoutes.Table.Keys);
         Assert.Contains("GET /api/plan", EngineRoutes.Table.Keys);
-        Assert.Contains("GET /api/prs", EngineRoutes.SheetParts2And3);
-        Assert.DoesNotContain("GET /api/plan", EngineRoutes.SheetParts2And3);
+        string[] part3Routes =
+        [
+            "POST /api/repository/commit",
+            "GET /api/prs",
+            "POST /api/prs/fix",
+            "POST /api/prs/fix/stop",
+            "GET /api/app/updates",
+            "POST /api/app/updates/check",
+            "POST /api/app/updates/install",
+            "GET /api/app",
+            "POST /api/app/heartbeat",
+            "POST /api/app/quit",
+            "POST /api/planwharf/window",
+            "POST /api/orchestrator/window",
+            "POST /api/open",
+            "POST /api/skills/open",
+            "GET /",
+            "GET /advanced",
+            "GET /index.html",
+            "GET /orchestrator.html",
+            "GET /chat.css",
+            "GET /chat-ui.js",
+            "GET /work-summary.js",
+            "GET /icon.svg",
+            "GET /ship.svg"
+        ];
+        foreach (var route in part3Routes)
+            Assert.Contains(route, EngineRoutes.Table.Keys);
         Assert.DoesNotContain(EngineRoutes.Table.Keys, key => key.Contains('?', StringComparison.Ordinal));
     }
 
@@ -35,13 +61,42 @@ public sealed class EngineRoutesTests
     }
 
     [Fact]
-    public async Task Not_ported_route_names_itself()
+    public async Task No_route_in_table_uses_NotPorted()
     {
-        using var world = new World();
-        var reply = await world.Send("GET", "/api/prs");
-        Assert.Equal(501, reply.StatusCode);
-        Assert.Contains("GET /api/prs", reply.Body, StringComparison.Ordinal);
-        Assert.DoesNotContain("\"ok\":true", reply.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            EngineRoutes.Table.Values,
+            handler => handler.Method.Name.Contains("NotPorted", StringComparison.Ordinal));
+
+        using var world = new World { Models = new FakeModels(), AppRoot = Path.Combine(Path.GetTempPath(), "pw-routes-app-" + Guid.NewGuid().ToString("N")) };
+        Directory.CreateDirectory(world.AppRoot);
+        foreach (var file in new[] { "chat.html", "chat.css", "chat-ui.js", "work-summary.js", "icon.svg", "ship.svg" })
+            File.WriteAllText(Path.Combine(world.AppRoot, file), "asset:" + file);
+        world.WriteNotebook();
+        EngineRoutes.PullCommand.Value = (_, _, _) => Task.FromResult(new PrCommandResult(0, "[]", ""));
+        EngineRoutes.StatusPages.Value = _ => Task.FromResult<IReadOnlyList<StatusPageRecord>>([]);
+        EngineRoutes.PhoneFetch.Value = (_, _) => Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK));
+        EngineRoutes.UpdateCheck.Value = _ => Task.FromResult<NativeRelease?>(null);
+        EngineRoutes.OpenTarget.Value = (_, _) => { };
+        try
+        {
+            foreach (var key in EngineRoutes.Table.Keys)
+            {
+                var parts = key.Split(' ', 2);
+                var body = parts[0] == "POST" ? "{}" : null;
+                var reply = await world.Send(parts[0], parts[1], body);
+                Assert.True(reply.StatusCode != 501, $"Route {key} unexpectedly returned 501: {reply.Body}");
+            }
+            Assert.Equal(0, world.NotPortedCalls);
+        }
+        finally
+        {
+            EngineRoutes.PullCommand.Value = null;
+            EngineRoutes.StatusPages.Value = null;
+            EngineRoutes.PhoneFetch.Value = null;
+            EngineRoutes.UpdateCheck.Value = null;
+            EngineRoutes.OpenTarget.Value = null;
+            try { Directory.Delete(world.AppRoot, true); } catch { }
+        }
     }
 
     [Fact]
@@ -814,6 +869,445 @@ public sealed class EngineRoutesTests
         Assert.NotEqual(firstTaskId, nextTasks[1]!["id"]!.GetValue<string>());
     }
 
+    [Fact]
+    public async Task Prs_get_handles_missing_project_missing_folder_and_panel_params()
+    {
+        using var world = new World();
+        world.WriteNotebook();
+
+        var missing = await world.Send("GET", "/api/prs?projectId=unknown");
+        Assert.Equal(404, missing.StatusCode);
+        Assert.Contains("Project not found.", missing.Body, StringComparison.Ordinal);
+
+        var noFolderPlan = new JsonObject
+        {
+            ["schema"] = 2,
+            ["projects"] = new JsonArray(new JsonObject
+            {
+                ["schema"] = 1,
+                ["project"] = new JsonObject { ["id"] = "empty", ["name"] = "Empty" },
+                ["revisions"] = new JsonArray(new JsonObject
+                {
+                    ["id"] = 1, ["mode"] = "manual", ["title"] = "T",
+                    ["createdAt"] = "2026-01-01T00:00:00.000Z", ["direction"] = "D",
+                    ["state"] = "open", ["closed"] = new JsonArray(), ["open"] = new JsonArray()
+                }),
+                ["tasks"] = new JsonArray()
+            })
+        };
+        await File.WriteAllTextAsync(world.PlanFile, noFolderPlan.ToJsonString());
+        var noFolder = await world.Send("GET", "/api/prs?projectId=empty");
+        Assert.Equal(200, noFolder.StatusCode);
+        var noFolderJson = JsonNode.Parse(noFolder.Body)!.AsObject();
+        Assert.False(noFolderJson["ok"]!.GetValue<bool>());
+        Assert.Equal("This project has no folder yet. Set it in Settings.", noFolderJson["reason"]!.GetValue<string>());
+
+        world.WriteNotebook();
+        var calls = new List<string[]>();
+        EngineRoutes.PullCommand.Value = (_, _, args) =>
+        {
+            calls.Add(args);
+            if (args[0] == "run") return Task.FromResult(new PrCommandResult(0, "[]", ""));
+            var stateArg = args[3];
+            var rows = stateArg == "open"
+                ? """[{"number":7,"title":"Fix bugs","headRefName":"feat/bugs","state":"OPEN","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T01:00:00Z","mergeable":"MERGEABLE","statusCheckRollup":[],"url":"https://github.com/o/r/pull/7","author":{"login":"u"},"body":"Opened by Planwharf"}]"""
+                : "[]";
+            return Task.FromResult(new PrCommandResult(0, rows, ""));
+        };
+        try
+        {
+            var reply = await world.Send("GET", "/api/prs?projectId=alpha&state=open&author=planwharf&offset=0");
+            Assert.Equal(200, reply.StatusCode);
+            var json = JsonNode.Parse(reply.Body)!.AsObject();
+            Assert.True(json["ok"]!.GetValue<bool>());
+            Assert.Equal("open", json["state"]!.GetValue<string>());
+            Assert.Equal("planwharf", json["author"]!.GetValue<string>());
+            var items = json["items"]!.AsArray();
+            Assert.Single(items);
+            Assert.Equal(7, items[0]!["number"]!.GetValue<int>());
+            Assert.Equal(4, calls.Count);
+        }
+        finally { EngineRoutes.PullCommand.Value = null; }
+    }
+
+    [Fact]
+    public async Task Pr_fix_and_stop_validate_and_return_200_or_409()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var world = new World
+        {
+            RunCommandOverride = async (_, _, _) =>
+            {
+                await gate.Task;
+                return new JsonObject { ["status"] = 1, ["stdout"] = "", ["stderr"] = "stopped" };
+            }
+        };
+        world.WriteNotebook();
+
+        var badStop = await world.Send("POST", "/api/prs/fix/stop", """{"projectId":"alpha","number":1.5}""");
+        Assert.Equal(400, badStop.StatusCode);
+        Assert.Contains("Project and pull request number required.", badStop.Body, StringComparison.Ordinal);
+
+        var noRunningStop = await world.Send("POST", "/api/prs/fix/stop", """{"projectId":"alpha","number":9}""");
+        Assert.Equal(409, noRunningStop.StatusCode);
+
+        var badFix = await world.Send("POST", "/api/prs/fix", """{"projectId":"alpha","number":1.5}""");
+        Assert.Equal(409, badFix.StatusCode);
+        Assert.False(JsonNode.Parse(badFix.Body)!["ok"]!.GetValue<bool>());
+
+        var started = await world.Send("POST", "/api/prs/fix", """{"projectId":"alpha","number":12}""");
+        Assert.Equal(200, started.StatusCode);
+        Assert.True(JsonNode.Parse(started.Body)!["started"]!.GetValue<bool>());
+
+        var stopped = await world.Send("POST", "/api/prs/fix/stop", """{"projectId":"alpha","number":12}""");
+        Assert.Equal(200, stopped.StatusCode);
+        Assert.True(JsonNode.Parse(stopped.Body)!["ok"]!.GetValue<bool>());
+
+        gate.TrySetResult();
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline)
+        {
+            var ctx = world.Orchestrator.PullRequestContext("alpha");
+            if ((ctx["fixing"] as JsonArray)?.Count == 0) break;
+            await Task.Delay(20);
+        }
+    }
+
+    [Fact]
+    public async Task Repository_commit_route_dispatches_through_engine_routes()
+    {
+        using var world = new World();
+        world.WriteNotebook();
+        var missing = await world.Send("POST", "/api/repository/commit", """{"projectId":"alpha","message":""}""");
+        Assert.Equal(400, missing.StatusCode);
+        Assert.Contains("Write a commit message.", missing.Body, StringComparison.Ordinal);
+
+        EngineRoutes.CommitGitCommand.Value = (args, _) => Task.FromResult(args[0] switch
+        {
+            "rev-parse" when args[1] == "--is-inside-work-tree" => new ProcessResult(0, "true\n", ""),
+            "rev-parse" when args[1] == "--abbrev-ref" => new ProcessResult(0, "topic\n", ""),
+            "status" => new ProcessResult(0, " M file.txt\n", ""),
+            "add" => new ProcessResult(0, "", ""),
+            "commit" => new ProcessResult(0, "", ""),
+            "rev-parse" when args[1] == "--short" => new ProcessResult(0, "def5678\n", ""),
+            _ => new ProcessResult(1, "", "unexpected")
+        });
+        try
+        {
+            var committed = await world.Send("POST", "/api/repository/commit", """{"projectId":"alpha","message":"Commit via dispatch","push":false}""");
+            Assert.Equal(200, committed.StatusCode);
+            var json = JsonNode.Parse(committed.Body)!.AsObject();
+            Assert.True(json["ok"]!.GetValue<bool>());
+            Assert.Equal("def5678", json["commit"]!.GetValue<string>());
+            Assert.Equal("topic", json["branch"]!.GetValue<string>());
+            Assert.False(json["pushed"]!.GetValue<bool>());
+        }
+        finally { EngineRoutes.CommitGitCommand.Value = null; }
+    }
+
+    [Fact]
+    public async Task Open_and_skills_open_validate_and_invoke_os_open_seam()
+    {
+        using var world = new World();
+        var notebook = new JsonObject
+        {
+            ["schema"] = 2,
+            ["projects"] = new JsonArray(
+                new JsonObject
+                {
+                    ["schema"] = 1,
+                    ["project"] = new JsonObject
+                    {
+                        ["id"] = "alpha",
+                        ["name"] = "Alpha",
+                        ["folder"] = world.Dir,
+                        ["github"] = "https://github.com/owner/repo"
+                    },
+                    ["revisions"] = new JsonArray(new JsonObject
+                    {
+                        ["id"] = 1, ["mode"] = "manual", ["title"] = "T",
+                        ["createdAt"] = "2026-01-01T00:00:00.000Z", ["direction"] = "D",
+                        ["state"] = "open", ["closed"] = new JsonArray(), ["open"] = new JsonArray()
+                    }),
+                    ["tasks"] = new JsonArray()
+                },
+                new JsonObject
+                {
+                    ["schema"] = 1,
+                    ["project"] = new JsonObject { ["id"] = "empty", ["name"] = "Empty" },
+                    ["revisions"] = new JsonArray(new JsonObject
+                    {
+                        ["id"] = 1, ["mode"] = "manual", ["title"] = "T",
+                        ["createdAt"] = "2026-01-01T00:00:00.000Z", ["direction"] = "D",
+                        ["state"] = "open", ["closed"] = new JsonArray(), ["open"] = new JsonArray()
+                    }),
+                    ["tasks"] = new JsonArray()
+                },
+                new JsonObject
+                {
+                    ["schema"] = 1,
+                    ["project"] = new JsonObject
+                    {
+                        ["id"] = "broken",
+                        ["name"] = "Broken",
+                        ["folder"] = Path.Combine(world.Dir, "missing-folder"),
+                        ["github"] = "https://github.com/owner/repo"
+                    },
+                    ["revisions"] = new JsonArray(new JsonObject
+                    {
+                        ["id"] = 1, ["mode"] = "manual", ["title"] = "T",
+                        ["createdAt"] = "2026-01-01T00:00:00.000Z", ["direction"] = "D",
+                        ["state"] = "open", ["closed"] = new JsonArray(), ["open"] = new JsonArray()
+                    }),
+                    ["tasks"] = new JsonArray()
+                })
+        };
+        await File.WriteAllTextAsync(world.PlanFile, notebook.ToJsonString());
+
+        var badTarget = await world.Send("POST", "/api/open", """{"projectId":"alpha","target":"ftp"}""");
+        Assert.Equal(400, badTarget.StatusCode);
+        Assert.Contains("Invalid data.", badTarget.Body, StringComparison.Ordinal);
+
+        var missingProj = await world.Send("POST", "/api/open", """{"projectId":"missing","target":"folder"}""");
+        Assert.Equal(400, missingProj.StatusCode);
+        Assert.Contains("Project not found.", missingProj.Body, StringComparison.Ordinal);
+
+        var noFolder = await world.Send("POST", "/api/open", """{"projectId":"empty","target":"folder"}""");
+        Assert.Equal(400, noFolder.StatusCode);
+        Assert.Contains("No folder for this project.", noFolder.Body, StringComparison.Ordinal);
+
+        var missingFolder = await world.Send("POST", "/api/open", """{"projectId":"broken","target":"folder"}""");
+        Assert.Equal(400, missingFolder.StatusCode);
+        Assert.Contains("Folder not found.", missingFolder.Body, StringComparison.Ordinal);
+
+        var noGithub = await world.Send("POST", "/api/open", """{"projectId":"empty","target":"github"}""");
+        Assert.Equal(400, noGithub.StatusCode);
+        Assert.Contains("No GitHub for this project.", noGithub.Body, StringComparison.Ordinal);
+
+        var opened = new List<(string Kind, string Target)>();
+        Directory.CreateDirectory(Path.Combine(world.Dir, ".codex"));
+        EngineRoutes.OpenTarget.Value = (kind, target) => opened.Add((kind, target));
+        EngineRoutes.SkillsHome.Value = world.Dir;
+        try
+        {
+            var openFolder = await world.Send("POST", "/api/open", """{"projectId":"alpha","target":"folder"}""");
+            Assert.Equal(200, openFolder.StatusCode);
+            Assert.True(JsonNode.Parse(openFolder.Body)!["ok"]!.GetValue<bool>());
+
+            var openGithub = await world.Send("POST", "/api/open", """{"projectId":"alpha","target":"github"}""");
+            Assert.Equal(200, openGithub.StatusCode);
+            Assert.True(JsonNode.Parse(openGithub.Body)!["ok"]!.GetValue<bool>());
+
+            var missingSkill = await world.Send("POST", "/api/skills/open", """{"cli":"claude","what":"settings"}""");
+            Assert.Equal(404, missingSkill.StatusCode);
+            Assert.Contains("Nothing to open there.", missingSkill.Body, StringComparison.Ordinal);
+
+            var openSkills = await world.Send("POST", "/api/skills/open", """{"cli":"claude","what":"skills"}""");
+            Assert.Equal(200, openSkills.StatusCode);
+            var skillsJson = JsonNode.Parse(openSkills.Body)!.AsObject();
+            Assert.True(skillsJson["ok"]!.GetValue<bool>());
+            Assert.True(Directory.Exists(skillsJson["path"]!.GetValue<string>()));
+
+            var openInst = await world.Send("POST", "/api/skills/open", """{"cli":"codex","what":"instructions"}""");
+            Assert.Equal(200, openInst.StatusCode);
+            var instJson = JsonNode.Parse(openInst.Body)!.AsObject();
+            Assert.True(File.Exists(instJson["path"]!.GetValue<string>()));
+
+            Assert.Equal(4, opened.Count);
+            Assert.Equal(("folder", world.Dir), opened[0]);
+            Assert.Equal(("url", "https://github.com/owner/repo"), opened[1]);
+            Assert.Equal("folder", opened[2].Kind);
+            Assert.Equal("text", opened[3].Kind);
+        }
+        finally
+        {
+            EngineRoutes.OpenTarget.Value = null;
+            EngineRoutes.SkillsHome.Value = null;
+        }
+    }
+
+    [Fact]
+    public async Task App_info_heartbeat_quit_and_windows_follow_app_side_contract()
+    {
+        using var world = new World { AppVersion = "v1.2.3" };
+        var app = await world.Send("GET", "/api/app");
+        Assert.Equal(200, app.StatusCode);
+        var appJson = JsonNode.Parse(app.Body)!.AsObject();
+        Assert.Equal("v1.2.3", appJson["version"]!.GetValue<string>());
+        Assert.Equal(Path.GetFullPath(world.PlanFile), appJson["planFile"]!.GetValue<string>());
+        Assert.Equal(Path.GetFullPath(world.AttemptsFolder), appJson["attemptsDir"]!.GetValue<string>());
+        Assert.Equal(Environment.ProcessId, appJson["pid"]!.GetValue<int>());
+        Assert.Empty(appJson["views"]!.AsObject());
+
+        var badHeartbeat = await world.Send("POST", "/api/app/heartbeat", """{"view":"other","id":"1"}""");
+        Assert.Equal(400, badHeartbeat.StatusCode);
+        Assert.Contains("Invalid view.", badHeartbeat.Body, StringComparison.Ordinal);
+
+        var longId = new string('x', 101);
+        var tooLong = await world.Send("POST", "/api/app/heartbeat", JsonSerializer.Serialize(new { view = "planwharf", id = longId }));
+        Assert.Equal(400, tooLong.StatusCode);
+
+        var heartbeat = await world.Send("POST", "/api/app/heartbeat", """{"view":"orchestrator","id":"win-1","closed":false}""");
+        Assert.Equal(200, heartbeat.StatusCode);
+        var hbJson = JsonNode.Parse(heartbeat.Body)!.AsObject();
+        Assert.Empty(hbJson["views"]!.AsObject());
+        Assert.False(hbJson["focus"]!.GetValue<bool>());
+
+        var noQuit = await world.Send("POST", "/api/app/quit");
+        Assert.Equal(409, noQuit.StatusCode);
+        Assert.Contains("Quit this server with Ctrl+C.", noQuit.Body, StringComparison.Ordinal);
+
+        var badWatchWindow = await world.Send("POST", "/api/orchestrator/window", """{"extra":1}""");
+        Assert.Equal(400, badWatchWindow.StatusCode);
+        Assert.Contains("Invalid data.", badWatchWindow.Body, StringComparison.Ordinal);
+
+        var defaultPlanWin = await world.Send("POST", "/api/planwharf/window");
+        Assert.Equal(200, defaultPlanWin.StatusCode);
+        var defaultPlanJson = JsonNode.Parse(defaultPlanWin.Body)!.AsObject();
+        Assert.True(defaultPlanJson["ok"]!.GetValue<bool>());
+        Assert.Null(defaultPlanJson["url"]);
+        Assert.False(defaultPlanJson["opened"]!.GetValue<bool>());
+
+        var quitCalls = 0;
+        var windowViews = new List<string>();
+        EngineRoutes.QuitApp.Value = () => quitCalls++;
+        EngineRoutes.OpenWindow.Value = view => { windowViews.Add(view); return true; };
+        try
+        {
+            var quit = await world.Send("POST", "/api/app/quit");
+            Assert.Equal(200, quit.StatusCode);
+            Assert.True(JsonNode.Parse(quit.Body)!["ok"]!.GetValue<bool>());
+            Assert.Equal(1, quitCalls);
+
+            var planWin = await world.Send("POST", "/api/planwharf/window");
+            Assert.True(JsonNode.Parse(planWin.Body)!["opened"]!.GetValue<bool>());
+            var watchWin = await world.Send("POST", "/api/orchestrator/window", "{}");
+            Assert.True(JsonNode.Parse(watchWin.Body)!["opened"]!.GetValue<bool>());
+            Assert.Equal(new[] { "planwharf", "orchestrator" }, windowViews);
+
+            EngineRoutes.OpenWindow.Value = _ => throw new InvalidOperationException("boom");
+            var failedWatchWin = await world.Send("POST", "/api/orchestrator/window", "{}");
+            Assert.Equal(200, failedWatchWin.StatusCode);
+            Assert.False(JsonNode.Parse(failedWatchWin.Body)!["opened"]!.GetValue<bool>());
+        }
+        finally
+        {
+            EngineRoutes.QuitApp.Value = null;
+            EngineRoutes.OpenWindow.Value = null;
+        }
+    }
+
+    [Fact]
+    public async Task App_updates_tracks_state_computes_active_tasks_and_requires_confirmation()
+    {
+        var appRoot = Path.Combine(Path.GetTempPath(), "pw-updates-app-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(appRoot);
+        await File.WriteAllTextAsync(Path.Combine(appRoot, ".planwharf-update-result.json"), """{"ok":false,"error":"prior error"}""");
+        using var world = new World { AppVersion = "v1.0.0", AppRoot = appRoot };
+        world.WriteNotebook(running: true);
+        world.Orchestrator.Store["researches"] = new JsonArray(
+            new JsonObject { ["id"] = "r1", ["projectId"] = "alpha", ["status"] = "watching" },
+            new JsonObject { ["id"] = "r2", ["projectId"] = "alpha", ["status"] = "complete" });
+
+        try
+        {
+            var initial = await world.Send("GET", "/api/app/updates");
+            Assert.Equal(200, initial.StatusCode);
+            var initialJson = JsonNode.Parse(initial.Body)!.AsObject();
+            Assert.Equal("unchecked", initialJson["state"]!.GetValue<string>());
+            Assert.Equal(2, initialJson["activeTasks"]!.GetValue<int>());
+            Assert.Equal("prior error", initialJson["lastUpdateError"]!.GetValue<string>());
+
+            var badCheck = await world.Send("POST", "/api/app/updates/check", """{"extra":1}""");
+            Assert.Equal(400, badCheck.StatusCode);
+            Assert.Contains("Invalid update check.", badCheck.Body, StringComparison.Ordinal);
+
+            EngineRoutes.UpdateCheck.Value = _ => Task.FromResult<NativeRelease?>(
+                new NativeRelease("v1.1.0", "https://github.com/benitz94/Planwharf/releases/tag/v1.1.0", "asset.zip", "https://github.com/benitz94/Planwharf/releases/download/v1.1.0/asset.zip", new string('0', 64)));
+            var checkedReply = await world.Send("POST", "/api/app/updates/check", "{}");
+            Assert.Equal(200, checkedReply.StatusCode);
+            var checkedJson = JsonNode.Parse(checkedReply.Body)!.AsObject();
+            Assert.Equal("available", checkedJson["state"]!.GetValue<string>());
+            Assert.Equal("v1.0.0", checkedJson["currentVersion"]!.GetValue<string>());
+            Assert.Equal("v1.1.0", checkedJson["latestVersion"]!.GetValue<string>());
+            Assert.True(checkedJson["available"]!.GetValue<bool>());
+            Assert.Equal(2, checkedJson["activeTasks"]!.GetValue<int>());
+
+            EngineRoutes.UpdateCheck.Value = _ => Task.FromResult<NativeRelease?>(
+                new NativeRelease("v1.0.0", "https://github.com/benitz94/Planwharf/releases/tag/v1.0.0", "asset.zip", "https://github.com/benitz94/Planwharf/releases/download/v1.0.0/asset.zip", new string('0', 64)));
+            var upToDate = await world.Send("POST", "/api/app/updates/check", "{}");
+            var upToDateJson = JsonNode.Parse(upToDate.Body)!.AsObject();
+            Assert.Equal("current", upToDateJson["state"]!.GetValue<string>());
+            Assert.False(upToDateJson["available"]!.GetValue<bool>());
+
+            var badInstall = await world.Send("POST", "/api/app/updates/install", """{"confirmRunning":"yes"}""");
+            Assert.Equal(400, badInstall.StatusCode);
+            Assert.Contains("Invalid update request.", badInstall.Body, StringComparison.Ordinal);
+
+            var needsConfirm = await world.Send("POST", "/api/app/updates/install", "{}");
+            Assert.Equal(409, needsConfirm.StatusCode);
+            Assert.True(JsonNode.Parse(needsConfirm.Body)!["requiresConfirmation"]!.GetValue<bool>());
+
+            var confirmed = await world.Send("POST", "/api/app/updates/install", """{"confirmRunning":true}""");
+            Assert.Equal(409, confirmed.StatusCode);
+            Assert.Contains("NativeUpdater", confirmed.Body, StringComparison.Ordinal);
+
+            EngineRoutes.UpdateCheck.Value = _ => Task.FromException<NativeRelease?>(new InvalidOperationException("offline"));
+            var errReply = await world.Send("POST", "/api/app/updates/check", "{}");
+            Assert.Equal(200, errReply.StatusCode);
+            var errJson = JsonNode.Parse(errReply.Body)!.AsObject();
+            Assert.Equal("error", errJson["state"]!.GetValue<string>());
+            Assert.Equal("offline", errJson["reason"]!.GetValue<string>());
+        }
+        finally
+        {
+            EngineRoutes.UpdateCheck.Value = null;
+            try { Directory.Delete(appRoot, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task Static_and_redirect_routes_serve_assets_from_app_root_or_404()
+    {
+        using var world = new World();
+        Assert.Equal(404, (await world.Send("GET", "/")).StatusCode);
+        Assert.Equal(404, (await world.Send("GET", "/chat.css")).StatusCode);
+
+        foreach (var redirect in new[] { "/advanced", "/index.html", "/orchestrator.html", "/?watch=1", "/?view", "/?window=" })
+        {
+            var res = await world.Send("GET", redirect);
+            Assert.Equal(302, res.StatusCode);
+            Assert.Equal("/", res.Headers!["Location"]);
+        }
+
+        var appRoot = Path.Combine(world.Dir, "app");
+        Directory.CreateDirectory(appRoot);
+        File.WriteAllText(Path.Combine(appRoot, "chat.html"), "<html>chat</html>");
+        File.WriteAllText(Path.Combine(appRoot, "chat.css"), "body{}");
+        File.WriteAllText(Path.Combine(appRoot, "chat-ui.js"), "console.log(1);");
+        File.WriteAllText(Path.Combine(appRoot, "work-summary.js"), "console.log(2);");
+        File.WriteAllText(Path.Combine(appRoot, "icon.svg"), "<svg/>");
+        File.WriteAllText(Path.Combine(appRoot, "ship.svg"), "<svg id='ship'/>");
+        world.AppRoot = appRoot;
+
+        foreach (var (path, body, mime) in new[]
+        {
+            ("/", "<html>chat</html>", "text/html"),
+            ("/chat.css", "body{}", "text/css"),
+            ("/chat-ui.js", "console.log(1);", "text/javascript"),
+            ("/work-summary.js", "console.log(2);", "text/javascript"),
+            ("/icon.svg", "<svg/>", "image/svg+xml"),
+            ("/ship.svg", "<svg id='ship'/>", "image/svg+xml")
+        })
+        {
+            var reply = await world.Send("GET", path);
+            Assert.Equal(200, reply.StatusCode);
+            Assert.Equal(body, reply.Body);
+            Assert.Equal(mime + "; charset=utf-8", reply.Headers!["Content-Type"]);
+            Assert.Equal("no-store", reply.Headers["Cache-Control"]);
+        }
+    }
+
     sealed class World : IEngineServices, IDisposable
     {
         readonly SemaphoreSlim _gate = new(1, 1);
@@ -824,12 +1318,16 @@ public sealed class EngineRoutesTests
         public string PlanFile { get; }
         public string AttemptsFolder { get; }
         public Func<string> Now { get; } = () => "2026-01-01T00:00:00.000Z";
+        public string? AppRoot { get; set; }
+        public string? AppVersion { get; set; }
+        public int NotPortedCalls { get; private set; }
         public ProviderModels.IProviderModelsInstance? ProviderModels => Models;
         public FakeModels? Models { get; set; }
         public bool ModelsChecking { get; set; }
         public bool RefreshModelsEnabled { get; set; }
         public bool UseDiskPlan { get; set; }
         public Func<string, JsonObject>? InspectFolderOverride { get; set; }
+        public Func<string, IReadOnlyList<string>, JsonObject?, Task<JsonObject>>? RunCommandOverride { get; set; }
         public List<(bool WaitModels, bool WaitLegacy)> WaitStartupCalls { get; } = [];
         public int SyncAccountsCalls { get; private set; }
 
@@ -862,6 +1360,9 @@ public sealed class EngineRoutesTests
                 }),
                 InspectFolder = folder => InspectFolderOverride?.Invoke(folder)
                     ?? new JsonObject { ["git"] = false, ["dirty"] = new JsonArray(), ["fileCount"] = 0 },
+                RunCommand = (folder, args, options) => RunCommandOverride is not null
+                    ? RunCommandOverride(folder, args, options)
+                    : Task.FromResult(new JsonObject { ["status"] = 1, ["stdout"] = "", ["stderr"] = "not configured" }),
                 SpawnWorker = _ => new JsonObject { ["pid"] = 1 },
                 IsProcessAlive = _ => false,
                 KillWorker = _ => true
@@ -979,7 +1480,10 @@ public sealed class EngineRoutesTests
         }
 
         public EngineReply NotPorted(string method, string path)
-            => new(501, "{\"error\":\"Not ported yet: " + method + " " + path + "\"}");
+        {
+            NotPortedCalls++;
+            return new(501, "{\"error\":\"Not ported yet: " + method + " " + path + "\"}");
+        }
 
         public void Dispose()
         {

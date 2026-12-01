@@ -17,8 +17,9 @@ namespace Planwharf.Native.Core;
 // EngineFactory creates exactly one of them at startup from the saved preference.
 
 // An engine answer. StatusCode is the HTTP-equivalent status (200-299 success, 409 the resume
-// confirmation, etc.); Body is the response text exactly as produced, never reshaped or re-encoded.
-public sealed record EngineReply(int StatusCode, string Body);
+// confirmation, etc.); Body is the response text exactly as produced, never reshaped or re-encoded;
+// Headers carries optional HTTP response headers (Location, Content-Type, Cache-Control) for static/redirect routes.
+public sealed record EngineReply(int StatusCode, string Body, IReadOnlyDictionary<string, string>? Headers = null);
 
 // The request and lifetime contract. SendAsync carries GetAsync, PostAsync, ResumeOrAskAsync,
 // ExportProjectAsync and every other public helper composed from them.
@@ -79,6 +80,9 @@ public interface IEngineServices
 
     // The resolved app folder containing models.json and fixtures, or null if unavailable.
     string? AppRoot => null;
+
+    // The app version passed to StartAsync, or null when unavailable.
+    string? AppVersion => null;
 
     // Whether startup models discovery is currently in flight.
     bool ModelsChecking => false;

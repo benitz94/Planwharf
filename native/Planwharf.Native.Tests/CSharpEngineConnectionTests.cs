@@ -280,11 +280,10 @@ public sealed class CSharpEngineConnectionTests : IDisposable
         Assert.Equal(404, missing.StatusCode);
         Assert.Equal("Resource unavailable.", Field(missing, "error"));
 
-        // Part 3 routes stay NotPorted here; settings is filled by another slice.
-        var notPorted = await engine.SendAsync("GET", "/api/prs", null);
+        var notPorted = engine.NotPorted("GET", "/api/example");
         Assert.Equal(501, notPorted.StatusCode);
         Assert.Contains("GET", notPorted.Body);
-        Assert.Contains("/api/prs", notPorted.Body);
+        Assert.Contains("/api/example", notPorted.Body);
     }
 
     [Fact]
@@ -1389,6 +1388,108 @@ public sealed class CSharpEngineConnectionTests : IDisposable
             ["projects"] = new JsonArray(CreateProjectJson("alpha", "Alpha", new JsonArray(), data))
         }.ToJsonString());
         await engine.MonitorTickAsync();
+    }
+
+    [Fact]
+    public async Task Part3_routes_end_to_end_and_app_version_through_SendAsync()
+    {
+        var appRoot = CreateAppRoot(new JsonObject { ["schema"] = 3, ["providers"] = new JsonArray() });
+        await File.WriteAllTextAsync(Path.Combine(appRoot, "chat.html"), "<html>ok</html>");
+        await File.WriteAllTextAsync(Path.Combine(appRoot, "chat.css"), "body{margin:0}");
+        var data = Path.Combine(_root, "part3-e2e");
+        var projFolder = Path.Combine(_root, "part3-proj");
+        Directory.CreateDirectory(data);
+        Directory.CreateDirectory(projFolder);
+        await File.WriteAllTextAsync(Path.Combine(data, "plan.json"), new JsonObject
+        {
+            ["schema"] = 2,
+            ["projects"] = new JsonArray(CreateProjectJson("alpha", "Alpha", new JsonArray(), projFolder))
+        }.ToJsonString());
+
+        await using var engine = new CSharpEngineConnection(data)
+        {
+            AppRootOverride = appRoot,
+            RefreshModelsOverride = false,
+            MonitorIntervalMs = 0
+        };
+        await engine.StartAsync("v2.3.4", TimeSpan.FromSeconds(5));
+        await engine.WaitStartupAsync(waitModels: true, waitLegacy: true);
+
+        Assert.Equal("v2.3.4", engine.AppVersion);
+
+        var appReply = await engine.SendAsync("GET", "/api/app", null);
+        Assert.Equal(200, appReply.StatusCode);
+        var appJson = JsonNode.Parse(appReply.Body)!.AsObject();
+        Assert.Equal("v2.3.4", appJson["version"]!.GetValue<string>());
+        Assert.Equal(Path.GetFullPath(engine.PlanFile), appJson["planFile"]!.GetValue<string>());
+        Assert.Equal(Path.GetFullPath(engine.AttemptsFolder), appJson["attemptsDir"]!.GetValue<string>());
+        Assert.Equal(Environment.ProcessId, appJson["pid"]!.GetValue<int>());
+
+        var redirect = await engine.SendAsync("GET", "/advanced", null);
+        Assert.Equal(302, redirect.StatusCode);
+        Assert.Equal("/", redirect.Headers!["Location"]);
+
+        var html = await engine.SendAsync("GET", "/", null);
+        Assert.Equal(200, html.StatusCode);
+        Assert.Equal("<html>ok</html>", html.Body);
+        Assert.Equal("text/html; charset=utf-8", html.Headers!["Content-Type"]);
+
+        var css = await engine.SendAsync("GET", "/chat.css", null);
+        Assert.Equal(200, css.StatusCode);
+        Assert.Equal("text/css; charset=utf-8", css.Headers!["Content-Type"]);
+
+        var opened = new List<(string Kind, string Target)>();
+        EngineRoutes.OpenTarget.Value = (k, t) => opened.Add((k, t));
+        EngineRoutes.SkillsHome.Value = data;
+        EngineRoutes.PullCommand.Value = (_, _, _) => Task.FromResult(new PrCommandResult(0, "[]", ""));
+        EngineRoutes.UpdateCheck.Value = _ => Task.FromResult<NativeRelease?>(
+            new NativeRelease("v2.4.0", "https://github.com/benitz94/Planwharf/releases/tag/v2.4.0", "z.zip", "https://github.com/benitz94/Planwharf/releases/download/v2.4.0/z.zip", new string('a', 64)));
+        EngineRoutes.CommitGitCommand.Value = (args, _) => Task.FromResult(args[0] switch
+        {
+            "rev-parse" when args[1] == "--is-inside-work-tree" => new ProcessResult(0, "true\n", ""),
+            "rev-parse" when args[1] == "--abbrev-ref" => new ProcessResult(0, "feat/part3\n", ""),
+            "status" => new ProcessResult(0, " M a.txt\n", ""),
+            "add" => new ProcessResult(0, "", ""),
+            "commit" => new ProcessResult(0, "", ""),
+            "rev-parse" when args[1] == "--short" => new ProcessResult(0, "123abcd\n", ""),
+            _ => new ProcessResult(1, "", "err")
+        });
+        try
+        {
+            var openReply = await engine.SendAsync("POST", "/api/open", """{"projectId":"alpha","target":"folder"}""");
+            Assert.Equal(200, openReply.StatusCode);
+            Assert.Equal(("folder", projFolder), Assert.Single(opened));
+
+            var prs = await engine.SendAsync("GET", "/api/prs?projectId=alpha", null);
+            Assert.Equal(200, prs.StatusCode);
+            Assert.True(JsonNode.Parse(prs.Body)!["ok"]!.GetValue<bool>());
+
+            var stopFix = await engine.SendAsync("POST", "/api/prs/fix/stop", """{"projectId":"alpha","number":5}""");
+            Assert.Equal(409, stopFix.StatusCode);
+
+            var check = await engine.SendAsync("POST", "/api/app/updates/check", "{}");
+            Assert.Equal(200, check.StatusCode);
+            var checkJson = JsonNode.Parse(check.Body)!.AsObject();
+            Assert.Equal("available", checkJson["state"]!.GetValue<string>());
+            Assert.Equal("v2.3.4", checkJson["currentVersion"]!.GetValue<string>());
+            Assert.Equal("v2.4.0", checkJson["latestVersion"]!.GetValue<string>());
+
+            var commit = await engine.SendAsync("POST", "/api/repository/commit", """{"projectId":"alpha","message":"E2E part 3","push":false}""");
+            Assert.Equal(200, commit.StatusCode);
+            Assert.Equal("123abcd", JsonNode.Parse(commit.Body)!["commit"]!.GetValue<string>());
+
+            Assert.DoesNotContain(
+                EngineRoutes.Table.Values,
+                handler => handler.Method.Name.Contains("NotPorted", StringComparison.Ordinal));
+        }
+        finally
+        {
+            EngineRoutes.OpenTarget.Value = null;
+            EngineRoutes.SkillsHome.Value = null;
+            EngineRoutes.PullCommand.Value = null;
+            EngineRoutes.UpdateCheck.Value = null;
+            EngineRoutes.CommitGitCommand.Value = null;
+        }
     }
 
     static JsonObject ReadLock(CSharpEngineConnection engine)

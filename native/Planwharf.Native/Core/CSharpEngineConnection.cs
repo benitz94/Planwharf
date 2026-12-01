@@ -56,6 +56,7 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
     public string PlanFile { get; private set; } = Path.Combine(ServerHost.ResolveDataFolder(dataFolder), "plan.json");
     public string AttemptsFolder { get; private set; } = Path.Combine(ServerHost.ResolveDataFolder(dataFolder), ".attempts-plan");
     public string? AppRoot { get; private set; } = ServerHost.FindAppFolder(AppContext.BaseDirectory);
+    public string? AppVersion { get; private set; }
     public bool ModelsChecking => Volatile.Read(ref _modelsChecking) != 0;
     public bool RefreshModelsEnabled => RefreshModelsOverride ?? _defaultModelsLoaded;
     public JsonArray LiveModels => Orchestrator.ModelCatalog;
@@ -84,7 +85,6 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
     public async Task StartAsync(string version, TimeSpan timeout, CancellationToken ct = default)
     {
         if (Volatile.Read(ref _accepting) != 0) return;
-        _ = version;
         AppRoot = AppRootOverride ?? ServerHost.FindAppFolder(AppContext.BaseDirectory);
         DataFolder = ServerHost.ResolveDataFolder(dataFolder);
         PlanFile = Path.Combine(DataFolder, "plan.json");
@@ -104,6 +104,7 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
             ReleaseIfOwner();
             throw;
         }
+        AppVersion = string.IsNullOrEmpty(version) ? null : version;
         Volatile.Write(ref _accepting, 1);
         LaunchStartupTasks();
         StartMonitorLoop();
