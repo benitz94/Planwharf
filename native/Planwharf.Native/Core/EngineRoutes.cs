@@ -29,7 +29,18 @@ public static partial class EngineRoutes
             var method = request.Method ?? "";
             var (path, query) = Split(request.Path);
             if (Routes.TryGetValue(method + " " + path, out var handler))
+            {
+                if (!ReferenceEquals(handler, (RouteHandler)NotPorted)
+                    && path.StartsWith("/api/orchestrator/", StringComparison.Ordinal)
+                    && path is not ("/api/orchestrator/propose" or "/api/orchestrator/start"))
+                {
+                    var syncAccounts = method == "POST" && !IsStopOrAbort(path);
+                    await services.WaitStartupAsync(waitModels: syncAccounts, waitLegacy: true, ct).ConfigureAwait(false);
+                    if (syncAccounts)
+                        await services.SyncAccountsAsync(ct).ConfigureAwait(false);
+                }
                 return await handler(request, services, query, ct).ConfigureAwait(false);
+            }
             return Error(404, "Resource unavailable.");
         }
         catch (RouteFailure failure)
@@ -49,30 +60,10 @@ public static partial class EngineRoutes
     internal static IReadOnlyDictionary<string, RouteHandler> Table => Routes;
 
     // Declared before Routes: Build() reads this array, and static fields run in source order.
-    // Routes whose JavaScript glue belongs to sheet parts 2 and 3 (plan version hash, settings file,
-    // projects and project folders, start-over, remove-project, notes, place, revisions, models refresh,
-    // accounts, commit and push, PR panel, updates, app windows, quit, heartbeat, static pages, OS open).
+    // Routes whose JavaScript glue belongs to sheet part 3 (commit and push, PR panel, updates,
+    // app windows, quit, heartbeat, static pages, OS open).
     internal static readonly string[] SheetParts2And3 =
     [
-        "GET /api/plan",
-        "POST /api/orchestrator/start",
-        "POST /api/revisions",
-        "POST /api/grill",
-        "POST /api/import",
-        "POST /api/tasks",
-        "POST /api/grill-start",
-        "POST /api/remove-task",
-        "GET /api/settings",
-        "POST /api/settings",
-        "POST /api/settings/browser",
-        "POST /api/projects",
-        "POST /api/start-over",
-        "POST /api/remove-project",
-        "POST /api/notes",
-        "POST /api/place",
-        "POST /api/models/refresh",
-        "GET /models.json",
-        "POST /api/accounts",
         "POST /api/repository/commit",
         "GET /api/prs",
         "POST /api/prs/fix",
@@ -100,13 +91,14 @@ public static partial class EngineRoutes
 
     static readonly Dictionary<string, RouteHandler> Routes = Build();
 
-    // Implemented by EngineRoutes.Team.cs. A missing implementation is a no-op, so this file compiles alone.
+    // Implemented by EngineRoutes.Team.cs and EngineRoutes.Projects.cs. Missing implementations are no-ops.
     static partial void AddTeamRoutes(IDictionary<string, RouteHandler> table);
+    static partial void AddProjectRoutes(IDictionary<string, RouteHandler> table);
 
     static Dictionary<string, RouteHandler> Build()
     {
         var table = new Dictionary<string, RouteHandler>(StringComparer.Ordinal);
-        // Sheet parts 2 and 3 own the glue for these routes. Never invent a success for them.
+        // Sheet part 3 owns the glue for these routes. Never invent a success for them.
         foreach (var key in SheetParts2And3) table[key] = NotPorted;
         table["POST /api/focus"] = Focus;
         table["GET /api/decisions"] = Decisions;
@@ -137,6 +129,7 @@ public static partial class EngineRoutes
         table["POST /api/project-import"] = ProjectImport;
         table["POST /api/project-home"] = ProjectHome;
         AddTeamRoutes(table);
+        AddProjectRoutes(table);
         return table;
     }
 
@@ -198,6 +191,10 @@ public static partial class EngineRoutes
         var team = query.Get("team");
         if (string.IsNullOrEmpty(team)) team = null;
         var readOnly = query.Get("readOnly") == "1";
+        var quickRead = readOnly && services.ModelsChecking;
+        await services.WaitStartupAsync(!quickRead, waitLegacy: true, ct).ConfigureAwait(false);
+        if (!quickRead)
+            await services.SyncAccountsAsync(ct).ConfigureAwait(false);
         var orchestra = services.Orchestrator;
         Task<OrchestratorStateSnapshot> Take() => team is null
             ? (readOnly ? orchestra.SnapshotAsync(cancellationToken: ct) : orchestra.TickAsync(cancellationToken: ct))
@@ -234,7 +231,8 @@ public static partial class EngineRoutes
     static async Task<EngineReply> ExecutionRoute(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken ct)
     {
         var projectId = query.Get("projectId") ?? "";
-        if (!ProjectsOf(ReadNotebook(services)).Any(item => Text(item["project"]?["id"]) == projectId))
+        var notebook = await ReadNotebookAsync(services, ct).ConfigureAwait(false);
+        if (!ProjectsOf(notebook).Any(item => Text(item["project"]?["id"]) == projectId))
             throw new RouteFailure(404, "Project not found.");
         await services.InWriteQueueAsync(async () =>
         {
@@ -250,7 +248,8 @@ public static partial class EngineRoutes
             if (key is not ("projectId" or "offset" or "limit"))
                 throw new RouteFailure(400, "Invalid activity session page fields.");
         var projectId = query.Get("projectId") ?? "";
-        if (!ProjectsOf(ReadNotebook(services)).Any(item => Text(item["project"]?["id"]) == projectId))
+        var notebook = await ReadNotebookAsync(services, ct).ConfigureAwait(false);
+        if (!ProjectsOf(notebook).Any(item => Text(item["project"]?["id"]) == projectId))
             throw new RouteFailure(400, "Select an existing project.");
         if (!JsSafeInt(query.Get("offset") ?? "0", out var offset) || offset < 0
             || !JsSafeInt(query.Get("limit") ?? "24", out var limit) || limit < 1 || limit > 24)
@@ -362,9 +361,9 @@ public static partial class EngineRoutes
         {
             var reset = await services.Orchestrator.ResetWorkAsync(projectId, ct).ConfigureAwait(false);
             if (!reset.Ok) return reset;
-            var notebook = ReadNotebook(services);
+            var notebook = await ReadNotebookAsync(services, ct).ConfigureAwait(false);
             SupersedeRunning(notebook, projectId);
-            SaveNotebook(services, notebook);
+            await SaveNotebookAsync(services, notebook, ct).ConfigureAwait(false);
             return reset with { Snapshot = await services.Orchestrator.TickAsync(cancellationToken: ct).ConfigureAwait(false) };
         }, ct).ConfigureAwait(false);
         return WorkReply(result);
@@ -443,19 +442,14 @@ public static partial class EngineRoutes
             if (Text(task["status"]) == "running") task["status"] = "superseded";
     }
 
-    static void SaveNotebook(IEngineServices services, JsonObject notebook)
-    {
-        var file = services.PlanFile;
-        var temporary = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        File.WriteAllText(temporary, notebook.ToJsonString(Pretty) + "\n", new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-        try { AtomicRename.RenameWithRetry(temporary, file); }
-        finally
-        {
-            try { if (File.Exists(temporary)) File.Delete(temporary); }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
-        }
-    }
+    static Task SaveNotebookAsync(IEngineServices services, JsonObject notebook, CancellationToken ct = default)
+        => NotebookFile.WritePlanAsync(services.PlanFile, notebook, ct);
+
+    static bool IsStopOrAbort(string path)
+        => path.EndsWith("/stop", StringComparison.Ordinal)
+           || path.EndsWith("/abort", StringComparison.Ordinal)
+           || path.Contains("/stop/", StringComparison.Ordinal)
+           || path.Contains("/abort/", StringComparison.Ordinal);
 
     static bool PositivePid(JsonNode? node, out int pid)
     {
@@ -469,12 +463,16 @@ public static partial class EngineRoutes
 
     static async Task<EngineReply> Propose(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken ct)
     {
+        await services.WaitStartupAsync(waitModels: true, waitLegacy: true, ct).ConfigureAwait(false);
+        await services.SyncAccountsAsync(ct).ConfigureAwait(false);
+        if (services.RefreshModelsEnabled && services.ProviderModels is not null)
+            await services.ProviderModels.RefreshAsync(false).ConfigureAwait(false);
         var input = RequireObject(ReadJson(request, Mebibyte), "Invalid MegaTask proposal.");
         if (!ProposalShape(input, out var kind)) throw new RouteFailure(400, "Invalid MegaTask proposal.");
         var projectId = Text(input["projectId"]);
         return await services.InWriteQueueAsync(async () =>
         {
-            var notebook = ReadNotebook(services);
+            var notebook = await ReadNotebookAsync(services, ct).ConfigureAwait(false);
             var item = ProjectsOf(notebook).FirstOrDefault(project => Text(project["project"]?["id"]) == projectId);
             if (item is null) throw new RouteFailure(404, "Project not found.");
             if (item["tasks"] is JsonArray existing && existing.OfType<JsonObject>().Any(task => Text(task["status"]) == "running"))
@@ -494,7 +492,7 @@ public static partial class EngineRoutes
             created["executionVersion"] = 2;
             created["kind"] = kind;
             created["proposedSubTasks"] = subs.DeepClone();
-            SaveNotebook(services, ReplaceProject(notebook, item, updated));
+            await SaveNotebookAsync(services, ReplaceProject(notebook, item, updated), ct).ConfigureAwait(false);
             var tick = await services.Orchestrator.TickAsync(cancellationToken: ct).ConfigureAwait(false);
             return Ok(new JsonObject { ["ok"] = true, ["snapshot"] = JsonSerializer.SerializeToNode(tick, Camel) }, 201);
         }, ct).ConfigureAwait(false);
@@ -570,7 +568,8 @@ public static partial class EngineRoutes
     static async Task<EngineReply> ProjectExportRoute(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken ct)
     {
         var projectId = query.Get("projectId") ?? "";
-        var project = ProjectsOf(ReadNotebook(services)).FirstOrDefault(item => Text(item["project"]?["id"]) == projectId);
+        var notebook = await ReadNotebookAsync(services, ct).ConfigureAwait(false);
+        var project = ProjectsOf(notebook).FirstOrDefault(item => Text(item["project"]?["id"]) == projectId);
         if (project is null) throw new RouteFailure(404, "Project not found.");
         var snapshot = await services.Orchestrator.SnapshotAsync(projectId, ct).ConfigureAwait(false);
         var bundle = ProjectExport.ExportProject(project, services.Orchestrator.ExecutionView(projectId), ExportSettings(snapshot));
@@ -603,9 +602,9 @@ public static partial class EngineRoutes
         var input = RequireObject(ReadJson(request, 4 * Mebibyte, "Export is too large."));
         if (!IsString(input["version"], out var version) || !input.ContainsKey("bundle") || !OnlyKeys(input, "version", "bundle", "folder", "github"))
             throw new RouteFailure(400, "Invalid data.");
-        return await services.InWriteQueueAsync(() =>
+        return await services.InWriteQueueAsync(async () =>
         {
-            var current = ReadNotebook(services);
+            var current = await ReadNotebookAsync(services, ct).ConfigureAwait(false);
             if (!string.Equals(version, NotebookVersion(current), StringComparison.Ordinal))
                 throw new RouteFailure(409, "The plan has changed. Reload the page before saving.");
             if (input["bundle"] is not JsonObject bundle) throw new RouteFailure(400, "Import a Planwharf project export (schema 1).");
@@ -625,48 +624,27 @@ public static partial class EngineRoutes
             if (folder.Length > 0 && !Directory.Exists(folder)) throw new RouteFailure(400, "Folder not found.");
             if (imported["notebook"] is not JsonObject notebook || !Plan.Validate(notebook))
                 throw new RouteFailure(400, "The updated notebook is invalid.");
-            SaveNotebook(services, notebook);
+            await SaveNotebookAsync(services, notebook, ct).ConfigureAwait(false);
             var projectId = Text(imported["project"]?["project"]?["id"]);
             services.Orchestrator.RestoreImported(projectId, imported["execution"]);
-            return Task.FromResult(Ok(new JsonObject
+            return Ok(new JsonObject
             {
                 ["plan"] = notebook.DeepClone(),
                 ["version"] = NotebookVersion(notebook),
                 ["projectId"] = projectId,
                 ["continue"] = imported["continue"]?.DeepClone()
-            }, 201));
+            }, 201);
         }, ct).ConfigureAwait(false);
     }
 
-    internal static string NotebookVersion(JsonNode? plan)
-    {
-        JsonObject hashed;
-        if (plan is JsonObject notebook && notebook["schema"] is JsonValue schema && schema.TryGetValue<int>(out var number) && number == 2)
-        {
-            hashed = (JsonObject)notebook.DeepClone();
-            var stripped = new JsonArray();
-            if (hashed["projects"] is JsonArray projects)
-                foreach (var item in projects)
-                    stripped.Add(item is JsonObject project ? WithoutHome(project) : item?.DeepClone());
-            hashed["projects"] = stripped;
-        }
-        else hashed = WithoutHome(plan as JsonObject ?? new JsonObject());
-        return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(hashed.ToJsonString(Compact))));
-    }
-
-    static JsonObject WithoutHome(JsonObject source)
-    {
-        var copy = new JsonObject();
-        foreach (var pair in source)
-            if (!string.Equals(pair.Key, "home", StringComparison.Ordinal)) copy[pair.Key] = pair.Value?.DeepClone();
-        return copy;
-    }
+    internal static string NotebookVersion(JsonNode? plan) => NotebookFile.PlanVersion(plan);
 
     static async Task<EngineReply> ProjectHome(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken ct)
     {
         var input = RequireObject(ReadJson(request, Mebibyte));
         var projectId = IsString(input["projectId"], out var id) ? id : "";
-        var project = ProjectsOf(ReadNotebook(services)).FirstOrDefault(item => Text(item["project"]?["id"]) == projectId);
+        var notebook = await ReadNotebookAsync(services, ct).ConfigureAwait(false);
+        var project = ProjectsOf(notebook).FirstOrDefault(item => Text(item["project"]?["id"]) == projectId);
         if (project is null) throw new RouteFailure(404, "Project not found.");
         var baseline = input["baseline"];
         if (baseline is not null && baseline.GetValueKind() == JsonValueKind.Null) baseline = null;
@@ -676,10 +654,10 @@ public static partial class EngineRoutes
         if (IsBool(input["visit"], out var visit) && visit)
         {
             var current = home["current"]?.DeepClone();
-            await services.InWriteQueueAsync(() =>
+            await services.InWriteQueueAsync(async () =>
             {
-                WriteVisit(services, projectId, current);
-                return Task.FromResult(0);
+                await WriteVisitAsync(services, projectId, current, ct).ConfigureAwait(false);
+                return 0;
             }, ct).ConfigureAwait(false);
         }
         return Ok(home);
@@ -697,15 +675,15 @@ public static partial class EngineRoutes
         return true;
     }
 
-    static void WriteVisit(IEngineServices services, string projectId, JsonNode? current)
+    static async Task WriteVisitAsync(IEngineServices services, string projectId, JsonNode? current, CancellationToken ct)
     {
-        var latest = ReadNotebook(services);
+        var latest = await ReadNotebookAsync(services, ct).ConfigureAwait(false);
         var target = ProjectsOf(latest).FirstOrDefault(item => Text(item["project"]?["id"]) == projectId);
         if (target is null) throw new RouteFailure(404, "Project not found.");
         var home = target["home"] is JsonObject existing ? (JsonObject)existing.DeepClone() : new JsonObject { ["notes"] = new JsonArray() };
         home["lastVisit"] = current;
         target["home"] = home;
-        SaveNotebook(services, latest);
+        await SaveNotebookAsync(services, latest, ct).ConfigureAwait(false);
     }
 
     static bool SafeIntegerNode(JsonNode? node)
@@ -731,8 +709,14 @@ public static partial class EngineRoutes
 
     static JsonObject ReadNotebook(IEngineServices services)
     {
-        var node = JsonNode.Parse(File.ReadAllText(services.PlanFile));
-        if (!Plan.Validate(node) || node is not JsonObject notebook)
+        if (NotebookFile.ReadPlan(services.PlanFile, services.AppRoot) is not JsonObject notebook)
+            throw new InvalidOperationException(Strings.T("The plan file is invalid."));
+        return notebook;
+    }
+
+    static async Task<JsonObject> ReadNotebookAsync(IEngineServices services, CancellationToken ct = default)
+    {
+        if (await NotebookFile.ReadPlanAsync(services.PlanFile, services.AppRoot, ct).ConfigureAwait(false) is not JsonObject notebook)
             throw new InvalidOperationException(Strings.T("The plan file is invalid."));
         return notebook;
     }
@@ -797,9 +781,9 @@ public static partial class EngineRoutes
 
     static EngineReply SnapshotReply(OrchestratorStateSnapshot snapshot, IEngineServices services)
     {
-        // The C# snapshot has no plans, providers, aiUsage, stepOutcomes or modelsChecking. Those stay absent.
         var node = JsonSerializer.SerializeToNode(snapshot, Camel) as JsonObject ?? new JsonObject();
         if (services.ProviderModels is not null) node["providerModels"] = services.ProviderModels.Snapshot();
+        node["modelsChecking"] = services.ModelsChecking;
         return Ok(node);
     }
 

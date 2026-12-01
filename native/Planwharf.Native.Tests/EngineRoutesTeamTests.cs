@@ -83,13 +83,30 @@ public sealed class EngineRoutesTeamTests
     }
 
     [Fact]
-    public async Task Provider_connections_are_not_ported()
+    public async Task Provider_connections_validate_persist_and_return_snapshot()
     {
         using var world = new World();
-        var reply = await world.Send("POST", "/api/providers/connections", """{"id":"api-local","label":"Local"}""");
-        Assert.Equal(501, reply.StatusCode);
-        Assert.Contains("POST /api/providers/connections", reply.Body, StringComparison.Ordinal);
-        Assert.DoesNotContain("\"ok\":true", reply.Body, StringComparison.Ordinal);
+        var bad = await world.Send("POST", "/api/providers/connections", """{"id":"api-local","label":"Local"}""");
+        Assert.Equal(400, bad.StatusCode);
+        Assert.Contains("Unsupported connection adapter.", bad.Body, StringComparison.Ordinal);
+
+        var extraKey = await world.Send("POST", "/api/providers/connections", """{"id":"api-local","label":"Local","apiKey":"secret"}""");
+        Assert.Equal(400, extraKey.StatusCode);
+        Assert.Contains("Invalid connection fields.", extraKey.Body, StringComparison.Ordinal);
+
+        var validBody = """{"id":"api-local","label":"Local API","adapter":"api","baseUrl":"https://api.example.com/v1","authEnv":"LOCAL_API_KEY","apiProtocol":"openai","modelIds":["gpt-local"],"toolsEnabled":true}""";
+        var saved = await world.Send("POST", "/api/providers/connections", validBody);
+        Assert.Equal(200, saved.StatusCode);
+        var snapshot = JsonNode.Parse(saved.Body)!.AsObject();
+        Assert.NotNull(snapshot["projects"]);
+        Assert.Single(world.AddedConnections);
+        Assert.Equal("api-local", world.AddedConnections[0]["id"]!.GetValue<string>());
+        Assert.Equal(1, world.ConnectionInWriteQueueCalls);
+
+        world.ConnectionError = "Provider ID already exists. Use a new connection ID.";
+        var duplicate = await world.Send("POST", "/api/providers/connections", validBody);
+        Assert.Equal(400, duplicate.StatusCode);
+        Assert.Equal("Provider ID already exists. Use a new connection ID.", JsonNode.Parse(duplicate.Body)!["error"]!.GetValue<string>());
     }
 
     [Fact]
@@ -156,18 +173,23 @@ public sealed class EngineRoutesTeamTests
     }
 
     [Fact]
-    public async Task Catalog_settings_save_a_switch_and_refuse_turning_every_model_off()
+    public async Task Catalog_settings_save_a_switch_and_turn_every_model_off()
     {
         using var world = new World();
         var extra = await world.Send("POST", "/api/catalog/settings", """{"providerId":"codex","enabled":false,"show":true}""");
         Assert.Equal(400, extra.StatusCode);
         Assert.Contains("Invalid provider catalog settings.", extra.Body, StringComparison.Ordinal);
+        Assert.Equal([(true, false)], world.WaitStartupCalls);
+        Assert.Equal(1, world.SyncAccountsCalls);
 
-        var before = world.Orchestrator.Store["providerEnabled"]?.ToJsonString();
         var off = await world.Send("POST", "/api/catalog/settings", """{"providerId":"codex","allModelsEnabled":false}""");
-        Assert.Equal(501, off.StatusCode);
-        Assert.Contains("POST /api/catalog/settings", off.Body, StringComparison.Ordinal);
-        Assert.Equal(before, world.Orchestrator.Store["providerEnabled"]?.ToJsonString());
+        Assert.Equal(200, off.StatusCode);
+        var offSnapshot = JsonNode.Parse(off.Body)!.AsObject();
+        Assert.NotNull(offSnapshot["projects"]);
+        Assert.False(world.Orchestrator.Store["enabled"]!["fixture"]!.GetValue<bool>());
+        var fixtureRoles = world.Orchestrator.Store["modelRoles"]!["fixture"]!.AsObject();
+        Assert.False(fixtureRoles["worker"]!.GetValue<bool>());
+        Assert.False(fixtureRoles["orchestrator"]!.GetValue<bool>());
 
         var saved = await world.Send("POST", "/api/catalog/settings", """{"providerId":"codex","enabled":false}""");
         Assert.Equal(200, saved.StatusCode);
@@ -448,10 +470,120 @@ public sealed class EngineRoutesTeamTests
         Assert.Equal("{\"error\":\"Invalid research report path.\"}", escaped.Body);
     }
 
+    [Fact]
+    public async Task Models_refresh_waits_syncs_refreshes_and_returns_snapshot()
+    {
+        using var world = new World();
+        var withoutModels = await world.Send("POST", "/api/models/refresh");
+        Assert.Equal(200, withoutModels.StatusCode);
+        var withoutBody = JsonNode.Parse(withoutModels.Body)!.AsObject();
+        Assert.NotNull(withoutBody["projects"]);
+        Assert.False(withoutBody.ContainsKey("providerModels"));
+        Assert.Equal([(true, false)], world.WaitStartupCalls);
+        Assert.Equal(1, world.SyncAccountsCalls);
+
+        world.Models = new FakeModels(new JsonObject { ["status"] = "current", ["checking"] = false });
+        var withModels = await world.Send("POST", "/api/models/refresh");
+        Assert.Equal(200, withModels.StatusCode);
+        var withBody = JsonNode.Parse(withModels.Body)!.AsObject();
+        Assert.NotNull(withBody["projects"]);
+        Assert.Equal("current", withBody["providerModels"]!["status"]!.GetValue<string>());
+        Assert.Equal([true], world.Models.RefreshForceCalls);
+        Assert.Equal(2, world.SyncAccountsCalls);
+    }
+
+    [Fact]
+    public async Task Models_json_waits_for_startup_models_and_returns_live_models()
+    {
+        using var world = new World();
+        world.CustomLiveModels = new JsonArray(new JsonObject
+        {
+            ["id"] = "live-model",
+            ["provider"] = "codex",
+            ["cli"] = "gpt-6-luna"
+        });
+        var reply = await world.Send("GET", "/models.json");
+        Assert.Equal(200, reply.StatusCode);
+        var models = JsonNode.Parse(reply.Body)!.AsArray();
+        Assert.Single(models);
+        Assert.Equal("live-model", models[0]!["id"]!.GetValue<string>());
+        Assert.Equal([(true, false)], world.WaitStartupCalls);
+        Assert.Equal(0, world.SyncAccountsCalls);
+    }
+
+    [Fact]
+    public async Task Accounts_post_validates_provider_and_returns_account_with_snapshot()
+    {
+        using var world = new World();
+        var empty = await world.Send("POST", "/api/accounts", "{}");
+        Assert.Equal(400, empty.StatusCode);
+        Assert.Equal("Invalid account request.", JsonNode.Parse(empty.Body)!["error"]!.GetValue<string>());
+
+        var extra = await world.Send("POST", "/api/accounts", """{"providerId":"codex","extra":1}""");
+        Assert.Equal(400, extra.StatusCode);
+        Assert.Equal("Invalid account request.", JsonNode.Parse(extra.Body)!["error"]!.GetValue<string>());
+
+        var nonString = await world.Send("POST", "/api/accounts", """{"providerId":123}""");
+        Assert.Equal(400, nonString.StatusCode);
+        Assert.Equal("Invalid account request.", JsonNode.Parse(nonString.Body)!["error"]!.GetValue<string>());
+
+        var unknown = await world.Send("POST", "/api/accounts", """{"providerId":"missing"}""");
+        Assert.Equal(400, unknown.StatusCode);
+        Assert.Equal("This AI tool does not support another account.", JsonNode.Parse(unknown.Body)!["error"]!.GetValue<string>());
+
+        world.Orchestrator.AddCatalogProvider(
+            new JsonObject { ["id"] = "gemini", ["label"] = "Gemini", ["adapter"] = "gemini", ["enabled"] = true },
+            []);
+        var unsupported = await world.Send("POST", "/api/accounts", """{"providerId":"gemini"}""");
+        Assert.Equal(400, unsupported.StatusCode);
+        Assert.Equal("This AI tool does not support another account.", JsonNode.Parse(unsupported.Body)!["error"]!.GetValue<string>());
+
+        world.Orchestrator.AddCatalogProvider(
+            new JsonObject { ["id"] = "codex@acc-1", ["label"] = "Codex #2", ["adapter"] = "codex", ["enabled"] = true },
+            []);
+        var secondary = await world.Send("POST", "/api/accounts", """{"providerId":"codex@acc-1"}""");
+        Assert.Equal(400, secondary.StatusCode);
+        Assert.Equal("This AI tool does not support another account.", JsonNode.Parse(secondary.Body)!["error"]!.GetValue<string>());
+
+        var created = await world.Send("POST", "/api/accounts", """{"providerId":"codex"}""");
+        Assert.Equal(200, created.StatusCode);
+        var body = JsonNode.Parse(created.Body)!.AsObject();
+        Assert.Equal("codex@acc-2", body["providerId"]!.GetValue<string>());
+        Assert.Equal(Path.Combine(world.Dir, "accounts", "acc-2"), body["folder"]!.GetValue<string>());
+        Assert.Equal("CODEX_HOME='...' codex login", body["signInCommand"]!.GetValue<string>());
+        Assert.NotNull(body["snapshot"]!["projects"]);
+        Assert.Equal(["codex"], world.AddedAccountProviders);
+    }
+
+    [Fact]
+    public async Task Startup_wait_and_account_sync_run_on_models_catalog_and_supervisor_posts()
+    {
+        using var world = new World();
+        world.Models = new FakeModels(new JsonObject { ["status"] = "current" });
+
+        await world.Send("GET", "/api/models/status");
+        Assert.Empty(world.WaitStartupCalls);
+        Assert.Equal(0, world.SyncAccountsCalls);
+
+        await world.Send("POST", "/api/models/roles", """{"id":"fixture","roles":{"worker":true}}""");
+        await world.Send("POST", "/api/models/roles/many", """{"ids":["fixture"],"roles":{"worker":true}}""");
+        await world.Send("POST", "/api/models/quota-limit", """{"id":"fixture","none":true}""");
+        await world.Send("POST", "/api/supervisor/settings", """{"name":"Ada"}""");
+
+        Assert.Equal(4, world.WaitStartupCalls.Count);
+        Assert.All(world.WaitStartupCalls, call => Assert.Equal((true, false), call));
+        Assert.Equal(4, world.SyncAccountsCalls);
+    }
+
     sealed class FakeModels(JsonObject body) : ProviderModels.IProviderModelsInstance
     {
+        public List<bool> RefreshForceCalls { get; } = [];
         public JsonObject Snapshot() => (JsonObject)body.DeepClone();
-        public Task<JsonObject> RefreshAsync(bool force = false, string? providerId = null) => Task.FromResult(Snapshot());
+        public Task<JsonObject> RefreshAsync(bool force = false, string? providerId = null)
+        {
+            RefreshForceCalls.Add(force);
+            return Task.FromResult(Snapshot());
+        }
         public Task InvalidateAsync(string providerId) => Task.CompletedTask;
         public void ObserveScope(string? providerId = null) { }
     }
@@ -473,6 +605,47 @@ public sealed class EngineRoutesTeamTests
         public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? PhoneFetch { get; set; }
         public JsonObject? PhoneAlert { get; set; }
         public PrCommand? Pull { get; set; }
+        public JsonArray? CustomLiveModels { get; set; }
+        public List<(bool WaitModels, bool WaitLegacy)> WaitStartupCalls { get; } = [];
+        public int SyncAccountsCalls { get; private set; }
+        public List<string> AddedAccountProviders { get; } = [];
+        public List<JsonObject> AddedConnections { get; } = [];
+        public int ConnectionInWriteQueueCalls { get; private set; }
+        public string? ConnectionError { get; set; }
+
+        public JsonArray LiveModels => CustomLiveModels ?? Orchestrator.ModelCatalog;
+
+        public Task WaitStartupAsync(bool waitModels, bool waitLegacy, CancellationToken ct = default)
+        {
+            WaitStartupCalls.Add((waitModels, waitLegacy));
+            return Task.CompletedTask;
+        }
+
+        public Task SyncAccountsAsync(CancellationToken ct = default)
+        {
+            SyncAccountsCalls++;
+            return Task.CompletedTask;
+        }
+
+        public Task<JsonObject> AddAccountAsync(string providerId, CancellationToken ct = default)
+        {
+            AddedAccountProviders.Add(providerId);
+            return Task.FromResult(new JsonObject
+            {
+                ["providerId"] = providerId + "@acc-2",
+                ["folder"] = Path.Combine(Dir, "accounts", "acc-2"),
+                ["signInCommand"] = "CODEX_HOME='...' codex login"
+            });
+        }
+
+        public Task<JsonObject> AddConnectionAsync(JsonObject input, CancellationToken ct = default)
+        {
+            if (_depth.Value > 0) ConnectionInWriteQueueCalls++;
+            if (ConnectionError is not null) throw new InvalidOperationException(ConnectionError);
+            var clone = (JsonObject)input.DeepClone();
+            AddedConnections.Add(clone);
+            return Task.FromResult(clone);
+        }
 
         public World()
         {

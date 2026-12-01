@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json.Nodes;
+using Planwharf.Engine;
 using Planwharf.Native.Core;
 using Xunit;
 
@@ -279,10 +280,11 @@ public sealed class CSharpEngineConnectionTests : IDisposable
         Assert.Equal(404, missing.StatusCode);
         Assert.Equal("Resource unavailable.", Field(missing, "error"));
 
-        var notPorted = await engine.SendAsync("GET", "/api/settings", null);
+        // Part 3 routes stay NotPorted here; settings is filled by another slice.
+        var notPorted = await engine.SendAsync("GET", "/api/prs", null);
         Assert.Equal(501, notPorted.StatusCode);
         Assert.Contains("GET", notPorted.Body);
-        Assert.Contains("/api/settings", notPorted.Body);
+        Assert.Contains("/api/prs", notPorted.Body);
     }
 
     [Fact]
@@ -317,14 +319,15 @@ public sealed class CSharpEngineConnectionTests : IDisposable
         var dispose = engine.DisposeAsync();
         await Task.Delay(50);
         Assert.False(dispose.IsCompleted);
-        Assert.Equal(["stop"], engine.LifetimeTrace);
+        // Monitor wait finishes before the write queue drain.
+        Assert.Equal(["stop", "monitor"], engine.LifetimeTrace);
         release.TrySetResult();
         Assert.Equal(1, await write);
         await dispose;
-        Assert.Equal(["stop", "drain", "shutdown", "release"], engine.LifetimeTrace);
+        Assert.Equal(["stop", "monitor", "drain", "shutdown", "release"], engine.LifetimeTrace);
         Assert.False(File.Exists(lockFile));
         await engine.DisposeAsync();
-        Assert.Equal(["stop", "drain", "shutdown", "release"], engine.LifetimeTrace);
+        Assert.Equal(["stop", "monitor", "drain", "shutdown", "release"], engine.LifetimeTrace);
     }
 
     [Fact]
@@ -430,6 +433,753 @@ public sealed class CSharpEngineConnectionTests : IDisposable
         Assert.Equal(99, await engine.InWriteQueueAsync(() => Task.FromResult(99)));
     }
 
+    [Fact]
+    public async Task Start_sets_app_root_and_loads_models_connections_and_accounts()
+    {
+        var appRoot = CreateAppRoot(
+            new JsonObject
+            {
+                ["schema"] = 3,
+                ["providers"] = new JsonArray(
+                    new JsonObject
+                    {
+                        ["id"] = "codex",
+                        ["label"] = "ChatGPT",
+                        ["adapter"] = "codex",
+                        ["quotaPoolId"] = "ChatGPT",
+                        ["enabled"] = true,
+                        ["models"] = new JsonArray(
+                            new JsonObject { ["id"] = "gpt-5.5", ["label"] = "GPT-5.5", ["cli"] = "gpt-5.5", ["enabled"] = true })
+                    },
+                    new JsonObject
+                    {
+                        ["id"] = "grok",
+                        ["label"] = "Grok",
+                        ["adapter"] = "grok",
+                        ["quotaPoolId"] = "Grok",
+                        ["enabled"] = true,
+                        ["models"] = new JsonArray(
+                            new JsonObject { ["id"] = "grok-4", ["label"] = "Grok 4", ["cli"] = "grok-4", ["enabled"] = true })
+                    })
+            });
+        var data = Path.Combine(_root, "catalogs");
+        var attempts = Path.Combine(data, ".attempts-plan");
+        Directory.CreateDirectory(attempts);
+
+        var connection = new JsonObject
+        {
+            ["id"] = "deepseek",
+            ["label"] = "DeepSeek",
+            ["adapter"] = "api",
+            ["baseUrl"] = "https://api.deepseek.com/v1",
+            ["authEnv"] = "DEEPSEEK_API_KEY",
+            ["apiProtocol"] = "openai",
+            ["modelIds"] = new JsonArray("deepseek-chat"),
+            ["toolsEnabled"] = true
+        };
+        await File.WriteAllTextAsync(Path.Combine(attempts, "provider-connections.json"), new JsonArray(connection).ToJsonString());
+
+        var accountsFile = Path.Combine(attempts, "accounts.json");
+        var accountsRoot = Path.Combine(attempts, "accounts");
+        var account = AccountFolders.AddAccount(accountsFile, accountsRoot, "codex", "codex");
+
+        await using var engine = new CSharpEngineConnection(data)
+        {
+            AppRootOverride = appRoot,
+            RefreshModelsOverride = false
+        };
+        await engine.StartAsync("test", TimeSpan.FromSeconds(5));
+
+        Assert.Equal(appRoot, engine.AppRoot);
+        Assert.False(engine.RefreshModelsEnabled);
+        var providerIds = engine.Orchestrator.ProviderDefinitions.OfType<JsonObject>().Select(p => p["id"]!.GetValue<string>()).ToList();
+        Assert.Contains("codex", providerIds);
+        Assert.Contains("grok", providerIds);
+        Assert.Contains("deepseek", providerIds);
+        var clonedId = "codex@" + account.Id;
+        Assert.Contains(clonedId, providerIds);
+
+        var clonedProvider = engine.Orchestrator.ProviderDefinitions.OfType<JsonObject>().First(p => p["id"]!.GetValue<string>() == clonedId);
+        Assert.Equal("codex", clonedProvider["companyId"]!.GetValue<string>());
+        Assert.Equal("ChatGPT@" + account.Id, clonedProvider["quotaPoolId"]!.GetValue<string>());
+        Assert.Equal(account.Folder, clonedProvider["settingsFolder"]!.GetValue<string>());
+        Assert.Equal("ChatGPT account 2", clonedProvider["label"]!.GetValue<string>());
+
+        var clonedModel = engine.LiveModels.OfType<JsonObject>().First(m => m["id"]!.GetValue<string>() == "gpt-5.5@" + account.Id);
+        Assert.Equal(clonedId, clonedModel["providerId"]!.GetValue<string>());
+        Assert.Equal("codex", clonedModel["companyId"]!.GetValue<string>());
+        Assert.Equal("ChatGPT", clonedModel["companyPoolId"]!.GetValue<string>());
+        Assert.Equal("ChatGPT@" + account.Id, clonedModel["quotaPoolId"]!.GetValue<string>());
+        Assert.Equal(account.Folder, clonedModel["settingsFolder"]!.GetValue<string>());
+        Assert.False(clonedModel["enabled"]!.GetValue<bool>());
+        Assert.Empty(clonedModel["roles"]!.AsObject());
+        Assert.Contains(engine.LiveModels.OfType<JsonObject>(), m => m["id"]!.GetValue<string>() == "deepseek:deepseek-chat");
+    }
+
+    [Fact]
+    public async Task Start_rejects_invalid_or_duplicate_connections_and_releases_lock()
+    {
+        var appRoot = CreateAppRoot(new JsonObject
+        {
+            ["schema"] = 3,
+            ["providers"] = new JsonArray(new JsonObject
+            {
+                ["id"] = "codex",
+                ["label"] = "ChatGPT",
+                ["adapter"] = "codex",
+                ["quotaPoolId"] = "ChatGPT",
+                ["models"] = new JsonArray(new JsonObject { ["id"] = "gpt-5.5", ["label"] = "GPT-5.5", ["cli"] = "gpt-5.5" })
+            })
+        });
+
+        var nonArray = Path.Combine(_root, "conn-non-array");
+        Directory.CreateDirectory(Path.Combine(nonArray, ".attempts-plan"));
+        await File.WriteAllTextAsync(Path.Combine(nonArray, ".attempts-plan", "provider-connections.json"), "{}");
+        var e1 = new CSharpEngineConnection(nonArray) { AppRootOverride = appRoot, RefreshModelsOverride = false };
+        var err1 = await Assert.ThrowsAsync<InvalidOperationException>(() => e1.StartAsync("test", TimeSpan.FromSeconds(5)));
+        Assert.Equal("Invalid provider connections file.", err1.Message);
+        Assert.False(File.Exists(Path.Combine(nonArray, ".attempts-plan", "app-instance.json")));
+
+        var duplicateProvider = Path.Combine(_root, "conn-dup-provider");
+        Directory.CreateDirectory(Path.Combine(duplicateProvider, ".attempts-plan"));
+        var dupConn = new JsonObject
+        {
+            ["id"] = "codex",
+            ["label"] = "Duplicate",
+            ["adapter"] = "api",
+            ["baseUrl"] = "https://api.example.com/v1",
+            ["apiProtocol"] = "openai",
+            ["modelIds"] = new JsonArray("other-model"),
+            ["toolsEnabled"] = true
+        };
+        await File.WriteAllTextAsync(Path.Combine(duplicateProvider, ".attempts-plan", "provider-connections.json"), new JsonArray(dupConn).ToJsonString());
+        var e2 = new CSharpEngineConnection(duplicateProvider) { AppRootOverride = appRoot, RefreshModelsOverride = false };
+        var err2 = await Assert.ThrowsAsync<InvalidOperationException>(() => e2.StartAsync("test", TimeSpan.FromSeconds(5)));
+        Assert.Contains("Duplicate saved provider connection: codex", err2.Message);
+        Assert.False(File.Exists(Path.Combine(duplicateProvider, ".attempts-plan", "app-instance.json")));
+
+        var appWithCollidingModel = CreateAppRoot(new JsonObject
+        {
+            ["schema"] = 3,
+            ["providers"] = new JsonArray(new JsonObject
+            {
+                ["id"] = "existing-prov",
+                ["label"] = "Existing",
+                ["adapter"] = "api",
+                ["quotaPoolId"] = "existing",
+                ["models"] = new JsonArray(new JsonObject { ["id"] = "custom:m1", ["label"] = "m1", ["cli"] = "m1" })
+            })
+        });
+        var duplicateModel = Path.Combine(_root, "conn-dup-model");
+        Directory.CreateDirectory(Path.Combine(duplicateModel, ".attempts-plan"));
+        var dupModelConn = new JsonObject
+        {
+            ["id"] = "custom",
+            ["label"] = "Custom",
+            ["adapter"] = "api",
+            ["baseUrl"] = "https://api.example.com/v1",
+            ["apiProtocol"] = "openai",
+            ["modelIds"] = new JsonArray("m1"),
+            ["toolsEnabled"] = true
+        };
+        await File.WriteAllTextAsync(Path.Combine(duplicateModel, ".attempts-plan", "provider-connections.json"), new JsonArray(dupModelConn).ToJsonString());
+        var eDupModel = new CSharpEngineConnection(duplicateModel) { AppRootOverride = appWithCollidingModel, RefreshModelsOverride = false };
+        var errDupModel = await Assert.ThrowsAsync<InvalidOperationException>(() => eDupModel.StartAsync("test", TimeSpan.FromSeconds(5)));
+        Assert.Contains("Duplicate saved model connection: custom:m1", errDupModel.Message);
+        Assert.False(File.Exists(Path.Combine(duplicateModel, ".attempts-plan", "app-instance.json")));
+
+        var missingTool = Path.Combine(_root, "acct-missing-tool");
+        Directory.CreateDirectory(Path.Combine(missingTool, ".attempts-plan"));
+        AccountFolders.AddAccount(
+            Path.Combine(missingTool, ".attempts-plan", "accounts.json"),
+            Path.Combine(missingTool, ".attempts-plan", "accounts"),
+            "claude",
+            "claude");
+        var e3 = new CSharpEngineConnection(missingTool) { AppRootOverride = appRoot, RefreshModelsOverride = false };
+        var err3 = await Assert.ThrowsAsync<InvalidOperationException>(() => e3.StartAsync("test", TimeSpan.FromSeconds(5)));
+        Assert.Equal("Account has no configured AI tool.", err3.Message);
+        Assert.False(File.Exists(Path.Combine(missingTool, ".attempts-plan", "app-instance.json")));
+    }
+
+    [Fact]
+    public async Task Startup_closes_legacy_running_tasks_and_tracks_initial_models_sync()
+    {
+        var appRoot = CreateAppRoot(new JsonObject
+        {
+            ["schema"] = 3,
+            ["providers"] = new JsonArray(new JsonObject
+            {
+                ["id"] = "codex",
+                ["label"] = "ChatGPT",
+                ["adapter"] = "codex",
+                ["quotaPoolId"] = "ChatGPT",
+                ["enabled"] = true,
+                ["models"] = new JsonArray(new JsonObject { ["id"] = "gpt-5.5", ["label"] = "GPT-5.5", ["cli"] = "gpt-5.5", ["enabled"] = true })
+            })
+        });
+        var data = Path.Combine(_root, "startup-tasks");
+        Directory.CreateDirectory(data);
+        var plan = new JsonObject
+        {
+            ["schema"] = 2,
+            ["projects"] = new JsonArray(
+                CreateProjectJson("alpha", "Alpha", new JsonArray(new JsonObject
+                {
+                    ["id"] = "legacy-1",
+                    ["projectId"] = "alpha",
+                    ["revision_id"] = 1,
+                    ["title"] = "Legacy task",
+                    ["detail"] = "Old v1",
+                    ["status"] = "running",
+                    ["executionVersion"] = 1
+                })),
+                CreateProjectJson("beta", "Beta", new JsonArray(new JsonObject
+                {
+                    ["id"] = "v2-1",
+                    ["projectId"] = "beta",
+                    ["revision_id"] = 1,
+                    ["title"] = "Phase2 task",
+                    ["detail"] = "Keep v2",
+                    ["status"] = "running",
+                    ["executionVersion"] = 2
+                })))
+        };
+        await File.WriteAllTextAsync(Path.Combine(data, "plan.json"), plan.ToJsonString());
+
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var discoveryEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var engine = new CSharpEngineConnection(data)
+        {
+            AppRootOverride = appRoot,
+            ReadAccount = _ => Task.FromResult<ProviderAccounts.AccountMetadata?>(new ProviderAccounts.AccountMetadata("k1", "normal", "test", "2026-12-01T00:00:00.000Z")),
+            DiscoverModels = async _ =>
+            {
+                discoveryEntered.TrySetResult();
+                await gate.Task;
+                return new JsonObject
+                {
+                    ["ok"] = true,
+                    ["models"] = new JsonArray(
+                        new JsonObject { ["cli"] = "gpt-5.5", ["label"] = "GPT-5.5" },
+                        new JsonObject { ["cli"] = "gpt-6-new", ["label"] = "GPT-6 New" })
+                };
+            }
+        };
+
+        await engine.StartAsync("test", TimeSpan.FromSeconds(5));
+        Assert.True(engine.RefreshModelsEnabled);
+        await discoveryEntered.Task;
+        Assert.True(engine.ModelsChecking);
+
+        gate.TrySetResult();
+        await engine.WaitStartupAsync(waitModels: true, waitLegacy: true);
+        Assert.False(engine.ModelsChecking);
+
+        var saved = JsonNode.Parse(await File.ReadAllTextAsync(engine.PlanFile))!.AsObject();
+        var alphaTask = saved["projects"]![0]!["tasks"]![0]!.AsObject();
+        var betaTask = saved["projects"]![1]!["tasks"]![0]!.AsObject();
+        Assert.Equal("superseded", alphaTask["status"]!.GetValue<string>());
+        Assert.Equal(CSharpEngineConnection.LegacyReason, alphaTask["supersededReason"]!.GetValue<string>());
+        Assert.Equal("running", betaTask["status"]!.GetValue<string>());
+        Assert.Contains(engine.LiveModels.OfType<JsonObject>(), m => m["id"]!.GetValue<string>() == "codex:gpt-6-new");
+
+        // Failure in discovery still clears ModelsChecking in finally.
+        var failFolder = Path.Combine(_root, "startup-fail");
+        await using var failing = new CSharpEngineConnection(failFolder)
+        {
+            AppRootOverride = appRoot,
+            ReadAccount = _ => Task.FromResult<ProviderAccounts.AccountMetadata?>(ProviderAccounts.UnknownAccount()),
+            DiscoverModels = _ => Task.FromException<JsonObject>(new InvalidOperationException("boom"))
+        };
+        await failing.StartAsync("test", TimeSpan.FromSeconds(5));
+        await failing.WaitStartupAsync(waitModels: true, waitLegacy: true);
+        Assert.False(failing.ModelsChecking);
+    }
+
+    [Fact]
+    public async Task SyncAccounts_coalesces_concurrent_calls_and_invalidates_changed_accounts()
+    {
+        var appRoot = CreateAppRoot(new JsonObject
+        {
+            ["schema"] = 3,
+            ["providers"] = new JsonArray(new JsonObject
+            {
+                ["id"] = "codex",
+                ["label"] = "ChatGPT",
+                ["adapter"] = "codex",
+                ["quotaPoolId"] = "ChatGPT",
+                ["enabled"] = true,
+                ["models"] = new JsonArray(new JsonObject { ["id"] = "gpt-5.5", ["label"] = "GPT-5.5", ["cli"] = "gpt-5.5", ["enabled"] = true })
+            })
+        });
+        var data = Path.Combine(_root, "sync-accounts");
+        var currentKey = "acct-1";
+        var syncReads = 0;
+        var discoverCalls = 0;
+        TaskCompletionSource? gate = null;
+
+        await using var engine = new CSharpEngineConnection(data)
+        {
+            AppRootOverride = appRoot,
+            ReadAccount = async _ =>
+            {
+                Interlocked.Increment(ref syncReads);
+                if (gate is not null) await gate.Task;
+                return new ProviderAccounts.AccountMetadata(currentKey, "normal", "test", "2026-12-01T00:00:00.000Z");
+            },
+            DiscoverModels = _ =>
+            {
+                Interlocked.Increment(ref discoverCalls);
+                return Task.FromResult(new JsonObject
+                {
+                    ["ok"] = true,
+                    ["models"] = new JsonArray(new JsonObject { ["cli"] = "gpt-5.5", ["label"] = "GPT-5.5" })
+                });
+            }
+        };
+
+        await engine.StartAsync("test", TimeSpan.FromSeconds(5));
+        await engine.WaitStartupAsync(waitModels: true, waitLegacy: true);
+        Assert.Equal("acct-1", engine.Orchestrator.Store["lastAccountKeys"]!["codex"]!.GetValue<string>());
+
+        currentKey = "acct-2";
+        Volatile.Write(ref syncReads, 0);
+        Volatile.Write(ref discoverCalls, 0);
+        gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Make discovery fail during account switch so the invalidated available=false state stays observable.
+        var failAfterInvalidation = false;
+        engine.DiscoverModels = _ =>
+        {
+            Interlocked.Increment(ref discoverCalls);
+            return failAfterInvalidation
+                ? Task.FromResult(new JsonObject { ["ok"] = false, ["reason"] = "login check failed" })
+                : Task.FromResult(new JsonObject { ["ok"] = true, ["models"] = new JsonArray() });
+        };
+        failAfterInvalidation = true;
+
+        var s1 = engine.SyncAccountsAsync();
+        var s2 = engine.SyncAccountsAsync();
+        gate.TrySetResult();
+        await Task.WhenAll(s1, s2);
+
+        Assert.True(Volatile.Read(ref syncReads) == 1, $"Expected syncReads=1, actual={syncReads}");
+        Assert.True(Volatile.Read(ref discoverCalls) == 1, $"Expected discoverCalls=1, actual={discoverCalls}");
+        Assert.Equal("acct-2", engine.Orchestrator.Store["lastAccountKeys"]!["codex"]!.GetValue<string>());
+        var provider = engine.Orchestrator.ProviderDefinitions.OfType<JsonObject>().Single();
+        Assert.Equal("acct-2", provider["account"]!["key"]!.GetValue<string>());
+        var model = engine.LiveModels.OfType<JsonObject>().Single();
+        Assert.False(model["available"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public async Task AddAccount_and_AddConnection_update_live_catalog_and_reject_invalid_inputs()
+    {
+        var appRoot = CreateAppRoot(new JsonObject
+        {
+            ["schema"] = 3,
+            ["providers"] = new JsonArray(
+                new JsonObject
+                {
+                    ["id"] = "codex",
+                    ["label"] = "ChatGPT",
+                    ["adapter"] = "codex",
+                    ["quotaPoolId"] = "ChatGPT",
+                    ["enabled"] = true,
+                    ["models"] = new JsonArray(new JsonObject { ["id"] = "gpt-5.5", ["label"] = "GPT-5.5", ["cli"] = "gpt-5.5", ["enabled"] = true })
+                },
+                new JsonObject
+                {
+                    ["id"] = "grok",
+                    ["label"] = "Grok",
+                    ["adapter"] = "grok",
+                    ["quotaPoolId"] = "Grok",
+                    ["enabled"] = true,
+                    ["models"] = new JsonArray(new JsonObject { ["id"] = "grok-4", ["label"] = "Grok 4", ["cli"] = "grok-4", ["enabled"] = true })
+                },
+                new JsonObject
+                {
+                    ["id"] = "other",
+                    ["label"] = "Other",
+                    ["adapter"] = "api",
+                    ["quotaPoolId"] = "Other",
+                    ["enabled"] = true,
+                    ["models"] = new JsonArray(new JsonObject { ["id"] = "taken:m1", ["label"] = "M1", ["cli"] = "m1", ["enabled"] = true })
+                })
+        });
+        var data = Path.Combine(_root, "runtime-catalog");
+        await using var engine = new CSharpEngineConnection(data)
+        {
+            AppRootOverride = appRoot,
+            RefreshModelsOverride = false
+        };
+        await engine.StartAsync("test", TimeSpan.FromSeconds(5));
+
+        var badAccount = await Assert.ThrowsAsync<EngineStatusException>(() => engine.AddAccountAsync("grok"));
+        Assert.Equal(400, badAccount.StatusCode);
+        Assert.Equal("This AI tool does not support another account.", badAccount.Message);
+
+        var added = await engine.AddAccountAsync("codex");
+        Assert.Equal("codex", added["providerId"]!.GetValue<string>());
+        Assert.True(Directory.Exists(added["folder"]!.GetValue<string>()));
+        Assert.Contains("codex login", added["signInCommand"]!.GetValue<string>());
+
+        var persistedAccounts = AccountFolders.ReadAccounts(
+            Path.Combine(engine.AttemptsFolder, "accounts.json"),
+            Path.Combine(engine.AttemptsFolder, "accounts"));
+        var savedAcc = Assert.Single(persistedAccounts);
+        var accountProviderId = "codex@" + savedAcc.Id;
+        Assert.Contains(engine.Orchestrator.ProviderDefinitions.OfType<JsonObject>(), p => p["id"]!.GetValue<string>() == accountProviderId);
+        var clonedModel = engine.LiveModels.OfType<JsonObject>().First(m => m["id"]!.GetValue<string>() == "gpt-5.5@" + savedAcc.Id);
+        Assert.False(clonedModel["enabled"]!.GetValue<bool>());
+        Assert.Empty(clonedModel["roles"]!.AsObject());
+        Assert.Contains(engine.ProviderModels!.Snapshot()["providers"]!.AsArray().OfType<JsonObject>(), p => p["providerId"]!.GetValue<string>() == accountProviderId);
+
+        var nestedAccount = await Assert.ThrowsAsync<EngineStatusException>(() => engine.AddAccountAsync(accountProviderId));
+        Assert.Equal(400, nestedAccount.StatusCode);
+
+        var connInput = new JsonObject
+        {
+            ["id"] = "deepseek",
+            ["label"] = "DeepSeek",
+            ["adapter"] = "api",
+            ["baseUrl"] = "https://api.deepseek.com/v1",
+            ["authEnv"] = "DEEPSEEK_API_KEY",
+            ["apiProtocol"] = "openai",
+            ["modelIds"] = new JsonArray("deepseek-chat"),
+            ["toolsEnabled"] = true
+        };
+        var conn = await engine.AddConnectionAsync(connInput);
+        Assert.Equal("deepseek", conn["id"]!.GetValue<string>());
+        Assert.Contains(engine.Orchestrator.ProviderDefinitions.OfType<JsonObject>(), p => p["id"]!.GetValue<string>() == "deepseek");
+        Assert.Contains(engine.LiveModels.OfType<JsonObject>(), m => m["id"]!.GetValue<string>() == "deepseek:deepseek-chat");
+        Assert.Contains(engine.ProviderModels.Snapshot()["providers"]!.AsArray().OfType<JsonObject>(), p => p["providerId"]!.GetValue<string>() == "deepseek");
+        var savedConns = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(engine.AttemptsFolder, "provider-connections.json")))!.AsArray();
+        Assert.Single(savedConns);
+
+        var dupProviderErr = await Assert.ThrowsAsync<EngineStatusException>(() => engine.AddConnectionAsync(connInput));
+        Assert.Equal(400, dupProviderErr.StatusCode);
+        Assert.Equal("Provider ID already exists. Use a new connection ID.", dupProviderErr.Message);
+
+        var dupModelConn = new JsonObject
+        {
+            ["id"] = "taken",
+            ["label"] = "Taken",
+            ["adapter"] = "api",
+            ["baseUrl"] = "https://api.example.com/v1",
+            ["apiProtocol"] = "openai",
+            ["modelIds"] = new JsonArray("m1"),
+            ["toolsEnabled"] = true
+        };
+        var takenErr = await Assert.ThrowsAsync<EngineStatusException>(() => engine.AddConnectionAsync(dupModelConn));
+        Assert.Equal(400, takenErr.StatusCode);
+        Assert.Equal("Model ID already exists.", takenErr.Message);
+    }
+
+    [Fact]
+    public async Task Orchestrator_options_wire_ReadPlan_CompleteTasks_and_KeepWorkPlan()
+    {
+        var appRoot = CreateAppRoot(new JsonObject
+        {
+            ["schema"] = 3,
+            ["providers"] = new JsonArray(new JsonObject
+            {
+                ["id"] = "codex",
+                ["label"] = "ChatGPT",
+                ["adapter"] = "codex",
+                ["quotaPoolId"] = "ChatGPT",
+                ["enabled"] = true,
+                ["models"] = new JsonArray(new JsonObject { ["id"] = "gpt-5.5", ["label"] = "GPT-5.5", ["cli"] = "gpt-5.5", ["enabled"] = true })
+            })
+        });
+        var data = Path.Combine(_root, "orch-plan-ops");
+        Directory.CreateDirectory(data);
+        var projFolder = Path.Combine(_root, "proj-alpha");
+        Directory.CreateDirectory(projFolder);
+        var planJson = new JsonObject
+        {
+            ["schema"] = 2,
+            ["projects"] = new JsonArray(
+                CreateProjectJson("alpha", "Alpha", new JsonArray(new JsonObject
+                {
+                    ["id"] = "task-1",
+                    ["projectId"] = "alpha",
+                    ["revision_id"] = 1,
+                    ["title"] = "Build feature",
+                    ["detail"] = "Detail",
+                    ["status"] = "running",
+                    ["executionVersion"] = 2
+                }), projFolder))
+        };
+        await File.WriteAllTextAsync(Path.Combine(data, "plan.json"), planJson.ToJsonString());
+
+        await using var engine = new CSharpEngineConnection(data) { AppRootOverride = appRoot, RefreshModelsOverride = false };
+        await engine.StartAsync("test", TimeSpan.FromSeconds(5));
+        await engine.WaitStartupAsync(waitModels: true, waitLegacy: true);
+
+        Assert.False(engine.Orchestrator.Options.KeepWorkPlan!());
+        await File.WriteAllTextAsync(engine.PlanFile + ".settings.json", """{"projectsRoot":"","keepWorkPlan":true}""");
+        Assert.True(engine.Orchestrator.Options.KeepWorkPlan!());
+
+        var read = await engine.Orchestrator.Options.ReadPlan!(CancellationToken.None);
+        var alpha = Assert.Single(read.Projects);
+        Assert.Equal("Build Alpha", alpha.Goal);
+        Assert.Equal("1", alpha.Revisions![0].Id);
+        var task = Assert.Single(alpha.Tasks!);
+        Assert.Equal("1", task.RevisionId);
+
+        var fp = OrchestratorState.JobFingerprint(task);
+        var unchanged = await engine.Orchestrator.Options.CompleteTasks!(
+            [new CompletedNotebookTask("alpha", "task-1", "wrong-fp", "att-0", "mt-0")],
+            CancellationToken.None);
+        Assert.Equal("running", unchanged.Projects[0].Tasks![0].Status);
+
+        var completed = await engine.Orchestrator.Options.CompleteTasks!(
+            [new CompletedNotebookTask("alpha", "task-1", fp, "att-1", "mt-1")],
+            CancellationToken.None);
+        Assert.Equal("complete", completed.Projects[0].Tasks![0].Status);
+
+        var saved = JsonNode.Parse(await File.ReadAllTextAsync(engine.PlanFile))!.AsObject();
+        var savedTask = saved["projects"]![0]!["tasks"]![0]!.AsObject();
+        Assert.Equal("complete", savedTask["status"]!.GetValue<string>());
+        Assert.Equal("att-1", savedTask["attemptId"]!.GetValue<string>());
+        Assert.Equal("mt-1", savedTask["megaTaskId"]!.GetValue<string>());
+        Assert.False(string.IsNullOrEmpty(savedTask["completedAt"]!.GetValue<string>()));
+    }
+
+    [Fact]
+    public async Task FetchPlans_dedupes_quota_pools_and_falls_back_when_account_mismatches()
+    {
+        var appRoot = CreateAppRoot(new JsonObject
+        {
+            ["schema"] = 3,
+            ["providers"] = new JsonArray(
+                new JsonObject
+                {
+                    ["id"] = "codex",
+                    ["label"] = "ChatGPT",
+                    ["adapter"] = "codex",
+                    ["quotaPoolId"] = "SharedPool",
+                    ["enabled"] = true,
+                    ["models"] = new JsonArray(new JsonObject { ["id"] = "gpt-5.5", ["label"] = "GPT-5.5", ["cli"] = "gpt-5.5", ["enabled"] = true })
+                },
+                new JsonObject
+                {
+                    ["id"] = "grok",
+                    ["label"] = "Grok",
+                    ["adapter"] = "grok",
+                    ["quotaPoolId"] = "SharedPool",
+                    ["enabled"] = true,
+                    ["models"] = new JsonArray(new JsonObject { ["id"] = "grok-4", ["label"] = "Grok 4", ["cli"] = "grok-4", ["enabled"] = true })
+                })
+        });
+        var data = Path.Combine(_root, "fetch-plans");
+
+        var accountKey = "acct-stable";
+        await using var engine = new CSharpEngineConnection(data)
+        {
+            AppRootOverride = appRoot,
+            RefreshModelsOverride = false,
+            MonitorIntervalMs = 0,
+            ReadAccount = provider =>
+            {
+                var id = provider["id"]!.GetValue<string>();
+                return Task.FromResult<ProviderAccounts.AccountMetadata?>(
+                    new ProviderAccounts.AccountMetadata(accountKey + ":" + id, "normal", "test", "2026-12-01T00:00:00.000Z"));
+            }
+        };
+        await engine.StartAsync("test", TimeSpan.FromSeconds(5));
+        await engine.WaitStartupAsync(waitModels: true, waitLegacy: true);
+        await engine.SyncAccountsAsync();
+
+        var plans = await engine.FetchPlansAsync();
+        // codex and grok share SharedPool, so FetchPlans emits one row for that pool.
+        var plan = Assert.Single(plans.OfType<JsonObject>());
+        Assert.Equal("SharedPool", plan["id"]!.GetValue<string>());
+        Assert.True(plan.ContainsKey("label"));
+        Assert.Equal("acct-stable:codex", plan["accountKey"]!.GetValue<string>());
+        Assert.True(plan.ContainsKey("readable"));
+
+        // Account identity changed after the stored account key: force unreadable fallback.
+        accountKey = "acct-changed";
+        var mismatched = Assert.Single((await engine.FetchPlansAsync()).OfType<JsonObject>());
+        Assert.False(mismatched["readable"]!.GetValue<bool>());
+        Assert.False(mismatched["exhausted"]!.GetValue<bool>());
+        Assert.Null(mismatched["leftPct"]);
+        Assert.Equal("SharedPool", mismatched["id"]!.GetValue<string>());
+        Assert.False(string.IsNullOrEmpty(mismatched["label"]!.GetValue<string>()));
+        Assert.Equal("acct-stable:codex", mismatched["accountKey"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task PrepareTask_creates_chat_task_supersedes_running_and_rejects_missing_project()
+    {
+        var appRoot = CreateAppRoot(new JsonObject
+        {
+            ["schema"] = 3,
+            ["providers"] = new JsonArray(new JsonObject
+            {
+                ["id"] = "codex",
+                ["label"] = "ChatGPT",
+                ["adapter"] = "codex",
+                ["quotaPoolId"] = "ChatGPT",
+                ["enabled"] = true,
+                ["models"] = new JsonArray(new JsonObject { ["id"] = "gpt-5.5", ["label"] = "GPT-5.5", ["cli"] = "gpt-5.5", ["enabled"] = true })
+            })
+        });
+        var data = Path.Combine(_root, "prepare-task");
+        Directory.CreateDirectory(data);
+        var projFolder = Path.Combine(_root, "proj-prepare");
+        Directory.CreateDirectory(projFolder);
+        var planJson = new JsonObject
+        {
+            ["schema"] = 2,
+            ["projects"] = new JsonArray(
+                CreateProjectJson("alpha", "Alpha", new JsonArray(new JsonObject
+                {
+                    ["id"] = "task-old",
+                    ["projectId"] = "alpha",
+                    ["revision_id"] = 1,
+                    ["title"] = "Old work",
+                    ["detail"] = "Running already",
+                    ["status"] = "running",
+                    ["executionVersion"] = 2
+                }), projFolder))
+        };
+        await File.WriteAllTextAsync(Path.Combine(data, "plan.json"), planJson.ToJsonString());
+
+        await using var engine = new CSharpEngineConnection(data)
+        {
+            AppRootOverride = appRoot,
+            RefreshModelsOverride = false,
+            MonitorIntervalMs = 0
+        };
+        await engine.StartAsync("test", TimeSpan.FromSeconds(5));
+        await engine.WaitStartupAsync(waitModels: true, waitLegacy: true);
+
+        var missing = await engine.Orchestrator.Options.PrepareTask!(
+            new OrchestratorLeadQuestions.TaskPreparationRequest("missing", "Do a thing", () => true),
+            CancellationToken.None);
+        Assert.False(missing["ok"]!.GetValue<bool>());
+        Assert.Equal("Selected project no longer exists.", missing["reason"]!.GetValue<string>());
+
+        var cancelled = await engine.Orchestrator.Options.PrepareTask!(
+            new OrchestratorLeadQuestions.TaskPreparationRequest("alpha", "Cancelled work", () => false),
+            CancellationToken.None);
+        Assert.False(cancelled["ok"]!.GetValue<bool>());
+        Assert.Equal("Request cancelled before creating the task.", cancelled["reason"]!.GetValue<string>());
+
+        var prepared = await engine.Orchestrator.Options.PrepareTask!(
+            new OrchestratorLeadQuestions.TaskPreparationRequest(
+                "alpha",
+                "Build the dashboard\nwith charts",
+                () => true,
+                new JsonObject { ["id"] = "gpt-5.5", ["label"] = "GPT-5.5", ["provider"] = "codex" }),
+            CancellationToken.None);
+        Assert.True(prepared["ok"]!.GetValue<bool>());
+        var task = prepared["task"]!.AsObject();
+        Assert.StartsWith("chat-", task["id"]!.GetValue<string>());
+        Assert.Equal("Build the dashboard", task["title"]!.GetValue<string>());
+        Assert.Equal("Build the dashboard\nwith charts", task["detail"]!.GetValue<string>());
+        Assert.Equal(2, task["executionVersion"]!.GetValue<int>());
+        Assert.Equal("implementation", task["kind"]!.GetValue<string>());
+        Assert.Equal("chat", task["source"]!.GetValue<string>());
+        Assert.Equal("discretion", task["timing"]!.GetValue<string>());
+        Assert.Equal("running", task["status"]!.GetValue<string>());
+        Assert.Equal("gpt-5.5", task["goldModel"]!["id"]!.GetValue<string>());
+
+        var saved = JsonNode.Parse(await File.ReadAllTextAsync(engine.PlanFile))!.AsObject();
+        var tasks = saved["projects"]![0]!["tasks"]!.AsArray().OfType<JsonObject>().ToList();
+        Assert.Equal(2, tasks.Count);
+        Assert.Equal("superseded", tasks[0]["status"]!.GetValue<string>());
+        Assert.Equal("running", tasks[1]["status"]!.GetValue<string>());
+        Assert.StartsWith("chat-", tasks[1]["id"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task MonitorTick_awaits_startup_syncs_accounts_and_skips_when_not_watching()
+    {
+        var appRoot = CreateAppRoot(new JsonObject
+        {
+            ["schema"] = 3,
+            ["providers"] = new JsonArray(new JsonObject
+            {
+                ["id"] = "codex",
+                ["label"] = "ChatGPT",
+                ["adapter"] = "codex",
+                ["quotaPoolId"] = "ChatGPT",
+                ["enabled"] = true,
+                ["models"] = new JsonArray(new JsonObject { ["id"] = "gpt-5.5", ["label"] = "GPT-5.5", ["cli"] = "gpt-5.5", ["enabled"] = true })
+            })
+        });
+        var data = Path.Combine(_root, "monitor-tick");
+        var syncReads = 0;
+        await using var engine = new CSharpEngineConnection(data)
+        {
+            AppRootOverride = appRoot,
+            MonitorIntervalMs = 0,
+            ReadAccount = _ =>
+            {
+                Interlocked.Increment(ref syncReads);
+                return Task.FromResult<ProviderAccounts.AccountMetadata?>(
+                    new ProviderAccounts.AccountMetadata("k-monitor", "normal", "test", "2026-12-01T00:00:00.000Z"));
+            },
+            DiscoverModels = _ => Task.FromResult(new JsonObject
+            {
+                ["ok"] = true,
+                ["models"] = new JsonArray(new JsonObject { ["cli"] = "gpt-5.5", ["label"] = "GPT-5.5" })
+            })
+        };
+        await engine.StartAsync("test", TimeSpan.FromSeconds(5));
+        await engine.WaitStartupAsync(waitModels: true, waitLegacy: true);
+        var afterStartup = Volatile.Read(ref syncReads);
+
+        await engine.MonitorTickAsync();
+        Assert.True(Volatile.Read(ref syncReads) > afterStartup);
+
+        // Overlapping ticks are coalesced: a second call while the first holds _monitoring is a no-op.
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        engine.ReadAccount = async _ =>
+        {
+            await gate.Task;
+            return new ProviderAccounts.AccountMetadata("k-monitor", "normal", "test", "2026-12-01T00:00:00.000Z");
+        };
+        var first = engine.MonitorTickAsync();
+        await Task.Delay(20);
+        var second = engine.MonitorTickAsync();
+        Assert.True(second.IsCompleted);
+        gate.TrySetResult();
+        await first;
+    }
+
+    [Fact]
+    public async Task Dispose_stops_callbacks_then_waits_monitor_before_drain()
+    {
+        var engine = await Started();
+        engine.MonitorIntervalMs = 0;
+        Assert.Equal(1, engine.AcceptCallbacks);
+
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var write = engine.InWriteQueueAsync(async () =>
+        {
+            entered.TrySetResult();
+            await release.Task;
+            return 1;
+        });
+        await entered.Task;
+
+        var dispose = engine.DisposeAsync().AsTask();
+        await Task.Delay(40);
+        Assert.False(dispose.IsCompleted);
+        Assert.Equal(0, engine.AcceptCallbacks);
+        Assert.Equal(["stop", "monitor"], engine.LifetimeTrace);
+
+        release.TrySetResult();
+        Assert.Equal(1, await write);
+        await dispose;
+        Assert.Equal(["stop", "monitor", "drain", "shutdown", "release"], engine.LifetimeTrace);
+    }
+
     static JsonObject ReadLock(CSharpEngineConnection engine)
     {
         var file = Path.Combine(engine.AttemptsFolder, "app-instance.json");
@@ -439,9 +1189,46 @@ public sealed class CSharpEngineConnectionTests : IDisposable
     async Task<CSharpEngineConnection> Started()
     {
         var folder = Path.Combine(_root, Guid.NewGuid().ToString("N"));
-        var engine = new CSharpEngineConnection(folder);
+        var engine = new CSharpEngineConnection(folder) { RefreshModelsOverride = false };
         await engine.StartAsync("test", TimeSpan.FromSeconds(5));
         return engine;
+    }
+
+    string CreateAppRoot(JsonObject catalog)
+    {
+        var root = Path.Combine(_root, "app-" + Guid.NewGuid().ToString("N"));
+        var fixtures = Path.Combine(root, "fixtures");
+        Directory.CreateDirectory(fixtures);
+        File.WriteAllText(Path.Combine(root, "models.json"), catalog.ToJsonString());
+        File.WriteAllText(Path.Combine(fixtures, "starter-notebook.json"), new JsonObject
+        {
+            ["schema"] = 2,
+            ["projects"] = new JsonArray(CreateProjectJson("alpha", "Alpha", new JsonArray()))
+        }.ToJsonString());
+        return root;
+    }
+
+    static JsonObject CreateProjectJson(string id, string name, JsonArray tasks, string? folder = null)
+    {
+        var proj = new JsonObject { ["id"] = id, ["name"] = name };
+        if (folder is not null) proj["folder"] = folder;
+        return new JsonObject
+        {
+            ["schema"] = 1,
+            ["project"] = proj,
+            ["revisions"] = new JsonArray(new JsonObject
+            {
+                ["id"] = 1,
+                ["mode"] = "manual",
+                ["title"] = "Start",
+                ["createdAt"] = "2026-12-01T00:00:00.000Z",
+                ["direction"] = "Build " + name,
+                ["state"] = "Ready",
+                ["closed"] = new JsonArray(),
+                ["open"] = new JsonArray()
+            }),
+            ["tasks"] = tasks
+        };
     }
 
     async Task AssertMapped(CSharpEngineConnection engine, Exception error, int status, string field, string message)
