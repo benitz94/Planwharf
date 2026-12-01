@@ -1,4 +1,10 @@
-// Port of engine/notebook-file.cjs.
+// Port of engine/notebook-file.cjs and server.cjs plan read/write/version helpers.
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
 namespace Planwharf.Engine;
 
 // Create only the default local notebook; explicit missing paths remain errors.
@@ -8,6 +14,97 @@ public static class NotebookFile
 {
     // ERROR_FILE_EXISTS, ERROR_ALREADY_EXISTS, and POSIX EEXIST. Node swallows only EEXIST.
     const int ErrorFileExists = 80, ErrorAlreadyExists = 183, Eexist = 17;
+
+    static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+    static readonly JsonSerializerOptions CompactJsonOptions = new()
+    {
+        WriteIndented = false,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+    static readonly JsonSerializerOptions IndentedJsonOptions = new()
+    {
+        WriteIndented = true,
+        IndentSize = 2,
+        NewLine = "\n",
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
+    // Notes and visit markers do not invalidate an open Living Plan editor.
+    public static string PlanVersion(JsonNode? plan)
+    {
+        JsonNode? normalized = plan;
+        if (plan is JsonObject obj)
+        {
+            var clone = obj.DeepClone().AsObject();
+            if (clone.TryGetPropertyValue("schema", out var schemaNode)
+                && schemaNode is JsonValue schemaValue
+                && schemaValue.TryGetValue<int>(out var schema)
+                && schema == 2)
+            {
+                if (clone["projects"] is JsonArray projects)
+                {
+                    foreach (var entry in projects)
+                    {
+                        if (entry is JsonObject project) project.Remove("home");
+                    }
+                }
+            }
+            else
+            {
+                clone.Remove("home");
+            }
+            normalized = clone;
+        }
+
+        var json = normalized is null ? "null" : normalized.ToJsonString(CompactJsonOptions);
+        var hash = SHA256.HashData(Utf8NoBom.GetBytes(json));
+        return Convert.ToHexStringLower(hash);
+    }
+
+    public static JsonNode ReadPlan(string file, string? appRoot = null)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        if (appRoot is not null) EnsureDefaultNotebook(file, appRoot);
+        var text = File.ReadAllText(file, Encoding.UTF8);
+        return ParseAndValidatePlan(text);
+    }
+
+    public static async Task<JsonNode> ReadPlanAsync(string file, string? appRoot = null, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        if (appRoot is not null) EnsureDefaultNotebook(file, appRoot);
+        var text = await File.ReadAllTextAsync(file, Encoding.UTF8, ct).ConfigureAwait(false);
+        return ParseAndValidatePlan(text);
+    }
+
+    static JsonNode ParseAndValidatePlan(string text)
+    {
+        var parsed = JsonNode.Parse(text);
+        if (!Plan.Validate(parsed)) throw new InvalidOperationException(Strings.T("The plan file is invalid."));
+        return parsed!;
+    }
+
+    public static async Task WritePlanAsync(string file, JsonNode data, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        ArgumentNullException.ThrowIfNull(data);
+
+        var temporary = $"{file}.{Guid.NewGuid():D}.tmp";
+        var bytes = Utf8NoBom.GetBytes(data.ToJsonString(IndentedJsonOptions) + "\n");
+        try
+        {
+            await using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, useAsync: true))
+            {
+                await stream.WriteAsync(bytes, ct).ConfigureAwait(false);
+                stream.Flush(flushToDisk: true);
+            }
+            await AtomicRename.ReplaceNotebookAsync(temporary, file, ct: ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            try { File.Delete(temporary); } catch { /* best-effort cleanup */ }
+        }
+    }
 
     public static void EnsureDefaultNotebook(string file, string root)
     {

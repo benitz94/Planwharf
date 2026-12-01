@@ -187,19 +187,19 @@ public sealed partial class Orchestrator
             providerEnabled[providerId] = TeamBool(input["enabled"]);
         if (input["showAll"]?.GetValueKind() is System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False)
             visibility[providerId] = TeamBool(input["showAll"]);
-        if (input["allModelsEnabled"]?.GetValueKind() is System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False
-            && TeamBool(input["allModelsEnabled"]))
+        if (input["allModelsEnabled"]?.GetValueKind() is System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False)
         {
+            var allModelsEnabled = TeamBool(input["allModelsEnabled"]);
             var enabledStore = TeamObject(Store, "enabled");
             var rolesStore = TeamObject(Store, "modelRoles");
-            foreach (var model in RosterRows().Where(item => TeamText(item["providerId"]) == providerId || TeamText(item["provider"]) == providerId))
+            foreach (var model in RosterRows().Where(item => (TeamText(item["providerId"]) is { Length: > 0 } pid ? pid : TeamText(item["provider"])) == providerId))
             {
                 var eligible = ModelRoles.RoleEligibility(model);
                 var modelId = TeamText(model["id"]);
-                enabledStore[modelId] = true;
+                enabledStore[modelId] = allModelsEnabled;
                 var roles = new JsonObject();
                 foreach (var role in ModelRoles.RoleIds)
-                    roles[role] = eligible[role] && (role != "supervisor" || ModelRoles.WithModelRoles(model)["roles"]?[role]?.GetValueKind() == System.Text.Json.JsonValueKind.True);
+                    roles[role] = allModelsEnabled && eligible[role] && (role != "supervisor" || ModelRoles.WithModelRoles(model)["roles"]?[role]?.GetValueKind() == System.Text.Json.JsonValueKind.True);
                 rolesStore[modelId] = roles;
                 if (TeamText(model["accountScope"]) is { Length: > 0 } scope)
                     TeamObject(TeamObject(Store, "accountModelRoles"), scope)[modelId] = roles.DeepClone();
@@ -211,6 +211,17 @@ public sealed partial class Orchestrator
 
     public JsonObject SetCatalogSettings(JsonObject input)
         => SetCatalogSettingsAsync(input).GetAwaiter().GetResult();
+
+    /// <summary>Appends a runtime-attached or saved-connection provider and its models to the live catalog.</summary>
+    public void AddCatalogProvider(JsonObject provider, IEnumerable<JsonObject> models)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        ArgumentNullException.ThrowIfNull(models);
+        ProviderDefinitions.Add((JsonNode)provider.DeepClone());
+        foreach (var model in models)
+            if (model is not null)
+                ModelCatalog.Add((JsonNode)model.DeepClone());
+    }
 
     public async Task<JsonObject> SetSavingModeAsync(string projectId, string mode, CancellationToken cancellationToken = default)
     {

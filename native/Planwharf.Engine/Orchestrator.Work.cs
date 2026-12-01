@@ -224,7 +224,7 @@ public sealed partial class Orchestrator
         {
             var planFile = new PlanFile(null);
             var goal = item.Revisions?.LastOrDefault()?.Direction?.Trim() ?? "";
-            var prepared = planFile.Prepare(folder, new PlanPrepareOptions(Goal: goal, Steps: [], KeepWorkPlan: false));
+            var prepared = planFile.Prepare(folder, new PlanPrepareOptions(Goal: goal, Steps: [], KeepWorkPlan: Options.KeepWorkPlan?.Invoke() ?? false));
             if (!prepared.Ok) return (false, prepared.Reason);
             return (true, null);
         }
