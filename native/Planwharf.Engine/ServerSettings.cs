@@ -89,7 +89,7 @@ public static partial class ServerSettings
         await AssertFolderAsync(folder);
 
         var current = await ReadSettingsAsync(planFile, ct);
-        var updatedRoot = folder.Length > 0 ? Path.GetFullPath(folder) : "";
+        var updatedRoot = folder.Length > 0 ? CanonicalDirectory(folder) : "";
         var updated = new ServerSettingsData(updatedRoot, current.KeepWorkPlan);
 
         var json = new JsonObject
@@ -122,21 +122,54 @@ public static partial class ServerSettings
         if (ReservedWindowsName().IsMatch(leaf))
             leaf = "Project-" + leaf;
 
-        var resolvedRoot = Path.GetFullPath(settings.ProjectsRoot);
+        var resolvedRoot = CanonicalDirectory(settings.ProjectsRoot);
         for (var n = 1; n <= 1000; n++)
         {
             var candidateName = n == 1 ? leaf : $"{leaf}-{n}";
-            var folder = Path.Combine(settings.ProjectsRoot, candidateName);
+            var folder = Path.Combine(resolvedRoot, candidateName);
             if (Path.GetDirectoryName(folder) != resolvedRoot)
                 throw Fail(400, "Invalid project folder.");
 
-            if (Directory.Exists(folder) || File.Exists(folder))
-                continue;
-
-            Directory.CreateDirectory(folder);
-            return folder;
+            try
+            {
+                CreateExclusiveDirectory(folder);
+                return folder;
+            }
+            catch (IOException) when (Directory.Exists(folder) || File.Exists(folder))
+            {
+                // Another caller already claimed this name; try the next suffix.
+            }
         }
 
         throw Fail(409, "Too many folders with this project name.");
+    }
+
+    // Node path.resolve strips a trailing separator except on a drive or UNC root.
+    static string CanonicalDirectory(string path)
+    {
+        var full = Path.GetFullPath(path);
+        var root = Path.GetPathRoot(full);
+        if (root is not null && full.Equals(root, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            return root;
+        return full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+    }
+
+    // fs.mkdir is exclusive: a second creator must see EEXIST and pick the next name.
+    static void CreateExclusiveDirectory(string folder)
+    {
+        if (Directory.Exists(folder) || File.Exists(folder))
+            throw new IOException();
+
+        var temporary = folder + "." + Guid.NewGuid().ToString("N") + ".new";
+        Directory.CreateDirectory(temporary);
+        try
+        {
+            Directory.Move(temporary, folder);
+        }
+        catch
+        {
+            try { Directory.Delete(temporary, recursive: true); } catch { /* best-effort */ }
+            throw;
+        }
     }
 }

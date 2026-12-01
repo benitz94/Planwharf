@@ -589,6 +589,46 @@ public sealed class EngineRoutesTests
 
         var missingNote = await world.Send("POST", "/api/notes", JsonSerializer.Serialize(new { projectId = "alpha", action = "delete", id = noteId }));
         Assert.Equal(404, missingNote.StatusCode);
+
+        var notebook = JsonNode.Parse(File.ReadAllText(world.PlanFile))!.AsObject();
+        var filled = new JsonArray();
+        for (var i = 0; i < 1000; i++)
+        {
+            filled.Add(new JsonObject
+            {
+                ["id"] = "note-" + i,
+                ["text"] = "n" + i,
+                ["createdAt"] = "2026-01-01T00:00:00.000Z",
+                ["pinned"] = false,
+                ["aiRelevant"] = false
+            });
+        }
+        notebook["projects"]![0]!["home"] = new JsonObject { ["notes"] = filled };
+        File.WriteAllText(world.PlanFile, notebook.ToJsonString());
+        var atCap = await world.Send("POST", "/api/notes", """{"projectId":"alpha","action":"add","text":"one more"}""");
+        Assert.Equal(400, atCap.StatusCode);
+        Assert.Contains("Enter a note of up to 10,000 characters.", atCap.Body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Projects_post_accepts_a_projects_root_with_a_trailing_slash()
+    {
+        using var world = new World();
+        world.WriteNotebook();
+        var version = JsonNode.Parse((await world.Send("GET", "/api/plan")).Body)!["version"]!.GetValue<string>();
+        var rootDir = Path.Combine(world.Dir, "slash-projects");
+        Directory.CreateDirectory(rootDir);
+        var withSlash = rootDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        var saved = await world.Send("POST", "/api/settings", JsonSerializer.Serialize(new { projectsRoot = withSlash }));
+        Assert.Equal(200, saved.StatusCode);
+        var storedRoot = JsonNode.Parse(saved.Body)!["projectsRoot"]!.GetValue<string>();
+        Assert.False(storedRoot.EndsWith(Path.DirectorySeparatorChar) || storedRoot.EndsWith(Path.AltDirectorySeparatorChar));
+
+        var created = await world.Send("POST", "/api/projects", JsonSerializer.Serialize(new { version, createFolder = true, project = new { name = "SlashChild", direction = "Build it" } }));
+        Assert.Equal(201, created.StatusCode);
+        var folder = JsonNode.Parse(created.Body)!["plan"]!["projects"]![1]!["project"]!["folder"]!.GetValue<string>();
+        Assert.True(Directory.Exists(folder));
+        Assert.Equal(Path.Combine(storedRoot, "SlashChild"), folder);
     }
 
     [Fact]

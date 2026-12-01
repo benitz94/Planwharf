@@ -466,4 +466,61 @@ public sealed class NotebookFileTests : IDisposable
         await Assert.ThrowsAnyAsync<Exception>(() => NotebookFile.WritePlanAsync(dirTarget, data));
         Assert.Empty(Directory.GetFiles(root, "*.tmp"));
     }
+
+    [Fact]
+    public void PlanVersion_hashes_null_and_non_object_nodes_without_throwing()
+    {
+        var nullHash = Convert.ToHexStringLower(SHA256.HashData("null"u8));
+        Assert.Equal(nullHash, NotebookFile.PlanVersion(null));
+
+        var array = JsonNode.Parse("""[1,"A & B"]""");
+        var expectedArray = Convert.ToHexStringLower(SHA256.HashData("""[1,"A & B"]"""u8));
+        Assert.Equal(expectedArray, NotebookFile.PlanVersion(array));
+
+        var mixed = JsonNode.Parse("""{"schema":2,"projects":[{"id":"p1","home":{"x":1}},"skip",{"id":"p2","home":{"y":2}}]}""");
+        var expectedMixed = Convert.ToHexStringLower(SHA256.HashData("""{"schema":2,"projects":[{"id":"p1"},"skip",{"id":"p2"}]}"""u8));
+        Assert.Equal(expectedMixed, NotebookFile.PlanVersion(mixed));
+    }
+
+    [Fact]
+    public async Task ReadPlanAsync_rejects_unreadable_json_and_WritePlanAsync_cleans_up_on_cancel()
+    {
+        var root = Path.Combine(home, "read-write-edges");
+        Directory.CreateDirectory(root);
+        var broken = Path.Combine(root, "broken.json");
+        File.WriteAllText(broken, "{not json");
+        await Assert.ThrowsAnyAsync<System.Text.Json.JsonException>(() => NotebookFile.ReadPlanAsync(broken));
+
+        var missing = Path.Combine(root, "missing.json");
+        await Assert.ThrowsAsync<FileNotFoundException>(() => NotebookFile.ReadPlanAsync(missing));
+
+        var planPath = Path.Combine(root, "plan.json");
+        var data = JsonNode.Parse("""{"schema":2,"projects":[]}""")!;
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => NotebookFile.WritePlanAsync(planPath, data, cts.Token));
+        Assert.Empty(Directory.GetFiles(root, "*.tmp"));
+    }
+
+    [Fact]
+    public async Task Concurrent_WritePlanAsync_calls_leave_one_valid_notebook()
+    {
+        var root = Path.Combine(home, "write-race");
+        Directory.CreateDirectory(root);
+        var planPath = Path.Combine(root, "plan.json");
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writers = Enumerable.Range(0, 8).Select(async n =>
+        {
+            await start.Task;
+            var data = JsonNode.Parse($$"""{"schema":2,"n":{{n}},"projects":[]}""")!;
+            await NotebookFile.WritePlanAsync(planPath, data);
+        }).ToArray();
+        start.SetResult();
+        await Task.WhenAll(writers);
+
+        var parsed = JsonNode.Parse(File.ReadAllText(planPath));
+        Assert.NotNull(parsed);
+        Assert.Equal(2, parsed!["schema"]!.GetValue<int>());
+        Assert.Empty(Directory.GetFiles(root, "*.tmp"));
+    }
 }

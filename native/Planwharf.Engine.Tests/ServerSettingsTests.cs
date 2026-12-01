@@ -178,4 +178,80 @@ public sealed class ServerSettingsTests : IDisposable
         Assert.Equal(409, ex.StatusCode);
         Assert.Equal("Too many folders with this project name.", ex.Message);
     }
+
+    [Fact]
+    public async Task CreateProjectFolderAsync_skips_an_occupying_file_and_prefixes_reserved_names()
+    {
+        var rootDir = Path.Combine(_tempDir, "projects-edges");
+        Directory.CreateDirectory(rootDir);
+        await File.WriteAllTextAsync(
+            ServerSettings.SettingsFilePath(_planFile),
+            JsonSerializer.Serialize(new { projectsRoot = rootDir, keepWorkPlan = false }));
+
+        await File.WriteAllTextAsync(Path.Combine(rootDir, "taken"), "not-a-folder");
+        var skipped = await ServerSettings.CreateProjectFolderAsync(_planFile, "taken");
+        Assert.Equal(Path.Combine(rootDir, "taken-2"), skipped);
+
+        foreach (var reserved in new[] { "COM1", "lpt9", "AUX", "nul", "PRN" })
+        {
+            var folder = await ServerSettings.CreateProjectFolderAsync(_planFile, reserved);
+            Assert.Equal(Path.Combine(rootDir, "Project-" + reserved), folder);
+            Assert.True(Directory.Exists(folder));
+        }
+
+        var nfkc = await ServerSettings.CreateProjectFolderAsync(_planFile, "A：B／C");
+        Assert.Equal(Path.Combine(rootDir, "A-B-C"), nfkc);
+    }
+
+    [Fact]
+    public async Task SetProjectsRootAsync_strips_trailing_slash_so_folder_create_still_works()
+    {
+        Task Write(string path, JsonNode node, CancellationToken ct) =>
+            File.WriteAllTextAsync(path, node.ToJsonString(), ct);
+
+        var rootDir = Path.Combine(_tempDir, "slash-root");
+        Directory.CreateDirectory(rootDir);
+        var withSlash = rootDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+
+        var saved = await ServerSettings.SetProjectsRootAsync(_planFile, withSlash, Write);
+        Assert.False(saved.ProjectsRoot.EndsWith(Path.DirectorySeparatorChar));
+        Assert.Equal(Path.GetFullPath(rootDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), saved.ProjectsRoot);
+
+        var folder = await ServerSettings.CreateProjectFolderAsync(_planFile, "SlashChild");
+        Assert.True(Directory.Exists(folder));
+        Assert.Equal(Path.Combine(saved.ProjectsRoot, "SlashChild"), folder);
+    }
+
+    [Fact]
+    public async Task ReadSettingsAsync_rejects_a_non_object_and_missing_projectsRoot()
+    {
+        await File.WriteAllTextAsync(ServerSettings.SettingsFilePath(_planFile), "[]");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => ServerSettings.ReadSettingsAsync(_planFile));
+
+        await File.WriteAllTextAsync(ServerSettings.SettingsFilePath(_planFile), """{"keepWorkPlan":true}""");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => ServerSettings.ReadSettingsAsync(_planFile));
+    }
+
+    [Fact]
+    public async Task CreateProjectFolderAsync_serializes_concurrent_creators_onto_distinct_folders()
+    {
+        var rootDir = Path.Combine(_tempDir, "projects-race");
+        Directory.CreateDirectory(rootDir);
+        await File.WriteAllTextAsync(
+            ServerSettings.SettingsFilePath(_planFile),
+            JsonSerializer.Serialize(new { projectsRoot = rootDir, keepWorkPlan = false }));
+
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var workers = Enumerable.Range(0, 8).Select(async _ =>
+        {
+            await start.Task;
+            return await ServerSettings.CreateProjectFolderAsync(_planFile, "race");
+        }).ToArray();
+        start.SetResult();
+        var folders = await Task.WhenAll(workers);
+
+        Assert.Equal(8, folders.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        Assert.All(folders, folder => Assert.True(Directory.Exists(folder)));
+        Assert.Contains(Path.Combine(rootDir, "race"), folders);
+    }
 }
