@@ -351,7 +351,10 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
             CacheFile = Path.Combine(AttemptsFolder, "provider-model-catalogs.json"),
             Discover = DiscoverModels is not null
                 ? provider => DiscoverModels(provider)
-                : DiscoverProviderModelsAsync
+                : DiscoverProviderModelsAsync,
+            // As server.cjs: real discovery looks for each tool's program, so a tool that is not installed is
+            // shown as not installed; injected discovery (tests) does not.
+            FindExecutable = DiscoverModels is not null ? null : adapter => Planwharf.Engine.ProviderRuntime.Executable(adapter) != null
         });
         ProviderModels = new SyncedProviderModels(innerModels, SyncDiscoveredModels);
         return created;

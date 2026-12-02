@@ -1244,13 +1244,14 @@ public sealed class EngineRoutesTests
             Assert.Equal(400, badInstall.StatusCode);
             Assert.Contains("Invalid update request.", badInstall.Body, StringComparison.Ordinal);
 
+            // As app-updates.cjs: nothing installable (the native app installs through NativeUpdater), so the
+            // install is refused before running work is counted, with or without confirmRunning.
             var needsConfirm = await world.Send("POST", "/api/app/updates/install", "{}");
-            Assert.Equal(409, needsConfirm.StatusCode);
-            Assert.True(JsonNode.Parse(needsConfirm.Body)!["requiresConfirmation"]!.GetValue<bool>());
+            Assert.Equal(500, needsConfirm.StatusCode);
+            Assert.DoesNotContain("requiresConfirmation", needsConfirm.Body, StringComparison.Ordinal);
 
             var confirmed = await world.Send("POST", "/api/app/updates/install", """{"confirmRunning":true}""");
-            Assert.Equal(409, confirmed.StatusCode);
-            Assert.Contains("NativeUpdater", confirmed.Body, StringComparison.Ordinal);
+            Assert.Equal(500, confirmed.StatusCode);
 
             EngineRoutes.UpdateCheck.Value = _ => Task.FromException<NativeRelease?>(new InvalidOperationException("offline"));
             var errReply = await world.Send("POST", "/api/app/updates/check", "{}");
@@ -1356,11 +1357,10 @@ public sealed class EngineRoutesTests
                 Assert.Equal(0, body["activeTasks"]!.GetValue<int>());
             }
 
-            // With zero active tasks, install does not ask for running-work confirmation.
+            // An available release is still not installable here: the native app installs through NativeUpdater.
             var install = await world.Send("POST", "/api/app/updates/install", "{}");
-            Assert.Equal(409, install.StatusCode);
+            Assert.Equal(500, install.StatusCode);
             Assert.DoesNotContain("requiresConfirmation", install.Body, StringComparison.Ordinal);
-            Assert.Contains("NativeUpdater", install.Body, StringComparison.Ordinal);
         }
         finally
         {

@@ -241,13 +241,37 @@ public sealed partial class Orchestrator
             var known = new HashSet<string>(
                 _models.OfType<JsonObject>().Select(m => Text(m["id"])),
                 StringComparer.Ordinal);
+            var byId = _models.OfType<JsonObject>().GroupBy(m => Text(m["id"]), StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
             foreach (var model in models)
             {
                 var id = Text(model["id"]);
-                if (!string.IsNullOrEmpty(id) && known.Add(id))
-                    _models.Add((JsonNode)model.DeepClone());
+                if (string.IsNullOrEmpty(id)) continue;
+                if (known.Add(id)) { _models.Add((JsonNode)model.DeepClone()); continue; }
+                // In Node the orchestrator and model discovery share the same model objects, so what discovery
+                // finds (not installed, unavailable and why) shows at once. Here they are copies: bring the
+                // fields discovery owns across, in the catalog's key order, and keep the orchestrator's own.
+                if (byId.TryGetValue(id, out var mine) && !ReferenceEquals(mine, model)) MergeDiscovery(mine, model);
             }
         }
+    }
+    static readonly HashSet<string> DiscoveryFields = new(StringComparer.Ordinal)
+    {
+        "available", "notInstalled", "availabilityVerified", "availabilityCheckedAt", "availabilityWarning", "unavailableReason",
+        "catalogExcluded", "capabilities", "label", "orchestratorEligible", "workerEligible"
+    };
+    static void MergeDiscovery(JsonObject mine, JsonObject catalog)
+    {
+        var own = mine.ToList();
+        var merged = new List<KeyValuePair<string, JsonNode?>>();
+        foreach (var (key, value) in catalog)
+        {
+            var take = DiscoveryFields.Contains(key) || !mine.ContainsKey(key);
+            merged.Add(new(key, take ? value?.DeepClone() : mine[key]?.DeepClone()));
+        }
+        foreach (var (key, value) in own)
+            if (!catalog.ContainsKey(key)) merged.Add(new(key, value?.DeepClone()));
+        mine.Clear();
+        foreach (var (key, value) in merged) mine[key] = value;
     }
     public JsonArray PlansLive => _plansLive;
     public ConcurrentDictionary<string, JsonObject> ThinkingByKey => _thinkingByKey;

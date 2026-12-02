@@ -110,8 +110,8 @@ public sealed partial class EngineComparisonTests
             new JsonObject { ["version"] = cVer0, ["project"] = new JsonObject { ["name"] = "Gamma App", ["direction"] = "Rollback test" }, ["createFolder"] = true }.ToJsonString());
         Assert.Equal(500, nFail.StatusCode);
         Assert.Equal(500, cFail.StatusCode);
-        Assert.False(Directory.Exists(Path.Combine(nRoot, "gamma-app")));
-        Assert.False(Directory.Exists(Path.Combine(cRoot, "gamma-app")));
+        Assert.False(Directory.Exists(Path.Combine(nRoot, "Gamma App")));
+        Assert.False(Directory.Exists(Path.Combine(cRoot, "Gamma App")));
 
         for (var i = 0; i < engines.Length; i++)
         {
@@ -125,7 +125,7 @@ public sealed partial class EngineComparisonTests
             new JsonObject { ["version"] = cVer0, ["project"] = new JsonObject { ["name"] = "Gamma App", ["direction"] = "Rollback test" }, ["createFolder"] = true }.ToJsonString());
         Assert.Equal(201, nOk.StatusCode);
         Assert.Equal(201, cOk.StatusCode);
-        Assert.True(Directory.Exists(Path.Combine(nRoot, "gamma-app")));
-        Assert.True(Directory.Exists(Path.Combine(cRoot, "gamma-app")));
+        Assert.True(Directory.Exists(Path.Combine(nRoot, "Gamma App")));
+        Assert.True(Directory.Exists(Path.Combine(cRoot, "Gamma App")));
     }
 }

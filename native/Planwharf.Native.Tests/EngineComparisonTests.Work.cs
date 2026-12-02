@@ -49,9 +49,9 @@ public sealed partial class EngineComparisonTests
         await pair.Call("POST", "/api/orchestrator/resume", """{"projectId":"alpha","confirmChanges":true}""");
         var (running, _) = await pair.Call("GET", "/api/orchestrator?readOnly=1&team=alpha");
         Assert.Equal("watching", JsonNode.Parse(running.Body)!["projects"]![0]!["status"]!.GetValue<string>());
-        var (installConfirm, _) = await pair.Call("POST", "/api/app/updates/install", "{}");
-        Assert.Equal(409, installConfirm.StatusCode);
-        Assert.True(JsonNode.Parse(installConfirm.Body)!["requiresConfirmation"]!.GetValue<bool>());
+        // No update was checked, so both refuse the install before counting the running work (Node: 500).
+        var (installRefused, _) = await pair.Call("POST", "/api/app/updates/install", "{}");
+        Assert.Equal(500, installRefused.StatusCode);
         var (added, _) = await pair.Call("POST", "/api/orchestrator/add-to-work",
             """{"projectId":"alpha","addition":"Add a fixture note","modelId":"luna"}""");
         Assert.Equal(200, added.StatusCode);

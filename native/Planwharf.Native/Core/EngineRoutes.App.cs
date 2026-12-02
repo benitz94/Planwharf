@@ -269,6 +269,11 @@ public static partial class EngineRoutes
         var confirmRunning = IsBool(input["confirmRunning"], out var confirmed) && confirmed;
         return await services.InWriteQueueAsync(async () =>
         {
+            // As app-updates.cjs: with no update checked and installable the request fails before running work
+            // is counted (Node answers 500). The native app installs through NativeUpdater, so here an update is
+            // never installable.
+            var state = UpdateStates.GetValue(services, static _ => new AppUpdateState());
+            if (!state.CanInstall) throw new InvalidOperationException();
             var activeTasks = await CountActiveTasksAsync(services, cancellationToken).ConfigureAwait(false);
             if (activeTasks > 0 && !confirmRunning)
                 return Ok(new JsonObject { ["requiresConfirmation"] = true }, 409);
@@ -354,6 +359,7 @@ public static partial class EngineRoutes
         string? _reason;
         string? _checkedAt;
         Task<JsonObject>? _pendingCheck;
+        public bool CanInstall { get { lock (_gate) return _canInstall; } }
 
         public JsonObject Snapshot(string? appRoot, int activeTasks)
         {

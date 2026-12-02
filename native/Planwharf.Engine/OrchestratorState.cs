@@ -1719,11 +1719,13 @@ public sealed class OrchestratorState
             var linked = ProjectWorkspace.LinkedWorkspace(folder);
             if (linked is null) return new JsonObject { ["error"] = "folder not found", ["folder"] = folder };
 
-            var allNames = Directory.EnumerateFileSystemEntries(linked)
+            var listed = Directory.EnumerateFileSystemEntries(linked)
                 .Select(Path.GetFileName)
                 .Where(name => !string.IsNullOrEmpty(name))
-                .Cast<string>()
-                .ToArray();
+                .Cast<string>();
+            // Node's readdir sorts the names (libuv scandir with alphasort) on Linux and macOS; on Windows both
+            // keep the file system's order. .NET does not sort on Linux and macOS.
+            var allNames = (OperatingSystem.IsWindows() ? listed : listed.OrderBy(name => name, StringComparer.Ordinal)).ToArray();
             var names = allNames.Take(24).ToArray();
             var docs = OrchestratorLeadQuestions.ListDocs(linked);
             var topLevel = RunGit(linked, "rev-parse", "--show-toplevel");

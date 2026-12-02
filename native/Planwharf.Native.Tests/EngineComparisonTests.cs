@@ -595,10 +595,31 @@ public sealed partial class EngineComparisonTests : IAsyncLifetime
 
         public SideNormalizer(params string[] roots)
         {
+            // Each root also with its links resolved: the engines report resolved folders (on macOS the temporary
+            // folder /var is a link to /private/var).
             _roots = roots
                 .Select(Path.GetFullPath)
+                .SelectMany(r => new[] { r, Resolved(r) })
+                .Distinct(StringComparer.Ordinal)
                 .OrderByDescending(r => r.Length)
                 .ToArray();
+        }
+
+        static string Resolved(string path)
+        {
+            var root = Path.GetPathRoot(path) ?? "";
+            var current = root;
+            foreach (var part in path[root.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+            {
+                current = Path.Combine(current, part);
+                try
+                {
+                    if (new DirectoryInfo(current).ResolveLinkTarget(true) is { } target) current = target.FullName;
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+            return current;
         }
 
         public string NormalizeRaw(string text)
