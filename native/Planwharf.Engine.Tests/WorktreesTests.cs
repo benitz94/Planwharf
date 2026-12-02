@@ -106,6 +106,24 @@ public sealed class WorktreesTests : IDisposable
     }
 
     [Fact]
+    public void DropRemovesACopyGitNoLongerKnowsAndABranchAlreadyGone()
+    {
+        // Owner, 2 December 2026: Drop this work stopped on "fatal: not a git repository (or any of the parent directories): .git".
+        var first = Part("ST-1", 1);
+        var second = Part("ST-2", 2);
+        File.Delete(Path.Combine(first.Folder, ".git"));
+        Assert.Contains("not a git repository", Assert.Throws<InvalidOperationException>(() =>
+            worktrees.Cleanup(folder, data, "project-1", "MT-1", [first])).Message, StringComparison.OrdinalIgnoreCase);
+        Assert.True(Directory.Exists(first.Folder));
+        Git(folder, "worktree", "remove", "--force", second.Folder);
+        Git(folder, "branch", "-D", second.Branch);
+        worktrees.Cleanup(folder, data, "project-1", "MT-1", [first, second], discardBranches: true);
+        Assert.False(Directory.Exists(first.Folder));
+        Assert.Empty(Git(folder, "branch", "--list", first.Branch));
+        Assert.DoesNotContain("ST-1", Git(folder, "worktree", "list"));
+    }
+
+    [Fact]
     public void OccupiedDestinationAndEscapedCleanupAreRejected()
     {
         var occupied = Worktrees.WorktreePath(data, "project-1", "MT-1", "ST-1");

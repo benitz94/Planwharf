@@ -95,12 +95,24 @@ function cleanup({ folder, dir, projectId, megaId, parts, discardBranches = fals
     gitBranchName(part.branch);
     if (!within(root, destination) || destination !== worktreePath(dir, projectId, megaId, part.subId)) throw new Error('Worktree cleanup path escaped its work');
     if (fs.existsSync(destination)) {
-      const dirty = git(destination, ['status', '--porcelain']);
+      let dirty;
+      try { dirty = git(destination, ['status', '--porcelain']); }
+      catch (error) {
+        // A copy git no longer knows ("not a git repository"): Drop this work removes the folder; completion
+        // keeps it for the owner to look at.
+        if (!discardBranches) throw error;
+        dirty = null;
+      }
       // Completion keeps uncommitted work for the owner. Drop this work removes it.
       if (dirty && !discardBranches) throw new Error(`Worktree has recoverable changes: ${destination}`);
-      git(folder, discardBranches ? ['worktree', 'remove', '--force', '--force', destination] : ['worktree', 'remove', destination]);
+      if (dirty === null) { fs.rmSync(destination, { recursive: true, force: true }); git(folder, ['worktree', 'prune']); }
+      else git(folder, discardBranches ? ['worktree', 'remove', '--force', '--force', destination] : ['worktree', 'remove', destination]);
     } else git(folder, ['worktree', 'prune']);
-    git(folder, ['branch', discardBranches ? '-D' : '-d', part.branch]);
+    try { git(folder, ['branch', discardBranches ? '-D' : '-d', part.branch]); }
+    catch (error) {
+      // Drop this work does not stop on a part branch that is already gone.
+      if (!discardBranches || !/not found/i.test(error.message)) throw error;
+    }
   }
 }
 
