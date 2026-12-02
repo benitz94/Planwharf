@@ -829,6 +829,54 @@ public class OrchestratorLeadQuestionsTests
     }
 
     [Fact]
+    public async Task AskLeadDecisionAsync_stops_after_the_lead_sends_finished_work_back_twice()
+    {
+        // As orchestrator.js (#255): two finished works judged not done in a row stop the crew with REVIEW_LOOP and a
+        // decision for the owner; work that did not finish resets the count.
+        var lead = MakeModel("lead-1", "Lead One", provider: "codex", cli: "gpt-6-astra");
+        var item = new OrchestratorLeadQuestions.Item(Obj("""{"project":{"id":"p1","name":"Demo"},"revisions":[]}"""));
+        var effects = new List<OrchestratorLeadQuestions.LeadEffect>();
+        var prepared = 0;
+        var finished = new HashSet<string> { "m1", "m2" };
+        var adapter = new FakeLeadAdapter
+        {
+            Handler = (_, _) => ValueTask.FromResult(new OrchestratorLeadQuestions.LeadSpokenResponse("""{"done":false,"next":"Close the acceptance-evidence gap."}"""))
+        };
+        var services = new OrchestratorLeadQuestions.LeadServices
+        {
+            LeadModel = () => lead,
+            OnEffect = effects.Add,
+            WorkFinished = (_, megaId) => finished.Contains(megaId),
+            PrepareTaskWithContext = (_, _) => { prepared++; return ValueTask.FromResult(Obj("""{"ok":true}""")); }
+        };
+        var settings = new JsonObject { ["approved"] = new JsonArray() };
+        var first = await OrchestratorLeadQuestions.AskLeadDecisionAsync(
+            new OrchestratorLeadQuestions.LeadDecisionRequest("p1", item, settings, "Evaluate?", [lead], "m1"), adapter, services);
+        Assert.Null(first.StopReason);
+        Assert.Equal(1, first.Settings!["reviewRounds"]!.GetValue<int>());
+        Assert.Equal(1, prepared);
+
+        var blocked = await OrchestratorLeadQuestions.AskLeadDecisionAsync(
+            new OrchestratorLeadQuestions.LeadDecisionRequest("p1", item, first.Settings!, "Evaluate?", [lead], "stopped-part-way"), adapter, services);
+        Assert.Null(blocked.StopReason);
+        Assert.Equal(0, blocked.Settings!["reviewRounds"]!.GetValue<int>());
+
+        var again = await OrchestratorLeadQuestions.AskLeadDecisionAsync(
+            new OrchestratorLeadQuestions.LeadDecisionRequest("p1", item, blocked.Settings!, "Evaluate?", [lead], "m1"), adapter, services);
+        Assert.Null(again.StopReason);
+        effects.Clear();
+        var loop = await OrchestratorLeadQuestions.AskLeadDecisionAsync(
+            new OrchestratorLeadQuestions.LeadDecisionRequest("p1", item, again.Settings!, "Evaluate?", [lead], "m2"), adapter, services);
+        Assert.True(loop.Ok);
+        Assert.Equal("REVIEW_LOOP", loop.StopReason);
+        Assert.Equal(3, prepared);
+        var decision = Assert.Single(effects, e => e.Kind == "review_loop");
+        Assert.Equal("m2", decision.Payload["megaTaskId"]!.GetValue<string>());
+        Assert.Contains("sent each back as not done. It now asks: Close the acceptance-evidence gap.", decision.Payload["text"]!.GetValue<string>());
+        Assert.Equal("Accept the work as it is", decision.Payload["suggestion"]!.GetValue<string>());
+    }
+
+    [Fact]
     public async Task AskLeadDecisionAsync_EnforcesMegaTaskLimit_MissingAdapter_AndCancellation()
     {
         var lead = MakeModel("lead-1", "Lead One", provider: "codex", cli: "gpt-6-astra");

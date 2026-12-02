@@ -66,6 +66,8 @@ public static partial class OrchestratorLeadQuestions
         public Func<Model, bool>? SupervisorSupported { get; init; }
         public Func<IReadOnlySet<string>, LeadSelectionOptions, Model?>? NextAllowedLead { get; init; }
         public Func<string?, JsonObject, JsonObject>? AttachWorkPlan { get; init; }
+        // Whether the work the lead just reviewed finished (status COMPLETE), for the review-loop stop.
+        public Func<string, string, bool>? WorkFinished { get; init; }
         public Func<JsonObject, JsonObject?, JsonObject>? CompactState { get; init; }
         public Action<LeadEffect>? OnEffect { get; init; }
         public Action<LeadAskProgress>? OnProgress { get; init; }
@@ -1179,6 +1181,31 @@ public static partial class OrchestratorLeadQuestions
 
         if (Truth(Field(decision, "done"))) return Stop("GOAL_REACHED", ok: true, parsed: decision);
         if (!Truth(Field(decision, "next"))) return new LeadDecisionResult(true, decision, Settings: nextSettings, Effects: effects);
+
+        // Finished work the lead sends back again and again is a loop (job 52 on 2026-11-28, job 53 on 2026-11-29: each
+        // round finished, the review named more). After two finished works in a row judged not done, the crew stops
+        // and asks the owner in Decisions; the answer starts it again. As orchestrator.js.
+        var finished = !string.IsNullOrEmpty(request.EvalMegaTaskId)
+            && (services.WorkFinished?.Invoke(request.ProjectId, request.EvalMegaTaskId!) ?? false);
+        var rounds = finished ? (Field(nextSettings, "reviewRounds") is JsonValue rv && double.TryParse(rv.ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var r) ? (int)r : 0) + 1 : 0;
+        nextSettings["reviewRounds"] = rounds;
+        if (rounds >= 2)
+        {
+            var asks = OptText(Field(decision, "next")) ?? Str(Field(decision, "next")!);
+            EmitEffect(services, effects, "review_loop", request.ProjectId, new JsonObject
+            {
+                ["megaTaskId"] = request.EvalMegaTaskId,
+                ["text"] = $"The crew finished two works in a row and the lead sent each back as not done. It now asks: {(asks.Length > 400 ? asks[..400] : asks)} Accept the work as it is, or say what is really missing.",
+                ["suggestion"] = "Accept the work as it is"
+            });
+            EmitEffect(services, effects, "note", request.ProjectId, new JsonObject
+            {
+                ["text"] = "The lead sent finished work back twice in a row. Planwharf stopped and asks you in Decisions."
+            });
+            nextSettings["stopReason"] = "REVIEW_LOOP";
+            EmitEffect(services, effects, "stop_autonomy", request.ProjectId, new JsonObject { ["reason"] = "REVIEW_LOOP" });
+            return new LeadDecisionResult(true, decision, null, "REVIEW_LOOP", nextSettings, effects);
+        }
 
         if (Array(nextSettings, "approved").Count >= Autonomy.LIMITS.MaxMegaTasks)
             return Stop("MEGATASK_LIMIT", ok: true, parsed: decision);

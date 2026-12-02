@@ -362,6 +362,24 @@ public sealed partial class Orchestrator
                 case "stop_autonomy":
                     // already applied via Settings["stopReason"] above
                     break;
+                case "review_loop":
+                    if (Store["execution"]?["decisions"] is JsonArray loopDecisions)
+                    {
+                        var loopMega = Text(effect.Payload["megaTaskId"]);
+                        loopDecisions.Add((JsonNode)new JsonObject
+                        {
+                            ["id"] = "review-loop-" + loopMega,
+                            ["kind"] = "no-progress",
+                            ["projectId"] = effect.ProjectId ?? projectId,
+                            ["megaTaskId"] = loopMega,
+                            ["breaks"] = true,
+                            ["at"] = _now(),
+                            ["answer"] = "",
+                            ["text"] = Text(effect.Payload["text"]),
+                            ["suggestion"] = Text(effect.Payload["suggestion"])
+                        });
+                    }
+                    break;
                 case "lead_summary":
                     var megaId = Text(effect.Payload["megaTaskId"]);
                     var summary = Text(effect.Payload["summary"]);
@@ -413,6 +431,11 @@ public sealed partial class Orchestrator
             CanOrchestrate = model => OrchestratorTeamModels.CanOrchestrate(model.Data),
             QuotaBlocked = model => Truthy(ModelPolicy.UsagePolicy(model.Data, _plansLive)["blocked"]),
             PlanExhausted = model => PlanUsage.PlanExhausted(_plansLive, Text(model.Data["quotaPoolId"]) is { Length: > 0 } p ? p : Text(model.Data["plan"])),
+            WorkFinished = (pid, megaId) =>
+            {
+                try { return string.Equals(Text(Bridge.Target(pid, megaId)?["status"]), "COMPLETE", StringComparison.OrdinalIgnoreCase); }
+                catch { return false; }
+            },
             AttachWorkPlan = _options.FileSystem is not null ? (folder, state) =>
             {
                 try
@@ -726,6 +749,17 @@ public sealed partial class Orchestrator
         var previous = (Store["autonomy"] as JsonObject)?[projectId] as JsonObject ?? new JsonObject();
         var autonomy = Store["autonomy"] as JsonObject ?? new JsonObject();
         Store["autonomy"] = autonomy;
+        // Accepting work the lead kept sending back ends it: the goal is reached as the owner says.
+        if (Text(decision["id"]).StartsWith("review-loop-", StringComparison.Ordinal) && Text(decision["answer"]) == Text(decision["suggestion"]))
+        {
+            Note(projectId, "You accepted the work as it is.");
+            var accepted = (JsonObject)previous.DeepClone();
+            accepted["enabled"] = true;
+            accepted["stopReason"] = "GOAL_REACHED";
+            autonomy[projectId] = accepted;
+            Persist();
+            return;
+        }
         var settings = new JsonObject();
         foreach (var pair in Autonomy.CreateSettings(_sessionId, _now())) settings[pair.Key] = pair.Value?.DeepClone();
         settings["started"] = true;
