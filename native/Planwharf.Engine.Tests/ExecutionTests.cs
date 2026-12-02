@@ -34,6 +34,16 @@ public sealed class ExecutionTests
     static JsonObject ProposalPart() => Obj("""{"slice":"Build","modelId":"codex:model-a","scope":["engine"]}""");
 
     [Fact]
+    public void Observe_uses_direction_when_a_revision_title_is_empty()
+    {
+        var (bridge, _, _) = ProposedBridge();
+
+        bridge.Observe(Obj("""{"project":{"id":"p"},"revisions":[{"id":2,"title":"","direction":"Build the harbor"}]}"""));
+
+        Assert.Equal("Living Plan R2: Build the harbor", bridge.Data.Timeline[0]!["summary"]!.GetValue<string>());
+    }
+
+    [Fact]
     public void ProposalApprovalPersistsSessionBeforeWorkerLaunch()
     {
         var (bridge, row, calls) = ProposedBridge();

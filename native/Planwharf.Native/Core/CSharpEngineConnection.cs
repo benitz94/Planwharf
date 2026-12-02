@@ -50,15 +50,20 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
     readonly ThreadSafeJsonList _models = new();
     readonly List<JsonObject> _connections = [];
     readonly List<AccountFolderRecord> _addedAccounts = [];
+    static readonly HttpClient ClaudeQuotaHttp = new() { Timeout = TimeSpan.FromSeconds(10) };
     readonly Dictionary<string, ProviderAccounts.AccountMetadata> _accountStates = new(StringComparer.Ordinal);
+    readonly Dictionary<string, Func<Task<JsonObject>>> _claudeQuotaReaders = new(StringComparer.Ordinal);
+    readonly Func<JsonObject, bool, Task<JsonObject>> _inspectRepository = Repository.CreateRepositoryInspector();
 
     public string DataFolder { get; private set; } = ServerHost.ResolveDataFolder(dataFolder);
     public string PlanFile { get; private set; } = Path.Combine(ServerHost.ResolveDataFolder(dataFolder), "plan.json");
     public string AttemptsFolder { get; private set; } = Path.Combine(ServerHost.ResolveDataFolder(dataFolder), ".attempts-plan");
     public string? AppRoot { get; private set; } = ServerHost.FindAppFolder(AppContext.BaseDirectory);
+    public string? AppVersion { get; private set; }
     public bool ModelsChecking => Volatile.Read(ref _modelsChecking) != 0;
     public bool RefreshModelsEnabled => RefreshModelsOverride ?? _defaultModelsLoaded;
     public JsonArray LiveModels => Orchestrator.ModelCatalog;
+    public JsonArray SnapshotLiveModels() => Orchestrator.SnapshotModelCatalog();
     public Func<string> Now { get; } = () => DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture);
     public Orchestrator Orchestrator => _orchestrator ?? throw NotAnswering();
     public ProviderModels.IProviderModelsInstance? ProviderModels { get; private set; }
@@ -75,6 +80,19 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
     internal int MonitorIntervalMs { get; set; } = 4000;
     internal bool? RefreshModelsOverride { get; set; }
     internal Func<JsonObject?, Task<JsonObject>>? DiscoverModels { get; set; }
+    internal Func<CancellationToken, Task<JsonArray>>? FetchPlansOverride { get; set; }
+    internal OrchestratorLeadQuestions.ILeadModelAdapter? AskModelOverride { get; set; }
+    internal Func<JsonObject, JsonObject>? SpawnWorkerOverride { get; set; }
+    internal Func<int, bool>? IsProcessAliveOverride { get; set; }
+    internal Func<int, bool>? KillWorkerOverride { get; set; }
+    internal Func<JsonObject, Task>? BeforeNotebookSave { get; set; }
+    internal Func<JsonObject, bool, Task<JsonObject>>? RepositoryInspectorOverride { get; set; }
+
+    public async Task SaveNotebookAsync(JsonObject notebook, CancellationToken ct = default)
+    {
+        if (BeforeNotebookSave is not null) await BeforeNotebookSave(notebook).ConfigureAwait(false);
+        await NotebookFile.WritePlanAsync(PlanFile, notebook, _writeDepth.Value > 0 ? CancellationToken.None : ct).ConfigureAwait(false);
+    }
     internal string? AppRootOverride { get; set; }
     internal bool Phase2 { get; set; } = true;
     internal PhoneNotifier? PhoneNotifier => _phoneNotifier;
@@ -84,7 +102,6 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
     public async Task StartAsync(string version, TimeSpan timeout, CancellationToken ct = default)
     {
         if (Volatile.Read(ref _accepting) != 0) return;
-        _ = version;
         AppRoot = AppRootOverride ?? ServerHost.FindAppFolder(AppContext.BaseDirectory);
         DataFolder = ServerHost.ResolveDataFolder(dataFolder);
         PlanFile = Path.Combine(DataFolder, "plan.json");
@@ -104,6 +121,7 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
             ReleaseIfOwner();
             throw;
         }
+        AppVersion = string.IsNullOrEmpty(version) ? null : version;
         Volatile.Write(ref _accepting, 1);
         LaunchStartupTasks();
         StartMonitorLoop();
@@ -295,8 +313,9 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
             ReadPlan = ReadPlanAsync,
             CompleteTasks = CompleteTasksAsync,
             KeepWorkPlan = () => ServerSettings.ReadKeepWorkPlan(PlanFile),
+            WorkPlan = new PlanFile(null),
             PrepareTask = PrepareTaskAsync,
-            FetchPlans = FetchPlansAsync,
+            FetchPlans = FetchPlansOverride ?? FetchPlansAsync,
             Attempts = attempts,
             Sentinel = sentinel,
             Phase2 = Phase2,
@@ -304,11 +323,12 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
             Now = Now,
             Files = new ExecutionFiles(),
             RunExclusive = work => InWriteQueueAsync(async () => { await work().ConfigureAwait(false); return 0; }),
-            IsProcessAlive = Runner.IsProcessAlive,
-            KillWorker = Runner.KillWorker,
-            SpawnWorker = LaunchWorker,
+            IsProcessAlive = IsProcessAliveOverride ?? Runner.IsProcessAlive,
+            KillWorker = KillWorkerOverride ?? Runner.KillWorker,
+            SpawnWorker = SpawnWorkerOverride ?? LaunchWorker,
             InspectFolder = OrchestratorState.DefaultInspectJson,
-            AskModel = new PromptedLead(),
+            ReadRepository = ReadRepositoryAsync,
+            AskModel = AskModelOverride ?? new PromptedLead(),
             AbortAsk = key => { Runner.AbortAsk(key); },
             AbortSupervisor = () => { Runner.AbortSupervisor(); },
             Providers = ToJsonArray(providers),
@@ -329,10 +349,26 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
         {
             Providers = _providers,
             CacheFile = Path.Combine(AttemptsFolder, "provider-model-catalogs.json"),
-            Discover = DiscoverModels is null ? null : provider => DiscoverModels(provider)
+            Discover = DiscoverModels is not null
+                ? provider => DiscoverModels(provider)
+                : DiscoverProviderModelsAsync,
+            // As server.cjs: real discovery looks for each tool's program, so a tool that is not installed is
+            // shown as not installed; injected discovery (tests) does not.
+            FindExecutable = DiscoverModels is not null ? null : adapter => Planwharf.Engine.ProviderRuntime.Executable(adapter) != null
         });
         ProviderModels = new SyncedProviderModels(innerModels, SyncDiscoveredModels);
         return created;
+    }
+
+    async Task<RepositoryInfo> ReadRepositoryAsync(string folder, RepositoryInspectOptions? options, CancellationToken ct)
+    {
+        var notebook = await ReadPlanAsync(ct).ConfigureAwait(false);
+        var project = notebook.Projects.FirstOrDefault(item => item.Folder == folder);
+        var raw = await (RepositoryInspectorOverride ?? _inspectRepository)(new JsonObject { ["folder"] = folder, ["github"] = project?.Github },
+            options?.Force == true).ConfigureAwait(false);
+        return new RepositoryInfo(Text(raw["checkedAt"]), Text(raw["folder"]), project?.Github,
+            raw["local"] as JsonObject, raw["remote"] as JsonObject, raw["comparison"] as JsonObject,
+            raw["error"] is null ? null : Text(raw["error"]));
     }
 
     PhoneNotifier CreatePhoneNotifier() => new(new PhoneNotifierOptions
@@ -364,6 +400,158 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
     {
         var launched = Runner.SpawnWorker(info);
         return new JsonObject { ["pid"] = launched.Pid, ["logPath"] = launched.LogPath, ["inputPath"] = launched.InputPath };
+    }
+
+    static async Task<JsonObject> DiscoverProviderModelsAsync(JsonObject? provider)
+    {
+        if (provider is null) return new JsonObject { ["ok"] = false, ["reason"] = "Provider does not support model discovery." };
+        var adapterId = Text(provider["adapter"]) is { Length: > 0 } a ? a : Text(provider["id"]);
+        if (adapterId == "claude")
+            return await DiscoverClaudeModelsAsync(provider).ConfigureAwait(false);
+        var adapter = ProviderAdapters.AdapterFor(provider);
+        if (adapter?.DiscoverAsync is not null)
+            return await adapter.DiscoverAsync(provider, CancellationToken.None).ConfigureAwait(false);
+        return new JsonObject { ["ok"] = false, ["reason"] = "Provider does not support model discovery." };
+    }
+
+    static async Task<JsonObject> DiscoverClaudeModelsAsync(JsonObject provider)
+    {
+        var command = ProviderRuntime.Executable("claude");
+        if (string.IsNullOrEmpty(command))
+            return new JsonObject { ["ok"] = false, ["reason"] = "Claude Code executable not found. Install Claude Code and run claude auth login." };
+
+        IDictionary<string, string>? env = provider["settingsFolder"] is not null
+            ? ProviderRuntime.AccountEnvironment("claude", provider)
+            : null;
+
+        var authenticated = false;
+        try
+        {
+            var authStart = CreateClaudeProcessStartInfo(command, ["auth", "status"], Directory.GetCurrentDirectory(), env, redirectStdin: false);
+            using var authProc = Process.Start(authStart);
+            if (authProc is not null)
+            {
+                using var authCts = new CancellationTokenSource(10000);
+                var stdoutTask = authProc.StandardOutput.ReadToEndAsync(authCts.Token);
+                var stderrTask = authProc.StandardError.ReadToEndAsync(authCts.Token);
+                try
+                {
+                    await authProc.WaitForExitAsync(authCts.Token).ConfigureAwait(false);
+                    var stdout = await stdoutTask.ConfigureAwait(false);
+                    _ = await stderrTask.ConfigureAwait(false);
+                    if (authProc.ExitCode == 0 && JsonNode.Parse(stdout) is JsonObject authJson)
+                        authenticated = authJson["loggedIn"]?.GetValue<bool>() == true;
+                }
+                catch
+                {
+                    try { authProc.Kill(entireProcessTree: true); } catch { }
+                }
+            }
+        }
+        catch { authenticated = false; }
+
+        if (!authenticated)
+            return new JsonObject { ["ok"] = false, ["reason"] = "Claude Code authentication unavailable. Run claude auth login, then refresh models." };
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "pw-claude-models-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var args = new List<string> { "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose" };
+            args.AddRange(Claude.IsolatedArgs);
+            var start = CreateClaudeProcessStartInfo(command, args, tempDir, env, redirectStdin: true);
+            using var child = Process.Start(start);
+            if (child is null)
+                return new JsonObject { ["ok"] = false, ["reason"] = "Claude Code model discovery could not start." };
+
+            await child.StandardInput.WriteAsync("{\"type\":\"control_request\",\"request_id\":\"planwharf-models\",\"request\":{\"subtype\":\"initialize\"}}\n").ConfigureAwait(false);
+            child.StandardInput.Close();
+
+            using var cts = new CancellationTokenSource(20000);
+            var stderrDrain = child.StandardError.ReadToEndAsync(CancellationToken.None);
+            var sb = new StringBuilder();
+            var overflow = false;
+            var buffer = new char[4096];
+            try
+            {
+                while (true)
+                {
+                    var read = await child.StandardOutput.ReadAsync(buffer.AsMemory(0, buffer.Length), cts.Token).ConfigureAwait(false);
+                    if (read == 0) break;
+                    sb.Append(buffer, 0, read);
+                    if (Utf8.GetByteCount(sb.ToString()) > 1024 * 1024)
+                    {
+                        overflow = true;
+                        try { child.Kill(entireProcessTree: true); } catch { }
+                        break;
+                    }
+                }
+                await child.WaitForExitAsync(cts.Token).ConfigureAwait(false);
+                _ = await stderrDrain.ConfigureAwait(false);
+            }
+            catch
+            {
+                try { child.Kill(entireProcessTree: true); } catch { }
+                return new JsonObject { ["ok"] = false, ["reason"] = "Claude Code model discovery failed or its control protocol changed. No substitute was selected." };
+            }
+
+            if (!overflow && child.ExitCode == 0)
+            {
+                foreach (var line in sb.ToString().Split(["\r\n", "\n"], StringSplitOptions.RemoveEmptyEntries))
+                {
+                    try
+                    {
+                        if (JsonNode.Parse(line) is JsonObject row
+                            && Text(row["type"]) == "control_response"
+                            && Text(row["response"]?["request_id"]) == "planwharf-models"
+                            && Text(row["response"]?["subtype"]) == "success")
+                        {
+                            var (ok, reason, models) = Claude.ParseModels(row["response"]?["response"]?["models"] as JsonArray);
+                            if (!ok) return new JsonObject { ["ok"] = false, ["reason"] = reason };
+                            var arr = new JsonArray();
+                            if (models is not null)
+                                foreach (var m in models) arr.Add((JsonNode)m.DeepClone());
+                            return new JsonObject { ["ok"] = true, ["models"] = arr };
+                        }
+                    }
+                    catch { }
+                }
+            }
+            return new JsonObject { ["ok"] = false, ["reason"] = "Claude Code model discovery failed or its control protocol changed. No substitute was selected." };
+        }
+        catch
+        {
+            return new JsonObject { ["ok"] = false, ["reason"] = "Claude Code model discovery could not start." };
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    static ProcessStartInfo CreateClaudeProcessStartInfo(
+        string command,
+        IEnumerable<string> args,
+        string workingDirectory,
+        IDictionary<string, string>? env,
+        bool redirectStdin)
+    {
+        var start = new ProcessStartInfo(command)
+        {
+            WorkingDirectory = workingDirectory,
+            RedirectStandardInput = redirectStdin,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        foreach (var arg in args) start.ArgumentList.Add(arg);
+        if (env is not null)
+        {
+            foreach (var kv in env)
+                start.Environment[kv.Key] = kv.Value;
+        }
+        return start;
     }
 
     (List<JsonObject> Providers, List<JsonObject> Models) LoadInitialCatalogs()
@@ -498,15 +686,7 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
         if (_orchestrator is null) return;
         lock (_catalogLock)
         {
-            var known = new HashSet<string>(
-                _orchestrator.ModelCatalog.OfType<JsonObject>().Select(m => Text(m["id"])),
-                StringComparer.Ordinal);
-            foreach (var model in _models)
-            {
-                var id = Text(model["id"]);
-                if (!string.IsNullOrEmpty(id) && known.Add(id))
-                    _orchestrator.ModelCatalog.Add((JsonNode)model);
-            }
+            _orchestrator.SyncCatalogModels(_models);
         }
     }
 
@@ -599,44 +779,47 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
         ct.ThrowIfCancellationRequested();
         _ = Orchestrator;
 
-        string adapter;
-        JsonArray existingArray;
-        lock (_catalogLock)
+        return InWriteQueueAsync(() =>
         {
-            var baseProvider = _providers.FirstOrDefault(p => Text(p["id"]) == providerId);
-            adapter = Text(baseProvider?["adapter"]);
-            if (baseProvider is null || adapter is not ("claude" or "codex") || Text(baseProvider["id"]) != adapter)
-                throw StatusError(400, "This AI tool does not support another account.");
-
-            existingArray = new JsonArray(_addedAccounts.Select(item => (JsonNode)new JsonObject
+            string adapter;
+            JsonArray existingArray;
+            lock (_catalogLock)
             {
-                ["id"] = item.Id,
-                ["adapter"] = item.Adapter,
-                ["providerId"] = item.ProviderId,
-                ["folder"] = item.Folder
-            }).ToArray());
-        }
+                var baseProvider = _providers.FirstOrDefault(p => Text(p["id"]) == providerId);
+                adapter = Text(baseProvider?["adapter"]);
+                if (baseProvider is null || adapter is not ("claude" or "codex") || Text(baseProvider["id"]) != adapter)
+                    throw StatusError(400, "This AI tool does not support another account.");
 
-        var accountsFile = Path.Combine(AttemptsFolder, "accounts.json");
-        var accountsRoot = Path.Combine(AttemptsFolder, "accounts");
-        var row = AccountFolders.AddAccount(accountsFile, accountsRoot, adapter, providerId, existingArray);
-        var record = new AccountFolderRecord(row.Id, row.Adapter, row.ProviderId, row.Folder);
+                existingArray = new JsonArray(_addedAccounts.Select(item => (JsonNode)new JsonObject
+                {
+                    ["id"] = item.Id,
+                    ["adapter"] = item.Adapter,
+                    ["providerId"] = item.ProviderId,
+                    ["folder"] = item.Folder
+                }).ToArray());
+            }
 
-        lock (_catalogLock)
-        {
-            _addedAccounts.Add(record);
-            var (newProvider, clones) = BuildAccountAttachment(record, _providers, _models);
-            Orchestrator.AddCatalogProvider(newProvider, clones);
-            AppendLiveCatalogEntries(clones.Count);
-        }
-        ProviderModels?.ObserveScope(row.ProviderId + "@" + row.Id);
+            var accountsFile = Path.Combine(AttemptsFolder, "accounts.json");
+            var accountsRoot = Path.Combine(AttemptsFolder, "accounts");
+            var row = AccountFolders.AddAccount(accountsFile, accountsRoot, adapter, providerId, existingArray);
+            var record = new AccountFolderRecord(row.Id, row.Adapter, row.ProviderId, row.Folder);
 
-        return Task.FromResult(new JsonObject
-        {
-            ["providerId"] = row.ProviderId,
-            ["folder"] = row.Folder,
-            ["signInCommand"] = row.SignInCommand
-        });
+            lock (_catalogLock)
+            {
+                _addedAccounts.Add(record);
+                var (newProvider, clones) = BuildAccountAttachment(record, _providers, _models);
+                Orchestrator.AddCatalogProvider(newProvider, clones);
+                AppendLiveCatalogEntries(clones.Count);
+            }
+            ProviderModels?.ObserveScope(row.ProviderId + "@" + row.Id);
+
+            return Task.FromResult(new JsonObject
+            {
+                ["providerId"] = row.ProviderId,
+                ["folder"] = row.Folder,
+                ["signInCommand"] = row.SignInCommand
+            });
+        }, ct);
     }
 
     public async Task<JsonObject> AddConnectionAsync(JsonObject input, CancellationToken ct = default)
@@ -724,7 +907,7 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
             {
                 if (!Plan.Validate(current))
                     throw Fail("Completed tasks failed notebook validation.");
-                await NotebookFile.WritePlanAsync(PlanFile, current, ct).ConfigureAwait(false);
+                await SaveNotebookAsync(current, ct).ConfigureAwait(false);
             }
             return NotebookFrom(current);
         }, ct);
@@ -780,7 +963,7 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
             if (!Plan.Validate(current))
                 return new JsonObject { ["ok"] = false, ["reason"] = "New task failed notebook validation." };
 
-            await NotebookFile.WritePlanAsync(PlanFile, current, ct).ConfigureAwait(false);
+            await SaveNotebookAsync(current, ct).ConfigureAwait(false);
             Orchestrator.PrepareForNewTask(request.ProjectId);
             var ticked = await Orchestrator.TickAsync(request.ProjectId, ct).ConfigureAwait(false);
             return new JsonObject
@@ -809,9 +992,17 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
             JsonObject? quota = null;
             try
             {
-                var adapter = ProviderAdapters.AdapterFor(provider);
-                if (adapter is not null)
-                    quota = await adapter.QuotaAsync(provider, ct).ConfigureAwait(false);
+                var adapterId = Text(provider["adapter"]) is { Length: > 0 } a ? a : Text(provider["id"]);
+                if (adapterId == "claude" && ProviderAdapters.FetchImpl is null)
+                {
+                    quota = await ReadClaudeQuotaWithHttpAsync(provider, ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    var adapter = ProviderAdapters.AdapterFor(provider);
+                    if (adapter is not null)
+                        quota = await adapter.QuotaAsync(provider, ct).ConfigureAwait(false);
+                }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch { quota = null; }
@@ -847,6 +1038,24 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
             pools.Add((JsonNode)entry);
         }
         return pools;
+    }
+
+    async Task<JsonObject> ReadClaudeQuotaWithHttpAsync(JsonObject provider, CancellationToken ct)
+    {
+        var key = Text(provider["settingsFolder"]);
+        Func<Task<JsonObject>> reader;
+        lock (_claudeQuotaReaders)
+        {
+            if (!_claudeQuotaReaders.TryGetValue(key, out reader!))
+            {
+                var env = key.Length > 0 ? ProviderRuntime.AccountEnvironment("claude", provider) : null;
+                reader = ClaudeUsage.CreateClaudeUsageReader(
+                    readAuth: env is not null ? () => ClaudeUsage.ReadClaudeAuthAsync(env) : null,
+                    fetchImpl: (_, req) => ClaudeQuotaHttp.SendAsync(req, ct));
+                _claudeQuotaReaders[key] = reader;
+            }
+        }
+        return await reader().ConfigureAwait(false);
     }
 
     static IEnumerable<JsonObject> ProjectsOf(JsonObject root)
@@ -1114,7 +1323,7 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
                     }
                 }
                 if (changed)
-                    await NotebookFile.WritePlanAsync(PlanFile, current, CancellationToken.None).ConfigureAwait(false);
+                    await SaveNotebookAsync(current, CancellationToken.None).ConfigureAwait(false);
                 return 0;
             }).ConfigureAwait(false);
         }

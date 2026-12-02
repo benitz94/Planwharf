@@ -504,7 +504,7 @@ public static class ProviderModels
 
                         var json = root.ToJsonString();
                         using (var fs = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                        using (var writer = new StreamWriter(fs, Encoding.UTF8))
+                        using (var writer = new StreamWriter(fs, new UTF8Encoding(false)))
                         {
                             await writer.WriteAsync(json).ConfigureAwait(false);
                         }

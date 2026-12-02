@@ -461,6 +461,15 @@ public static class OrchestratorTeamModels
             var log = new JsonArray((JsonNode)new JsonObject { ["at"] = context.Now?.Invoke() ?? Now(context).ToString("O", CultureInfo.InvariantCulture), ["text"] = text });
             foreach (var line in (row["log"] as JsonArray ?? []).Take(11)) log.Add(line?.DeepClone());
             row["log"] = log;
+            if (context.ExecutionBridge is { } bridge)
+            {
+                try
+                {
+                    bridge.Event(id, "NOTE", text.Length > 2000 ? text[..2000] : text, new JsonObject());
+                    bridge.Event(id, "LEAD_SWITCHED", text);
+                }
+                catch (InvalidOperationException) { /* The project log retains the switch. */ }
+            }
         }
         context.Persist?.Invoke();
     }

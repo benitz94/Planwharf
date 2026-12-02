@@ -88,7 +88,8 @@
           "deadlineAt": "2023-11-15T00:00:00.000Z",
           "blockers": [],
           "approvedMegaTaskId": "MT-00000000-0000-4000-8000-000000000001",
-          "authorizedSessionId": "session-fixed"
+          "authorizedSessionId": "session-fixed",
+          "approvedBy": "owner"
         },
         "approved": {
           "id": "MT-00000000-0000-4000-8000-000000000001",
@@ -119,7 +120,8 @@
           "deadlineAt": "2023-11-15T00:00:00.000Z",
           "blockers": [],
           "approvedMegaTaskId": "MT-00000000-0000-4000-8000-000000000001",
-          "authorizedSessionId": "session-fixed"
+          "authorizedSessionId": "session-fixed",
+          "approvedBy": "owner"
         },
         "recoveredSame": true,
         "persisted": 2,
@@ -156,7 +158,8 @@
                 "deadlineAt": "2023-11-15T00:00:00.000Z",
                 "blockers": [],
                 "approvedMegaTaskId": "MT-00000000-0000-4000-8000-000000000001",
-                "authorizedSessionId": "session-fixed"
+                "authorizedSessionId": "session-fixed",
+                "approvedBy": "owner"
               }
             ],
             "subTasks": [

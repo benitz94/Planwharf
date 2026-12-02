@@ -17,6 +17,7 @@ public sealed class ServerHost : IAsyncDisposable
     public string? Address { get; private set; }
     public string DataFolder { get; }
     public string LogFile => Path.Combine(DataFolder, "native.log");
+    internal string? AppRootOverride { get; set; }
 
     // An explicit folder wins. PLANWHARF_DATA is the isolated notebook for a validation launch,
     // so that launch does not open the installed app's data folder or its Telegram listener.
@@ -67,7 +68,7 @@ public sealed class ServerHost : IAsyncDisposable
     public async Task<string> StartAsync(string version, TimeSpan timeout, CancellationToken cancel = default)
     {
         var baseDir = AppContext.BaseDirectory;
-        var app = FindAppFolder(baseDir) ?? throw new InvalidOperationException(Strings.T("Planwharf\u0027s app files were not found next to the program."));
+        var app = AppRootOverride ?? FindAppFolder(baseDir) ?? throw new InvalidOperationException(Strings.T("Planwharf\u0027s app files were not found next to the program."));
         Directory.CreateDirectory(DataFolder);
         var plan = Path.Combine(DataFolder, "plan.json");
         // A first start gets the same starter notebook as the other versions.

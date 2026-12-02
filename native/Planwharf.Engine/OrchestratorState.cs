@@ -338,7 +338,7 @@ public record RepositoryInfo(
     [property: JsonPropertyName("local")] JsonObject? Local = null,
     [property: JsonPropertyName("remote")] JsonObject? Remote = null,
     [property: JsonPropertyName("comparison")] JsonObject? Comparison = null,
-    [property: JsonPropertyName("error")] string? Error = null
+    [property: JsonPropertyName("error"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Error = null
 );
 
 public record MegaTaskRecord(
@@ -700,11 +700,15 @@ public sealed class OrchestratorState
 
     private static JsonObject ToolFlagsObject(JsonObject? chosen)
     {
-        var flags = chosen is null ? new JsonObject() : (JsonObject)chosen.DeepClone();
+        var flags = new JsonObject();
         foreach (var name in Claude.ToolNames)
         {
             flags[name] = chosen != null && BoolOrFalse(chosen[name]);
         }
+        // Keep unknown persisted values after the ordered screen flags.
+        if (chosen is not null)
+            foreach (var pair in chosen.Where(pair => !Claude.ToolNames.Contains(pair.Key)))
+                flags[pair.Key] = pair.Value?.DeepClone();
         return flags;
     }
 
@@ -816,7 +820,8 @@ public sealed class OrchestratorState
     private static RepositoryInfo? RepositoryFromObject(JsonNode? node)
     {
         if (node is not JsonObject obj) return null;
-        return new RepositoryInfo(StringOrNull(obj["checkedAt"]), StringOrNull(obj["folder"]), StringOrNull(obj["github"]));
+        return new RepositoryInfo(StringOrNull(obj["checkedAt"]), StringOrNull(obj["folder"]), StringOrNull(obj["github"]),
+            obj["local"] as JsonObject, obj["remote"] as JsonObject, obj["comparison"] as JsonObject, StringOrNull(obj["error"]));
     }
 
     private static MonitoringMetrics? MonitoringFromObject(JsonNode? node)
@@ -1714,11 +1719,13 @@ public sealed class OrchestratorState
             var linked = ProjectWorkspace.LinkedWorkspace(folder);
             if (linked is null) return new JsonObject { ["error"] = "folder not found", ["folder"] = folder };
 
-            var allNames = Directory.EnumerateFileSystemEntries(linked)
+            var listed = Directory.EnumerateFileSystemEntries(linked)
                 .Select(Path.GetFileName)
                 .Where(name => !string.IsNullOrEmpty(name))
-                .Cast<string>()
-                .ToArray();
+                .Cast<string>();
+            // Node's readdir sorts the names (libuv scandir with alphasort) on Linux and macOS; on Windows both
+            // keep the file system's order. .NET does not sort on Linux and macOS.
+            var allNames = (OperatingSystem.IsWindows() ? listed : listed.OrderBy(name => name, StringComparer.Ordinal)).ToArray();
             var names = allNames.Take(24).ToArray();
             var docs = OrchestratorLeadQuestions.ListDocs(linked);
             var topLevel = RunGit(linked, "rev-parse", "--show-toplevel");
@@ -2340,7 +2347,8 @@ public sealed class OrchestratorState
             ActivitySessionPagination = new(true, all.Count, ActivitySessions.SessionLimit),
             ActivitySessions = sessions.Take(ActivitySessions.SessionLimit).ToArray(),
             Checkpoint = entry.Checkpoint,
-            Timing = task?.Timing ?? entry.PendingAutoStart?.Timing,
+            Timing = task?.Raw is { } taskRaw ? StringOrNull(taskRaw["timing"]) ?? entry.PendingAutoStart?.Timing
+                : task?.Timing ?? entry.PendingAutoStart?.Timing,
             DeadlineAt = task?.DeadlineAt ?? entry.PendingAutoStart?.DeadlineAt,
             CanGrillDocs = docsAvailability is "available" or "unknown",
             DocsAvailability = docsAvailability,
@@ -2690,7 +2698,7 @@ public sealed class OrchestratorState
             .ToArray() ?? [];
     }
 
-    private static string ClipSummary(string value)
+    internal static string ClipSummary(string value)
     {
         if (value.Length <= 600) return value;
         var decisions = value.Split(["\r\n", "\n"], StringSplitOptions.None)
@@ -2877,13 +2885,14 @@ public sealed class OrchestratorState
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return ""; }
     }
 
-    private static string ResearchTail(string? path)
+    internal static string TailLog(string? path, int maxChars = 1600)
     {
         if (string.IsNullOrWhiteSpace(path)) return "";
         try
         {
+            var max = Math.Max(200, maxChars);
             var raw = File.ReadAllText(path, Encoding.UTF8);
-            return raw[Math.Max(0, raw.Length - 1600)..].Replace("\r", "", StringComparison.Ordinal).Trim();
+            return raw[Math.Max(0, raw.Length - max)..].Replace("\r", "", StringComparison.Ordinal).Trim();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return ""; }
     }
@@ -2903,7 +2912,7 @@ public sealed class OrchestratorState
                 record["folder"] = Execution.Truthy(part?["folder"]) ? part!["folder"]!.DeepClone() : null;
                 if (Execution.Truthy(part?["sessionId"])) record["sessionId"] = part!["sessionId"]!.DeepClone();
                 record["logPath"] = Execution.Truthy(part?["logPath"]) ? part!["logPath"]!.DeepClone() : null;
-                record["workerTail"] = part is not null ? ResearchTail(StringOrNull(part["logPath"])) : "";
+                record["workerTail"] = part is not null ? TailLog(StringOrNull(part["logPath"])) : "";
                 var megaTaskId = StringOrNull(record["megaTaskId"]);
                 var result = !string.IsNullOrEmpty(megaTaskId)
                     ? execResults.LastOrDefault(r => StringOrNull(r["megaTaskId"]) == megaTaskId)
@@ -2920,7 +2929,7 @@ public sealed class OrchestratorState
                 ? _collaborators.IsProcessAlive(pid.Value.ToString(System.Globalization.CultureInfo.InvariantCulture))
                 : StringOrNull(record["status"]) == "watching");
             record["alive"] = alive;
-            var tail = ResearchTail(StringOrNull(record["logPath"]));
+            var tail = TailLog(StringOrNull(record["logPath"]));
             if (tail != StringOrNull(record["workerTail"])) record["updatedAt"] = _now();
             record["workerTail"] = tail;
             record["activity"] = Activity.InterpretActivity(tail, null, alive);
@@ -3032,6 +3041,10 @@ public sealed class OrchestratorState
         context.Row["jobRevisionId"] = NotebookTaskJson(job)["revision_id"]?.DeepClone();
         try
         {
+            var linked = ProjectWorkspace.LinkedWorkspace(item.Folder);
+            if (existing is null || StringOrNull(existing["status"]) == "RUNNING"
+                || StringOrNull(context.Row["facts"]?["folder"]) != linked || context.Row["facts"] is null)
+                context.Row["facts"] = bridge.Options.Inspect(item.Folder ?? "").DeepClone();
             bridge.Advance(NotebookItemJson(item), NotebookTaskJson(job), _collaborators.DispatchParts?.Invoke(item, job) ?? []);
         }
         catch (InvalidOperationException error)
@@ -3442,7 +3455,7 @@ public sealed class OrchestratorState
             ["remote"] = value.Remote?.DeepClone(),
             ["comparison"] = value.Comparison?.DeepClone()
         };
-        if (value.Error is not null) result["error"] = value.Error;
+        if (!string.IsNullOrEmpty(value.Error)) result["error"] = value.Error;
         return result;
     }
 

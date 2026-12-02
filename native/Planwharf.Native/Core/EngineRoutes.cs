@@ -30,8 +30,7 @@ public static partial class EngineRoutes
             var (path, query) = Split(request.Path);
             if (Routes.TryGetValue(method + " " + path, out var handler))
             {
-                if (!ReferenceEquals(handler, (RouteHandler)NotPorted)
-                    && path.StartsWith("/api/orchestrator/", StringComparison.Ordinal)
+                if (path.StartsWith("/api/orchestrator/", StringComparison.Ordinal)
                     && path is not ("/api/orchestrator/propose" or "/api/orchestrator/start"))
                 {
                     var syncAccounts = method == "POST" && !IsStopOrAbort(path);
@@ -59,47 +58,17 @@ public static partial class EngineRoutes
 
     internal static IReadOnlyDictionary<string, RouteHandler> Table => Routes;
 
-    // Declared before Routes: Build() reads this array, and static fields run in source order.
-    // Routes whose JavaScript glue belongs to sheet part 3 (commit and push, PR panel, updates,
-    // app windows, quit, heartbeat, static pages, OS open).
-    internal static readonly string[] SheetParts2And3 =
-    [
-        "POST /api/repository/commit",
-        "GET /api/prs",
-        "POST /api/prs/fix",
-        "POST /api/prs/fix/stop",
-        "GET /api/app/updates",
-        "POST /api/app/updates/check",
-        "POST /api/app/updates/install",
-        "GET /api/app",
-        "POST /api/app/heartbeat",
-        "POST /api/app/quit",
-        "POST /api/planwharf/window",
-        "POST /api/orchestrator/window",
-        "POST /api/open",
-        "POST /api/skills/open",
-        "GET /",
-        "GET /advanced",
-        "GET /index.html",
-        "GET /orchestrator.html",
-        "GET /chat.css",
-        "GET /chat-ui.js",
-        "GET /work-summary.js",
-        "GET /icon.svg",
-        "GET /ship.svg"
-    ];
-
     static readonly Dictionary<string, RouteHandler> Routes = Build();
 
-    // Implemented by EngineRoutes.Team.cs and EngineRoutes.Projects.cs. Missing implementations are no-ops.
+    // Implemented by EngineRoutes.Team.cs, EngineRoutes.Projects.cs, EngineRoutes.PullRequests.cs and EngineRoutes.App.cs.
     static partial void AddTeamRoutes(IDictionary<string, RouteHandler> table);
     static partial void AddProjectRoutes(IDictionary<string, RouteHandler> table);
+    static partial void AddPullRequestRoutes(IDictionary<string, RouteHandler> table);
+    static partial void AddAppRoutes(IDictionary<string, RouteHandler> table);
 
     static Dictionary<string, RouteHandler> Build()
     {
         var table = new Dictionary<string, RouteHandler>(StringComparer.Ordinal);
-        // Sheet part 3 owns the glue for these routes. Never invent a success for them.
-        foreach (var key in SheetParts2And3) table[key] = NotPorted;
         table["POST /api/focus"] = Focus;
         table["GET /api/decisions"] = Decisions;
         table["POST /api/decisions/answer"] = AnswerDecision;
@@ -125,18 +94,18 @@ public static partial class EngineRoutes
         table["POST /api/orchestrator/crew"] = Crew;
         table["POST /api/orchestrator/propose"] = Propose;
         table["POST /api/orchestrator/research/propose"] = ResearchPropose;
+        table["POST /api/orchestrator/research/approve"] = (request, services, query, ct) => ResearchAction("approve", request, services, ct);
+        table["POST /api/orchestrator/research/stop"] = (request, services, query, ct) => ResearchAction("stop", request, services, ct);
+        table["POST /api/orchestrator/research/resume"] = (request, services, query, ct) => ResearchAction("resume", request, services, ct);
         table["GET /api/project-export"] = ProjectExportRoute;
         table["POST /api/project-import"] = ProjectImport;
         table["POST /api/project-home"] = ProjectHome;
         AddTeamRoutes(table);
         AddProjectRoutes(table);
+        AddRepositoryRoutes(table);
+        AddPullRequestRoutes(table);
+        AddAppRoutes(table);
         return table;
-    }
-
-    static Task<EngineReply> NotPorted(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
-    {
-        var (path, _) = Split(request.Path);
-        return Task.FromResult(services.NotPorted(request.Method ?? "", path));
     }
 
     static async Task<EngineReply> Focus(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken ct)
@@ -154,6 +123,9 @@ public static partial class EngineRoutes
         var inbox = await services.Orchestrator.DecisionsInboxAsync(ct).ConfigureAwait(false);
         var body = new JsonObject { ["ok"] = true };
         foreach (var pair in inbox) body[pair.Key] = pair.Value?.DeepClone();
+        if (!body.ContainsKey("all"))
+            body["all"] = new JsonArray((body["open"] as JsonArray ?? []).Concat(body["answered"] as JsonArray ?? [])
+                .Select(item => item?.DeepClone()).ToArray());
         return Ok(body);
     }
 
@@ -202,7 +174,7 @@ public static partial class EngineRoutes
         var snapshot = readOnly
             ? await Take().ConfigureAwait(false)
             : await services.InWriteQueueAsync(Take, ct).ConfigureAwait(false);
-        return SnapshotReply(snapshot, services);
+        return SnapshotReply(snapshot, services, team);
     }
 
     static async Task<EngineReply> Ask(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken ct)
@@ -218,14 +190,23 @@ public static partial class EngineRoutes
             GrillKind(input),
             ct).ConfigureAwait(false);
         if (asked["ok"]?.GetValue<bool>() != true) throw new RouteFailure(400, ReasonOr(asked, "Invalid data."));
-        return Ok(asked);
+        var snapshot = BuildOrderedSnapshot(await services.Orchestrator.SnapshotAsync(StringOrNull(input, "projectId"), ct).ConfigureAwait(false), services, StringOrNull(input, "projectId"));
+        var reply = new JsonObject();
+        foreach (var pair in asked)
+        {
+            if (pair.Key == "order") reply["snapshot"] = snapshot;
+            reply[pair.Key] = pair.Value?.DeepClone();
+        }
+        return Ok(reply);
     }
 
     static async Task<EngineReply> AskCancel(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken ct)
     {
         var input = ReadJson(request) as JsonObject;
         var projectId = input is not null && IsString(input["projectId"], out var id) ? id : null;
-        return Ok(await services.Orchestrator.AbortAskAsync(projectId).ConfigureAwait(false));
+        var reply = await services.Orchestrator.AbortAskAsync(projectId).ConfigureAwait(false);
+        reply["snapshot"] = BuildOrderedSnapshot(await services.Orchestrator.TickAsync(cancellationToken: ct).ConfigureAwait(false), services);
+        return Ok(reply);
     }
 
     static async Task<EngineReply> ExecutionRoute(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken ct)
@@ -255,7 +236,14 @@ public static partial class EngineRoutes
             || !JsSafeInt(query.Get("limit") ?? "24", out var limit) || limit < 1 || limit > 24)
             throw new RouteFailure(400, "Invalid activity session page.");
         var page = await services.Orchestrator.ActivitySessionPageAsync(projectId, offset, limit, ct).ConfigureAwait(false);
-        return Ok(JsonSerializer.SerializeToNode(page, Camel)!);
+        return Ok(new JsonObject
+        {
+            ["projectId"] = page.ProjectId,
+            ["sessions"] = UnwrapList(page.Sessions.Select(session => (session.Raw, (JsonNode?)null))),
+            ["total"] = page.Total,
+            ["offset"] = page.Offset,
+            ["limit"] = page.Limit
+        });
     }
 
     static async Task<EngineReply> Repository(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken ct)
@@ -264,11 +252,14 @@ public static partial class EngineRoutes
         var options = query.Get("refresh") == "1" ? new RepositoryInspectOptions(true) : null;
         var result = await services.Orchestrator.InspectRepositoryAsync(projectId, options, ct).ConfigureAwait(false);
         if (!result.Ok) throw new RouteFailure(400, result.Reason ?? "");
+        var snapshot = await services.Orchestrator.SnapshotAsync(projectId, ct).ConfigureAwait(false);
+        var repository = JsonSerializer.SerializeToNode(result.Repository, Camel) as JsonObject ?? new JsonObject();
+        if (string.IsNullOrEmpty(result.Repository?.Error)) repository.Remove("error");
         return Ok(new JsonObject
         {
             ["ok"] = true,
-            ["repository"] = JsonSerializer.SerializeToNode(result.Repository, Camel),
-            ["snapshot"] = JsonSerializer.SerializeToNode(result.Snapshot, Camel)
+            ["repository"] = repository,
+            ["snapshot"] = BuildOrderedSnapshot(snapshot, services)
         });
     }
 
@@ -282,7 +273,7 @@ public static partial class EngineRoutes
         {
             var result = await services.Orchestrator.SetChatModeAsync(projectId, mode, cancellationToken: ct).ConfigureAwait(false);
             if (result["ok"]?.GetValue<bool>() != true) throw new RouteFailure(400, ReasonOr(result, "Invalid data."));
-            return TickReply(await services.Orchestrator.TickAsync(projectId, ct).ConfigureAwait(false));
+            return TickReply(await services.Orchestrator.TickAsync(projectId, ct).ConfigureAwait(false), services);
         }, ct).ConfigureAwait(false);
     }
 
@@ -296,7 +287,7 @@ public static partial class EngineRoutes
         {
             var result = await services.Orchestrator.SetSavingModeAsync(projectId, mode, ct).ConfigureAwait(false);
             if (result["ok"]?.GetValue<bool>() != true) throw new RouteFailure(400, ReasonOr(result, "Invalid data."));
-            return TickReply(await services.Orchestrator.TickAsync(projectId, ct).ConfigureAwait(false));
+            return TickReply(await services.Orchestrator.TickAsync(projectId, ct).ConfigureAwait(false), services);
         }, ct).ConfigureAwait(false);
     }
 
@@ -308,7 +299,7 @@ public static partial class EngineRoutes
         var result = await services.InWriteQueueAsync(
             () => services.Orchestrator.SetAutonomyAsync(projectId, enabled, ct), ct).ConfigureAwait(false);
         if (result["ok"]?.GetValue<bool>() != true) throw new RouteFailure(400, ReasonOr(result, "Invalid data."));
-        return Ok(result["snapshot"]?.DeepClone() ?? new JsonObject());
+        return TickReply(await services.Orchestrator.SnapshotAsync(projectId, ct).ConfigureAwait(false), services);
     }
 
     static async Task<EngineReply> Mode(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken ct)
@@ -318,7 +309,7 @@ public static partial class EngineRoutes
         if (!IsString(input["mode"], out var mode) || mode is not ("auto" or "manual") || !OnlyKeys(input, "mode"))
             throw new RouteFailure(400, "Invalid data.");
         await services.Orchestrator.SetModeAsync(mode).ConfigureAwait(false);
-        return TickReply(await services.Orchestrator.TickAsync(cancellationToken: ct).ConfigureAwait(false));
+        return TickReply(await services.Orchestrator.TickAsync(cancellationToken: ct).ConfigureAwait(false), services);
     }
 
     static async Task<EngineReply> Stop(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken ct)
@@ -328,7 +319,7 @@ public static partial class EngineRoutes
             throw new RouteFailure(400, "Invalid data.");
         var result = await services.InWriteQueueAsync(
             () => services.Orchestrator.StopAsync(projectId, StringOrNull(input, "megaTaskId"), ct), ct).ConfigureAwait(false);
-        return WorkReply(result);
+        return WorkReply(result, services);
     }
 
     static async Task<EngineReply> Resume(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken ct)
@@ -339,7 +330,7 @@ public static partial class EngineRoutes
             throw new RouteFailure(400, "Invalid data.");
         var result = await services.InWriteQueueAsync(
             () => services.Orchestrator.ResumeAsync(projectId, input, ct), ct).ConfigureAwait(false);
-        return WorkReply(result);
+        return WorkReply(result, services);
     }
 
     static async Task<EngineReply> Approve(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken ct)
@@ -349,7 +340,7 @@ public static partial class EngineRoutes
             throw new RouteFailure(400, "Invalid data.");
         var result = await services.InWriteQueueAsync(
             () => services.Orchestrator.ApproveAsync(projectId, StringOrNull(input, "megaTaskId"), cancellationToken: ct), ct).ConfigureAwait(false);
-        return WorkReply(result);
+        return WorkReply(result, services);
     }
 
     static async Task<EngineReply> Reset(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken ct)
@@ -366,7 +357,7 @@ public static partial class EngineRoutes
             await SaveNotebookAsync(services, notebook, ct).ConfigureAwait(false);
             return reset with { Snapshot = await services.Orchestrator.TickAsync(cancellationToken: ct).ConfigureAwait(false) };
         }, ct).ConfigureAwait(false);
-        return WorkReply(result);
+        return WorkReply(result, services);
     }
 
     static async Task<EngineReply> AddToWork(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken ct)
@@ -376,7 +367,7 @@ public static partial class EngineRoutes
             throw new RouteFailure(400, "Invalid data.");
         var result = await services.InWriteQueueAsync(
             () => services.Orchestrator.AddToWorkAsync(projectId, input, ct), ct).ConfigureAwait(false);
-        return WorkReply(result);
+        return WorkReply(result, services);
     }
 
     static async Task<EngineReply> Pause(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken ct)
@@ -386,7 +377,7 @@ public static partial class EngineRoutes
             throw new RouteFailure(400, "Explicit projectId and megaTaskId required.");
         var result = await services.InWriteQueueAsync(
             () => services.Orchestrator.PauseAfterCurrentAsync(projectId, megaTaskId, ct), ct).ConfigureAwait(false);
-        return WorkReply(result, "");
+        return WorkReply(result, services, "");
     }
 
     static async Task<EngineReply> WorkerStop(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken ct)
@@ -396,7 +387,7 @@ public static partial class EngineRoutes
             throw new RouteFailure(400, "Invalid data.");
         var result = await services.Orchestrator.StopWorkerAsync(projectId, pid, ct).ConfigureAwait(false);
         if (!result.Ok) throw new RouteFailure(400, result.Reason ?? "");
-        return Ok(new JsonObject { ["ok"] = true, ["snapshot"] = JsonSerializer.SerializeToNode(result.Snapshot, Camel) });
+        return Ok(new JsonObject { ["ok"] = true, ["snapshot"] = result.Snapshot is null ? null : BuildOrderedSnapshot(result.Snapshot, services) });
     }
 
     static async Task<EngineReply> Crew(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken ct)
@@ -408,19 +399,19 @@ public static partial class EngineRoutes
         {
             var result = await services.Orchestrator.ChangeCrewAsync(projectId, assignments, ct).ConfigureAwait(false);
             if (result["ok"]?.GetValue<bool>() != true) throw new RouteFailure(400, ReasonOr(result, "Invalid data."));
-            var snapshot = JsonSerializer.SerializeToNode(await services.Orchestrator.TickAsync(cancellationToken: ct).ConfigureAwait(false), Camel) as JsonObject ?? new JsonObject();
+            var snapshot = BuildOrderedSnapshot(await services.Orchestrator.TickAsync(cancellationToken: ct).ConfigureAwait(false), services);
             snapshot["message"] = result["text"]?.DeepClone();
             return Ok(snapshot);
         }, ct).ConfigureAwait(false);
     }
 
-    static EngineReply WorkReply(OrchestratorWorkResult result, string fallback = "Invalid data.")
+    static EngineReply WorkReply(OrchestratorWorkResult result, IEngineServices services, string fallback = "Invalid data.")
     {
         if (result.Details is JsonObject details && details["requiresConfirmation"]?.GetValue<bool>() == true)
             return Ok(details, 409);
         if (!result.Ok) throw new RouteFailure(400, string.IsNullOrEmpty(result.Reason) ? fallback : result.Reason!);
         if (result.Snapshot is null) throw new InvalidOperationException(Strings.T("The work snapshot is missing."));
-        return TickReply(result.Snapshot);
+        return TickReply(result.Snapshot, services);
     }
 
     static void SupersedeRunning(JsonObject notebook, string projectId)
@@ -443,7 +434,7 @@ public static partial class EngineRoutes
     }
 
     static Task SaveNotebookAsync(IEngineServices services, JsonObject notebook, CancellationToken ct = default)
-        => NotebookFile.WritePlanAsync(services.PlanFile, notebook, ct);
+        => services.SaveNotebookAsync(notebook, ct);
 
     static bool IsStopOrAbort(string path)
         => path.EndsWith("/stop", StringComparison.Ordinal)
@@ -494,7 +485,7 @@ public static partial class EngineRoutes
             created["proposedSubTasks"] = subs.DeepClone();
             await SaveNotebookAsync(services, ReplaceProject(notebook, item, updated), ct).ConfigureAwait(false);
             var tick = await services.Orchestrator.TickAsync(cancellationToken: ct).ConfigureAwait(false);
-            return Ok(new JsonObject { ["ok"] = true, ["snapshot"] = JsonSerializer.SerializeToNode(tick, Camel) }, 201);
+            return Ok(new JsonObject { ["ok"] = true, ["snapshot"] = BuildOrderedSnapshot(tick, services) }, 201);
         }, ct).ConfigureAwait(false);
     }
 
@@ -565,6 +556,25 @@ public static partial class EngineRoutes
         return Ok(result, 201);
     }
 
+    static async Task<EngineReply> ResearchAction(string action, EngineRequest request, IEngineServices services, CancellationToken ct)
+    {
+        var input = RequireObject(ReadJson(request), "Invalid research job ID.");
+        if (!IsString(input["id"], out var id)
+            || !OnlyKeys(input, "id", "projectId", "megaTaskId", "checkpointId", "confirmChanges", "assignments"))
+            throw new RouteFailure(400, "Invalid research job ID.");
+        var result = await services.InWriteQueueAsync(() => action switch
+        {
+            "approve" => services.Orchestrator.ApproveResearchAsync(id, input, ct),
+            "stop" => services.Orchestrator.StopResearchAsync(id, input, ct),
+            _ => services.Orchestrator.ResumeResearchAsync(id, input, ct)
+        }, ct).ConfigureAwait(false);
+        if (result["requiresConfirmation"]?.GetValue<bool>() == true)
+            return Ok(result, 409);
+        if (result["ok"]?.GetValue<bool>() != true)
+            throw new RouteFailure(400, ReasonOr(result, "Invalid research job ID."));
+        return Ok(result);
+    }
+
     static async Task<EngineReply> ProjectExportRoute(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken ct)
     {
         var projectId = query.Get("projectId") ?? "";
@@ -572,28 +582,44 @@ public static partial class EngineRoutes
         var project = ProjectsOf(notebook).FirstOrDefault(item => Text(item["project"]?["id"]) == projectId);
         if (project is null) throw new RouteFailure(404, "Project not found.");
         var snapshot = await services.Orchestrator.SnapshotAsync(projectId, ct).ConfigureAwait(false);
-        var bundle = ProjectExport.ExportProject(project, services.Orchestrator.ExecutionView(projectId), ExportSettings(snapshot));
+        var exportSnapshot = BuildOrderedSnapshot(snapshot, services);
+        var bundle = ProjectExport.ExportProject(project, services.Orchestrator.ExecutionView(projectId),
+            ExportSettings(snapshot with { OrchestratorId = StringOrNull(exportSnapshot, "orchestratorId") }, exportSnapshot["models"]!.AsArray()));
         return new EngineReply(200, bundle.ToJsonString(Pretty) + "\n");
     }
 
-    // The C# snapshot has models, and no providers list. Policy maps stay empty rather than invented rows.
-    static JsonObject ExportSettings(OrchestratorStateSnapshot snapshot)
+    static JsonObject ExportSettings(OrchestratorStateSnapshot snapshot, JsonArray roster)
     {
-        var node = JsonSerializer.SerializeToNode(snapshot, Camel) as JsonObject ?? new JsonObject();
+        var providerPolicies = new JsonObject();
+        var providerEnabled = new JsonObject();
+        foreach (var provider in snapshot.Providers)
+        {
+            var id = Text(provider["id"]);
+            if (id.Length == 0) continue;
+            providerPolicies[id] = ProviderPolicy.ValidateProviderPolicy(provider["policy"] ?? new JsonObject());
+            providerEnabled[id] = provider["enabled"] is JsonValue flag && flag.TryGetValue<bool>(out var providerIsEnabled) ? providerIsEnabled : true;
+        }
+
+        var modelPolicies = new JsonObject();
+        var modelRoles = new JsonObject();
         var enabled = new JsonObject();
-        if (node["models"] is JsonArray models)
-            foreach (var model in models.OfType<JsonObject>())
-                if (Text(model["id"]) is { Length: > 0 } id && model["enabled"] is JsonValue flag && flag.TryGetValue<bool>(out var on))
-                    enabled[id] = on;
+        foreach (var raw in roster.OfType<JsonObject>())
+        {
+            var id = Text(raw["id"]);
+            if (id.Length == 0) continue;
+            modelPolicies[id] = raw["policy"]?.DeepClone();
+            modelRoles[id] = raw["roles"]?.DeepClone();
+            enabled[id] = raw["enabled"]?.DeepClone();
+        }
         return new JsonObject
         {
-            ["mode"] = node["mode"]?.DeepClone(),
-            ["orchestratorId"] = node["orchestratorId"]?.DeepClone(),
-            ["providerPolicies"] = new JsonObject(),
-            ["modelPolicies"] = new JsonObject(),
-            ["modelRoles"] = new JsonObject(),
+            ["mode"] = snapshot.Mode,
+            ["orchestratorId"] = snapshot.OrchestratorId,
+            ["providerPolicies"] = providerPolicies,
+            ["modelPolicies"] = modelPolicies,
+            ["modelRoles"] = modelRoles,
             ["enabled"] = enabled,
-            ["providerEnabled"] = new JsonObject()
+            ["providerEnabled"] = providerEnabled
         };
     }
 
@@ -776,16 +802,542 @@ public static partial class EngineRoutes
 
     static EngineReply Ok(JsonNode body, int status = 200) => new(status, body.ToJsonString(Compact));
 
-    static EngineReply TickReply(OrchestratorStateSnapshot snapshot)
-        => Ok(JsonSerializer.SerializeToNode(snapshot, Camel)!);
+    static EngineReply TickReply(OrchestratorStateSnapshot snapshot, IEngineServices services, string? team = null)
+        => Ok(BuildOrderedSnapshot(snapshot, services, team));
 
-    static EngineReply SnapshotReply(OrchestratorStateSnapshot snapshot, IEngineServices services)
+    static EngineReply SnapshotReply(OrchestratorStateSnapshot snapshot, IEngineServices services, string? team = null)
     {
-        var node = JsonSerializer.SerializeToNode(snapshot, Camel) as JsonObject ?? new JsonObject();
+        var node = BuildOrderedSnapshot(snapshot, services, team);
         if (services.ProviderModels is not null) node["providerModels"] = services.ProviderModels.Snapshot();
         node["modelsChecking"] = services.ModelsChecking;
         return Ok(node);
     }
+
+    internal static JsonObject BuildOrderedSnapshot(OrchestratorStateSnapshot snapshot, IEngineServices services, string? team = null)
+    {
+        var raw = JsonSerializer.SerializeToNode(snapshot, Camel) as JsonObject ?? new JsonObject();
+        var scope = !string.IsNullOrEmpty(team) ? team : snapshot.TeamProjectId;
+        var (builtRoster, leadModel, leadId) = services.Orchestrator.WithTeam(scope, () =>
+            (services.Orchestrator.Roster(scope), services.Orchestrator.LeadModel(), services.Orchestrator.LeadId()));
+        var modelsNode = builtRoster.Count > 0
+            ? (JsonArray)builtRoster.DeepClone()
+            : UnwrapList(snapshot.Models.Select(m => (m.Raw, (JsonNode?)null)), raw["models"] as JsonArray);
+        var actualLeadId = builtRoster.Count > 0 ? StringOrNull(leadModel, "id") : snapshot.OrchestratorId;
+        var selectedLeadId = builtRoster.Count > 0 ? leadId : snapshot.SelectedOrchestratorId;
+        var actualLeadLabel = builtRoster.Count > 0
+            ? (StringOrNull(leadModel, "label") ?? OrchestratorState.OrchestratorDefaultName)
+            : snapshot.OrchestratorLabel;
+        var orchestratorsNode = builtRoster.Count > 0
+            ? BuildOrchestrators(builtRoster)
+            : UnwrapOrchestrators(snapshot.Orchestrators);
+
+        var ordered = new JsonObject();
+        foreach (var kv in raw)
+        {
+            if (kv.Key is "plans" or "providers" or "aiUsage" or "stepOutcomes" or "leadOrder" or "leadBackups")
+                continue;
+            ordered[kv.Key] = kv.Key switch
+            {
+                "sessions" => UnwrapList(snapshot.Sessions.Select(s => (s.Raw, (JsonNode?)new JsonObject { ["id"] = s.Id, ["startedAt"] = s.StartedAt }))),
+                "workerHistory" => UnwrapList(snapshot.WorkerHistory.Select(h => (h.Raw, (JsonNode?)null)), kv.Value as JsonArray),
+                "execution" => services.Orchestrator.Store["execution"]?.DeepClone() ?? kv.Value?.DeepClone(),
+                "autoDecide" => services.Orchestrator.Store["autoDecide"]?.DeepClone() ?? kv.Value?.DeepClone(),
+                "decisionsInbox" => UnwrapDecisions(snapshot.DecisionsInbox, kv.Value as JsonObject),
+                "autonomy" => UnwrapMap(snapshot.Autonomy.Select(p => (p.Key, p.Value.Raw)), kv.Value as JsonObject),
+                "models" => modelsNode,
+                "asks" => UnwrapList(snapshot.Asks.Select(a => (a.Raw, (JsonNode?)null)), kv.Value as JsonArray),
+                "thinking" => snapshot.Thinking.Count == 0 ? null : kv.Value?.DeepClone(),
+                "projectTools" => UnwrapToolMap(snapshot.ProjectTools),
+                "projectToolSettings" => UnwrapToolMap(snapshot.ProjectToolSettings),
+                "orchestratorId" => actualLeadId is null ? null : JsonValue.Create(actualLeadId),
+                "selectedOrchestratorId" => selectedLeadId is null ? null : JsonValue.Create(selectedLeadId),
+                "teamProjectId" => string.IsNullOrEmpty(scope) ? null : JsonValue.Create(scope),
+                "ownTeam" => JsonValue.Create(!string.IsNullOrEmpty(scope) && (services.Orchestrator.Store["projectTeams"] as JsonObject)?.ContainsKey(scope) == true),
+                "orchestratorUnavailableReason" => !string.IsNullOrEmpty(selectedLeadId) && leadModel is null && builtRoster.Count > 0
+                    ? JsonValue.Create("Selected orchestrator is unavailable or blocked by its usage policy. Choose an eligible model or configure an explicit fallback.")
+                    : (builtRoster.Count > 0 ? null : kv.Value?.DeepClone()),
+                "orchestratorLabel" => JsonValue.Create(actualLeadLabel),
+                "orchestrators" => orchestratorsNode,
+                "projects" => UnwrapProjects(snapshot.Projects, kv.Value as JsonArray, services, leadModel, actualLeadId, actualLeadLabel, builtRoster.Count > 0, ordered["asks"] as JsonArray),
+                _ => kv.Value?.DeepClone()
+            };
+        }
+
+        ordered["orchestratorFallbackFrom"] = leadModel?["fallbackFrom"]?.DeepClone();
+        ordered["modelPolicySupported"] = true;
+
+        var providers = raw["providers"] as JsonArray ?? new JsonArray();
+        var usageAlerts = new JsonArray();
+        foreach (var provider in providers.OfType<JsonObject>())
+        {
+            if (provider["usagePolicy"] is not JsonObject policy) continue;
+            var state = Text(policy["state"]);
+            if (state is not ("warning" or "limit" or "unread")) continue;
+            var alert = new JsonObject
+            {
+                ["providerId"] = provider["id"]?.DeepClone(),
+                ["label"] = provider["label"]?.DeepClone()
+            };
+            foreach (var entry in policy)
+                alert[entry.Key] = entry.Value?.DeepClone();
+            usageAlerts.Add((JsonNode)alert);
+        }
+        ordered["usageAlerts"] = usageAlerts;
+        ordered["providerPolicySupported"] = true;
+        ordered["plans"] = NormalizePlanWindowOrder(raw["plans"] as JsonArray);
+        ordered["providers"] = NormalizeProviders(providers);
+        ordered["leadOrder"] = raw["leadOrder"]?.DeepClone() ?? new JsonArray();
+        ordered["leadBackups"] = raw["leadBackups"]?.DeepClone() ?? new JsonArray();
+
+        var models = ordered["models"] as JsonArray;
+        var projects = ordered["projects"] as JsonArray;
+        var plans = ordered["plans"] as JsonArray;
+        var researchRows = new JsonArray();
+        if (projects is not null)
+        {
+            foreach (var p in projects) researchRows.Add(p?.DeepClone());
+        }
+        if (ordered["researches"] is JsonArray researches)
+        {
+            foreach (var r in researches.OfType<JsonObject>())
+            {
+                researchRows.Add((JsonNode)new JsonObject
+                {
+                    ["id"] = r["projectId"]?.DeepClone(),
+                    ["name"] = r["projectName"]?.DeepClone(),
+                    ["status"] = r["status"]?.DeepClone(),
+                    ["dispatch"] = new JsonArray((JsonNode)new JsonObject
+                    {
+                        ["modelId"] = r["modelId"]?.DeepClone(),
+                        ["pid"] = r["pid"]?.DeepClone(),
+                        ["alive"] = r["alive"]?.DeepClone(),
+                        ["slice"] = "Research: " + Text(r["title"]),
+                        ["activity"] = r["activity"]?.DeepClone()
+                    })
+                });
+            }
+        }
+        ordered["fleet"] = NormalizeFleet(OrchestratorTeamModels.FleetOf(models, researchRows, actualLeadId, plans));
+        ordered["interventions"] = CollectInterventions(projects);
+        ordered["aiUsage"] = raw["aiUsage"]?.DeepClone() ?? new JsonObject
+        {
+            ["orchestrator"] = new JsonArray(),
+            ["workers"] = new JsonArray(),
+            ["supervisors"] = new JsonArray(),
+            ["recent"] = new JsonArray(),
+            ["stepOutcomes"] = new JsonArray()
+        };
+        ordered["stepOutcomes"] = raw["stepOutcomes"]?.DeepClone() ?? new JsonArray();
+        ordered["supervisor"] = string.IsNullOrEmpty(services.AttemptsFolder)
+            ? new JsonObject()
+            : services.Orchestrator.ObserveSupervisor(ordered);
+        return ordered;
+    }
+
+    static JsonArray UnwrapList(IEnumerable<(JsonObject? Raw, JsonNode? Fallback)> items, JsonArray? serialized = null)
+    {
+        var result = new JsonArray();
+        var index = 0;
+        foreach (var (raw, fallback) in items)
+        {
+            var node = raw?.DeepClone() ?? fallback?.DeepClone() ?? serialized?[index]?.DeepClone();
+            result.Add(node);
+            index++;
+        }
+        return result;
+    }
+
+    static JsonObject UnwrapMap(IEnumerable<(string Key, JsonObject? Raw)> items, JsonObject? serialized)
+    {
+        var result = new JsonObject();
+        foreach (var (key, raw) in items)
+            result[key] = raw?.DeepClone() ?? serialized?[key]?.DeepClone();
+        return result;
+    }
+
+    static JsonObject UnwrapToolMap(IReadOnlyDictionary<string, ToolSettings> map)
+    {
+        var result = new JsonObject();
+        foreach (var (key, value) in map)
+            result[key] = value.Values?.DeepClone() ?? new JsonObject();
+        return result;
+    }
+
+    static JsonObject UnwrapDecisions(DecisionsInbox inbox, JsonObject? serialized)
+    {
+        var open = UnwrapList(inbox.Open.Select(d => (d.Raw, (JsonNode?)null)), serialized?["open"] as JsonArray);
+        var answered = UnwrapList(inbox.Answered.Select(d => (d.Raw, (JsonNode?)null)), serialized?["answered"] as JsonArray);
+        var all = new JsonArray();
+        foreach (var item in open) all.Add(item?.DeepClone());
+        foreach (var item in answered) all.Add(item?.DeepClone());
+        return new JsonObject
+        {
+            ["open"] = open,
+            ["answered"] = answered,
+            ["openCount"] = inbox.OpenCount,
+            ["all"] = all
+        };
+    }
+
+    static JsonArray BuildOrchestrators(JsonArray roster)
+    {
+        var result = new JsonArray();
+        foreach (var item in roster.OfType<JsonObject>())
+        {
+            if (!OrchestratorTeamModels.CanOrchestrate(item)) continue;
+            result.Add((JsonNode)new JsonObject
+            {
+                ["id"] = item["id"]?.DeepClone(),
+                ["label"] = item["label"]?.DeepClone(),
+                ["providerId"] = (item["providerId"] ?? item["provider"])?.DeepClone(),
+                ["plan"] = item["plan"]?.DeepClone()
+            });
+        }
+        return result;
+    }
+
+    static JsonArray UnwrapOrchestrators(IReadOnlyList<OrchestratorChoice> choices)
+    {
+        var result = new JsonArray();
+        foreach (var item in choices)
+        {
+            result.Add((JsonNode)new JsonObject
+            {
+                ["id"] = item.Id,
+                ["label"] = item.Label,
+                ["providerId"] = item.ProviderId,
+                ["plan"] = item.Plan
+            });
+        }
+        return result;
+    }
+
+    static JsonArray UnwrapProjects(
+        IReadOnlyList<ProjectSnapshot> projects,
+        JsonArray? serialized,
+        IEngineServices services,
+        JsonObject? leadModel,
+        string? actualLeadId,
+        string actualLeadLabel,
+        bool hasRoster,
+        JsonArray? asks)
+    {
+        var orchestrator = services.Orchestrator;
+        var storeProjects = orchestrator.Store["projects"] as JsonObject;
+        var stepHistory = string.IsNullOrEmpty(services.AttemptsFolder)
+            ? Array.Empty<JsonObject>()
+            : Execution.ReadStepTimes(services.AttemptsFolder);
+        var nowText = services.Now();
+        var result = new JsonArray();
+        for (var i = 0; i < projects.Count; i++)
+        {
+            var proj = projects[i];
+            if (serialized?[i] is not JsonObject rawObj) { result.Add(null); continue; }
+            var projectLeadLabel = hasRoster ? orchestrator.ProjectLeadLabel(proj.Id, leadModel) : Text(rawObj["leadLabel"]);
+            var copy = new JsonObject();
+            foreach (var kv in rawObj)
+            {
+                if (kv.Key == "goldModel") continue;
+                copy[kv.Key] = kv.Key switch
+                {
+                    "subTasks" => UnwrapList(proj.SubTasks.Select(s => (s.Raw, (JsonNode?)null)), kv.Value as JsonArray),
+                    "megaTask" => (orchestrator.Store["execution"]?["megaTasks"] as JsonArray)?.OfType<JsonObject>()
+                        .FirstOrDefault(mega => Text(mega["id"]) == Text(rawObj["megaTaskId"]))?.DeepClone() ?? kv.Value?.DeepClone(),
+                    "resumableCheckpoints" => new JsonArray(proj.ResumableCheckpoints.Select(checkpoint =>
+                        (orchestrator.Store["execution"]?["checkpoints"] as JsonArray)?.OfType<JsonObject>()
+                            .FirstOrDefault(row => Text(row["id"]) == checkpoint.Path || Text(row["path"]) == checkpoint.Path)?.DeepClone()).ToArray()),
+                    "checkpoint" => storeProjects?[proj.Id]?["checkpoint"]?.DeepClone(),
+                    "monitoring" => MonitoringJson(proj.Monitoring),
+                    "dispatch" => DispatchJson(proj, storeProjects?[proj.Id] as JsonObject, orchestrator.Store["execution"] as JsonObject),
+                    "activitySessions" => UnwrapList(proj.ActivitySessions.Select(session => (session.Raw, (JsonNode?)null))),
+                    "plain" => proj.Plain.Raw?.DeepClone() ?? kv.Value?.DeepClone(),
+                    "results" => ProjectResults(proj.Results),
+                    "openDecisions" => UnwrapList(proj.OpenDecisions.Select(d => (d.Raw, (JsonNode?)null)), kv.Value as JsonArray),
+                    "docs" => new JsonArray(proj.Docs.Select(d => JsonValue.Create(d.Path)).ToArray<JsonNode?>()),
+                    "leadLabel" when hasRoster => JsonValue.Create(projectLeadLabel),
+                    "facts" => storeProjects?[proj.Id]?["facts"]?.DeepClone() ?? kv.Value?.DeepClone(),
+                    "log" => storeProjects?[proj.Id]?["log"]?.DeepClone() ?? kv.Value?.DeepClone(),
+                    "crew" when hasRoster => PatchCrewLead(kv.Value as JsonArray, projectLeadLabel),
+                    "orchestratorId" when hasRoster => actualLeadId is null ? null : JsonValue.Create(actualLeadId),
+                    "orchestratorLabel" when hasRoster => JsonValue.Create(actualLeadLabel),
+                    _ => kv.Value?.DeepClone()
+                };
+                if (kv.Key == "facts")
+                    copy["goldModel"] = rawObj["goldModel"]?.DeepClone();
+            }
+
+            var storedRow = storeProjects?[proj.Id] as JsonObject;
+            copy["progressAt"] = storedRow?["progressAt"]?.DeepClone();
+            copy["tried"] = storedRow?["tried"] is JsonArray triedArr ? triedArr.DeepClone() : new JsonArray();
+
+            var mode = Text(copy["chatMode"]) == "talk" ? "talk" : "plan";
+            var lastAnswer = asks?.OfType<JsonObject>()
+                .FirstOrDefault(a => Text(a["projectId"]) == proj.Id && a["answer"] is JsonValue av && av.TryGetValue<string>(out _) && a["diagnostic"] is null)
+                ?["answer"]?.GetValue<string>();
+            var isRunning = ChatMode.WorkInFlight(copy);
+            var addition = ChatMode.Addition(lastAnswer);
+            var suggested = ChatMode.SuggestedGoal(lastAnswer);
+            var additionValue = mode == "talk" ? null : (isRunning ? addition : null);
+            var crewGoalValue = mode == "talk" ? null : (isRunning ? suggested : (suggested ?? addition));
+            copy["addition"] = additionValue is null ? null : JsonValue.Create(additionValue);
+            copy["crewGoal"] = crewGoalValue is null ? null : JsonValue.Create(crewGoalValue);
+            copy["offerUseGoal"] = mode == "plan" && !string.IsNullOrEmpty(crewGoalValue);
+            copy["offerStart"] = mode == "plan";
+            copy["analysis"] = AnalysisOf(copy);
+
+            var started = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (copy["dispatch"] is JsonArray dispatchArr)
+            {
+                foreach (var part in dispatchArr.OfType<JsonObject>())
+                {
+                    if (Text(part["subTaskId"]) is { Length: > 0 } subId && part["startedAt"] is JsonValue sv && sv.TryGetValue<string>(out var st))
+                        started[subId] = st;
+                }
+            }
+            var steps = new List<JsonObject>();
+            if (copy["subTasks"] is JsonArray subArr)
+            {
+                foreach (var sub in subArr.OfType<JsonObject>())
+                {
+                    var subId = Text(sub["id"]);
+                    var type = Text(sub["type"]);
+                    var title = Text(sub["title"]);
+                    var role = type == "AUDIT" ? "Review" : type == "RESEARCH" ? "Research" : title.StartsWith("Verify the work independently", StringComparison.Ordinal) ? "Verify" : "Build";
+                    steps.Add(new JsonObject
+                    {
+                        ["id"] = sub["id"]?.DeepClone(),
+                        ["role"] = role,
+                        ["model"] = Text(sub["assignedModelId"]) is { Length: > 0 } amid ? amid : Text(sub["modelId"]),
+                        ["status"] = sub["status"]?.DeepClone(),
+                        ["startedAt"] = started.TryGetValue(subId, out var st) ? st : null,
+                        ["dependencies"] = sub["dependencies"]?.DeepClone() ?? new JsonArray(),
+                        ["size"] = sub["size"]?.DeepClone()
+                    });
+                }
+            }
+            var estimate = TimeLeft.Estimate(stepHistory, steps, nowText);
+            copy["timeLeft"] = estimate is null ? null : new JsonObject
+            {
+                ["minutes"] = estimate.Minutes,
+                ["endsAt"] = estimate.EndsAt,
+                ["sure"] = estimate.Sure,
+                ["longerThanUsual"] = estimate.LongerThanUsual
+            };
+            result.Add((JsonNode)copy);
+        }
+        return result;
+    }
+
+    static JsonObject? MonitoringJson(MonitoringMetrics? monitoring)
+    {
+        if (monitoring is null) return null;
+        var copy = monitoring.Raw?.DeepClone().AsObject() ?? new JsonObject();
+        copy["alive"] = monitoring.Alive;
+        return copy;
+    }
+
+    static JsonArray ProjectResults(IReadOnlyList<PlainResultSummary> results)
+    {
+        var rows = new JsonArray();
+        foreach (var result in results)
+        {
+            var raw = result.Raw;
+            var row = new JsonObject { ["subTaskId"] = raw?["subTaskId"]?.DeepClone() };
+            if (!string.IsNullOrEmpty(Text(raw?["assignedModelId"]))) row["modelId"] = raw!["assignedModelId"]!.DeepClone();
+            row["status"] = result.Status;
+            row["summary"] = result.Summary;
+            row["testsReported"] = (raw?["tests"] as JsonArray)?.Count ?? 0;
+            if (raw?["modelChange"]?.GetValue<bool>() == true) row["modelChange"] = true;
+            rows.Add(row);
+        }
+        return rows;
+    }
+
+    static JsonArray DispatchJson(ProjectSnapshot project, JsonObject? stored, JsonObject? execution)
+    {
+        var result = new JsonArray();
+        var raw = stored?["dispatch"] as JsonArray;
+        for (var i = 0; i < project.Dispatch.Count; i++)
+        {
+            var part = project.Dispatch[i];
+            var copy = raw?.ElementAtOrDefault(i)?.DeepClone().AsObject() ?? new JsonObject();
+            copy["diagnostic"] = part.Diagnostic?.DeepClone();
+            copy["activitySession"] = part.ActivitySession?.Raw?.DeepClone();
+            copy["historicalAssignment"] = part.HistoricalAssignment;
+            copy["assignmentJobTitle"] = part.AssignmentJobTitle;
+            copy["assignmentStatus"] = part.AssignmentStatus;
+            if (part.HistoricalAssignment) copy["activity"] = part.Activity;
+            copy["observedAlive"] = part.ObservedAlive;
+            copy["recordedSubTaskStatus"] = (stored?["subTasks"] as JsonArray)?.OfType<JsonObject>()
+                .FirstOrDefault(sub => Text(sub["id"]) == part.SubTaskId)?["status"]?.DeepClone();
+            copy["validatedResultStatus"] = (execution?["results"] as JsonArray)?.OfType<JsonObject>()
+                .FirstOrDefault(row => Text(row["attemptId"]) == part.AttemptId)?["status"]?.DeepClone();
+            copy["alive"] = part.Alive;
+            result.Add(copy);
+        }
+        return result;
+    }
+
+    static JsonArray PatchCrewLead(JsonArray? crew, string leadLabel)
+    {
+        if (crew is null) return new JsonArray();
+        var result = new JsonArray();
+        foreach (var item in crew)
+        {
+            if (item is JsonObject obj && Text(obj["role"]) is "Orchestrator" or "Lead")
+            {
+                var updated = (JsonObject)obj.DeepClone();
+                updated["name"] = leadLabel;
+                result.Add((JsonNode)updated);
+            }
+            else
+            {
+                result.Add(item?.DeepClone());
+            }
+        }
+        return result;
+    }
+
+    static string AnalysisOf(JsonObject row)
+    {
+        var bits = new List<string>();
+        var leadDoing = Text(row["orchestratorDoing"]);
+        var workerAct = Text(row["workerActivity"]);
+        if (leadDoing.Length > 0) bits.Add(leadDoing);
+        if (workerAct.Length > 0 && workerAct != leadDoing) bits.Add(workerAct);
+        if (workerAct.Contains("Hit an error", StringComparison.OrdinalIgnoreCase))
+            bits.Add("This worker looks inefficient or unhealthy. I will switch if it stalls or dies.");
+        if (row["tried"] is JsonArray tried && tried.Count > 0)
+            bits.Add("Already tried: " + string.Join(", ", tried.Select(t => t?.ToString() ?? "")) + ".");
+        var waiting = Text(row["waitingFor"]);
+        if (waiting.Length > 0) bits.Add("Waiting for: " + waiting + ".");
+        return string.Join(" ", bits);
+    }
+
+    static readonly string[] FleetKeyOrder =
+    [
+        "id", "label", "plan", "providerId", "quotaPoolId",
+        "orchestratorEligible", "workerEligible", "reviewerEligible", "supervisorEligible",
+        "roles", "roleEligibility", "providerEnabled", "kind", "enabled", "available",
+        "unavailableReason", "catalogExcluded", "neverUsable", "availabilityVerified",
+        "availabilityCheckedAt", "availabilityWarning", "accountType", "accountKey",
+        "provider", "cli", "exhausted", "role", "eligible", "lead", "state", "busy", "assignments"
+    ];
+
+    static JsonArray NormalizeFleet(JsonArray fleet)
+    {
+        var result = new JsonArray();
+        foreach (var item in fleet)
+        {
+            if (item is not JsonObject obj) { result.Add(item?.DeepClone()); continue; }
+            var copy = new JsonObject();
+            foreach (var key in FleetKeyOrder)
+                if (obj.ContainsKey(key)) copy[key] = obj[key]?.DeepClone();
+            foreach (var kv in obj)
+                if (!copy.ContainsKey(kv.Key)) copy[kv.Key] = kv.Value?.DeepClone();
+            result.Add((JsonNode)copy);
+        }
+        return result;
+    }
+
+    static JsonArray NormalizeProviders(JsonArray providers)
+    {
+        var result = new JsonArray();
+        foreach (var item in providers)
+        {
+            if (item is not JsonObject provider) { result.Add(item?.DeepClone()); continue; }
+            var copy = (JsonObject)provider.DeepClone();
+            if (copy["account"] is JsonObject acc)
+            {
+                var meta = new ProviderAccounts.AccountMetadata(
+                    StringOrNull(acc, "key"),
+                    Text(acc["type"]) is { Length: > 0 } t ? t : "unread",
+                    Text(acc["source"]),
+                    StringOrNull(acc, "checkedAt"));
+                copy["label"] = ProviderAccounts.AccountLabel(Text(copy["label"]), meta);
+            }
+            if (copy["quota"] is JsonObject quota)
+            {
+                copy["quota"] = NormalizeSinglePlanWindows(quota);
+                if (copy["resetAt"] is null && copy["remainingPercent"] is JsonValue remVal && remVal.TryGetValue<double>(out var rem))
+                {
+                    var winReset = (copy["quota"]?["windows"] as JsonArray)?.OfType<JsonObject>()
+                        .FirstOrDefault(w => w["leftPct"] is JsonValue lv && lv.TryGetValue<double>(out var l) && l == rem)?["resetAt"];
+                    if (winReset is not null)
+                        copy["resetAt"] = winReset.DeepClone();
+                }
+            }
+            result.Add((JsonNode)copy);
+        }
+        return result;
+    }
+
+    static JsonObject NormalizeSinglePlanWindows(JsonObject plan)
+    {
+        var copy = new JsonObject();
+        if (plan.ContainsKey("id")) copy["id"] = plan["id"]?.DeepClone();
+        if (plan.ContainsKey("label")) copy["label"] = plan["label"]?.DeepClone();
+        foreach (var kv in plan)
+            if (kv.Key is not ("id" or "label")) copy[kv.Key] = kv.Value?.DeepClone();
+        if (copy["windows"] is JsonArray windows)
+        {
+            var reordered = new JsonArray();
+            foreach (var w in windows)
+            {
+                if (w is not JsonObject win || !win.ContainsKey("name")) { reordered.Add(w?.DeepClone()); continue; }
+                var orderedWin = new JsonObject { ["name"] = win["name"]?.DeepClone() };
+                foreach (var kv in win)
+                    if (kv.Key != "name") orderedWin[kv.Key] = kv.Value?.DeepClone();
+                reordered.Add((JsonNode)orderedWin);
+            }
+            copy["windows"] = reordered;
+        }
+        return copy;
+    }
+
+    static JsonArray NormalizePlanWindowOrder(JsonArray? plans)
+    {
+        if (plans is null) return new JsonArray();
+        var result = new JsonArray();
+        foreach (var item in plans)
+            result.Add(item is JsonObject plan ? (JsonNode)NormalizeSinglePlanWindows(plan) : item?.DeepClone());
+        return result;
+    }
+
+    static JsonArray CollectInterventions(JsonArray? projects)
+    {
+        var items = new List<(string At, JsonObject Entry)>();
+        if (projects is not null)
+        {
+            foreach (var row in projects.OfType<JsonObject>())
+            {
+                if (row["log"] is not JsonArray log) continue;
+                foreach (var line in log.OfType<JsonObject>())
+                {
+                    var text = Text(line["text"]);
+                    if (InterventionPattern.IsMatch(text))
+                    {
+                        items.Add((Text(line["at"]), new JsonObject
+                        {
+                            ["at"] = line["at"]?.DeepClone(),
+                            ["projectId"] = row["id"]?.DeepClone(),
+                            ["project"] = row["name"]?.DeepClone(),
+                            ["text"] = text
+                        }));
+                    }
+                }
+            }
+        }
+        items.Sort((a, b) => string.CompareOrdinal(b.At, a.At));
+        var result = new JsonArray();
+        foreach (var item in items.Take(12))
+            result.Add((JsonNode)item.Entry);
+        return result;
+    }
+
+    static readonly System.Text.RegularExpressions.Regex InterventionPattern = new(
+        @"Switched from|No remaining worker|worker failed|stalled|\bstall\b|no verdict|Checkpoint saved",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     static bool ChatSessionAllowed(JsonObject input)
     {

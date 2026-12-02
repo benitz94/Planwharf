@@ -150,6 +150,7 @@ public sealed record OrchestratorOptions
     // Notebook task preparation (autonomy and chat), and the work plan file setting.
     public Func<OrchestratorLeadQuestions.TaskPreparationRequest, CancellationToken, ValueTask<JsonObject>>? PrepareTask { get; init; }
     public Func<bool>? KeepWorkPlan { get; init; }
+    public PlanFile? WorkPlan { get; init; }
     public Func<Func<Task>, Task>? RunExclusive { get; init; }
     public bool EnforceSessionBoundary { get; init; }
     public bool Phase2 { get; init; }
@@ -186,6 +187,7 @@ public sealed partial class Orchestrator
     readonly Dictionary<string, string> _activeLeadInvocations = new(StringComparer.Ordinal);
     readonly Dictionary<string, Task> _repositoryPending = new(StringComparer.Ordinal);
     readonly object _repositoryLock = new();
+    readonly object _catalogGate = new();
 
     // Per-project isolation. A project's context, ask token and gate are its own: cancelling or
     // serialising one project never reaches another, and different projects run fully in parallel.
@@ -220,6 +222,57 @@ public sealed partial class Orchestrator
     public InvocationLedger? Ledger => _ledger;
     public JsonArray ModelCatalog => _models;
     public JsonArray ProviderDefinitions => _providerDefinitions;
+
+    public JsonArray SnapshotModelCatalog()
+    {
+        lock (_catalogGate) return (JsonArray)_models.DeepClone();
+    }
+
+    public JsonArray SnapshotProviderDefinitions()
+    {
+        lock (_catalogGate) return (JsonArray)_providerDefinitions.DeepClone();
+    }
+
+    public void SyncCatalogModels(IEnumerable<JsonObject> models)
+    {
+        ArgumentNullException.ThrowIfNull(models);
+        lock (_catalogGate)
+        {
+            var known = new HashSet<string>(
+                _models.OfType<JsonObject>().Select(m => Text(m["id"])),
+                StringComparer.Ordinal);
+            var byId = _models.OfType<JsonObject>().GroupBy(m => Text(m["id"]), StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+            foreach (var model in models)
+            {
+                var id = Text(model["id"]);
+                if (string.IsNullOrEmpty(id)) continue;
+                if (known.Add(id)) { _models.Add((JsonNode)model.DeepClone()); continue; }
+                // In Node the orchestrator and model discovery share the same model objects, so what discovery
+                // finds (not installed, unavailable and why) shows at once. Here they are copies: bring the
+                // fields discovery owns across, in the catalog's key order, and keep the orchestrator's own.
+                if (byId.TryGetValue(id, out var mine) && !ReferenceEquals(mine, model)) MergeDiscovery(mine, model);
+            }
+        }
+    }
+    static readonly HashSet<string> DiscoveryFields = new(StringComparer.Ordinal)
+    {
+        "available", "notInstalled", "availabilityVerified", "availabilityCheckedAt", "availabilityWarning", "unavailableReason",
+        "catalogExcluded", "capabilities", "label", "orchestratorEligible", "workerEligible"
+    };
+    static void MergeDiscovery(JsonObject mine, JsonObject catalog)
+    {
+        var own = mine.ToList();
+        var merged = new List<KeyValuePair<string, JsonNode?>>();
+        foreach (var (key, value) in catalog)
+        {
+            var take = DiscoveryFields.Contains(key) || !mine.ContainsKey(key);
+            merged.Add(new(key, take ? value?.DeepClone() : mine[key]?.DeepClone()));
+        }
+        foreach (var (key, value) in own)
+            if (!catalog.ContainsKey(key)) merged.Add(new(key, value?.DeepClone()));
+        mine.Clear();
+        foreach (var (key, value) in merged) mine[key] = value;
+    }
     public JsonArray PlansLive => _plansLive;
     public ConcurrentDictionary<string, JsonObject> ThinkingByKey => _thinkingByKey;
     public ConcurrentDictionary<string, JsonObject> PullRequestFixes => _pullRequestFixes;
@@ -300,7 +353,8 @@ public sealed partial class Orchestrator
             OnRefusal = (modelId, reason) => { if (_hooks.OnRefusal is not null) _hooks.OnRefusal(modelId, reason); else CoreOnRefusal(modelId, reason); },
             Replacement = (sub, exclude) => _hooks.Replacement is not null ? _hooks.Replacement(sub, exclude) : CoreReplacement(sub, exclude),
             FreezeSavingMode = (projectId, sub) => StepSavingMode(projectId, sub, true),
-            Files = options.Files ?? new ExecutionFiles()
+            Files = options.Files ?? new ExecutionFiles(),
+            Plan = options.WorkPlan
         });
         // The state reuses this very bridge; it refuses a bridge over a different store or row.
         _state.AttachExecutionBridge(_bridge);
@@ -494,9 +548,9 @@ public sealed partial class Orchestrator
         var scope = string.IsNullOrEmpty(projectId) ? CurrentProjectId : projectId;
         return new TeamRosterContext
         {
-            Models = _models,
+            Models = SnapshotModelCatalog(),
             Store = Store,
-            ProviderDefinitions = _providerDefinitions,
+            ProviderDefinitions = SnapshotProviderDefinitions(),
             PlansLive = _plansLive,
             CurrentProjectId = () => scope ?? "",
             Now = _now,
@@ -1057,13 +1111,15 @@ public sealed partial class Orchestrator
 
     OrchestratorStateSnapshot EnrichSnapshot(OrchestratorStateSnapshot snapshot)
     {
-        var scope = !string.IsNullOrEmpty(CurrentProjectId) ? CurrentProjectId : snapshot.TeamProjectId;
+        // A project's data filter does not enter its team scope. Only WithTeam does, as in Node.
+        var scope = CurrentProjectId;
         return WithTeam(scope, () =>
         {
             var plansLive = _plansLive;
             var plans = plansLive.OfType<JsonObject>().Select(item => (JsonObject)item.DeepClone()).ToArray();
             var rosterRows = RosterRows();
-            var providerDefs = _providerDefinitions.OfType<JsonObject>().ToList();
+            var catalogModels = SnapshotModelCatalog();
+            var providerDefs = SnapshotProviderDefinitions().OfType<JsonObject>().ToList();
             var planObjs = plansLive.OfType<JsonObject>().ToList();
 
             var providers = ProviderCatalog.ProviderViews(providerDefs, rosterRows, planObjs, Store);
@@ -1071,7 +1127,7 @@ public sealed partial class Orchestrator
             {
                 var providerId = Text(provider["id"]);
                 var definition = providerDefs.FirstOrDefault(item => Text(item["id"]) == providerId) ?? provider;
-                var (policy, source) = ProviderPolicy.GetPolicyAndSource(definition, _models, Store);
+                var (policy, source) = ProviderPolicy.GetPolicyAndSource(definition, catalogModels, Store);
                 var effective = new JsonObject
                 {
                     ["minRemainingPercent"] = policy["minRemainingPercent"]?.DeepClone(),
@@ -1130,6 +1186,8 @@ public sealed partial class Orchestrator
 
             return snapshot with
             {
+                TeamProjectId = string.IsNullOrEmpty(scope) ? null : scope,
+                OwnTeam = TeamFor(scope) is not null,
                 Plans = plans,
                 Providers = providers,
                 StepOutcomes = stepOutcomesSummary,

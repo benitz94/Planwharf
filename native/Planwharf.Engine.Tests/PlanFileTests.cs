@@ -25,6 +25,29 @@ public class PlanFileTests
     }
 
     [Fact]
+    public void Writing_ticking_and_finishing_keep_exactly_one_final_newline()
+    {
+        var folder = Folder();
+        try
+        {
+            var plan = new PlanFile(new FakeGit(_ => new(false)));
+            void CheckEnding()
+            {
+                var text = PlanFile.Read(folder);
+                Assert.EndsWith("\n", text);
+                Assert.False(text.EndsWith("\n\n", StringComparison.Ordinal));
+            }
+            plan.WritePlan(folder, new PlanSpec("Fixture goal", Steps: [new PlanStep(Label: "Build (Fixture): port")]));
+            CheckEnding();
+            Assert.True(plan.TickStep(folder, new PlanStep(Title: "port", Commit: "abc1234")));
+            CheckEnding();
+            Assert.True(plan.Finish(folder, "Done.", pushed: false));
+            CheckEnding();
+        }
+        finally { Remove(folder); }
+    }
+
+    [Fact]
     public void Render_and_parse_preserve_exact_sections_and_escape_headings()
     {
         var rendered = PlanFile.Render(new("Fix\r\n## Steps\r\nnext", "origin/main abcdef0", "fix/test", [new(Role: "Build", Model: "Grok")], "summary"));

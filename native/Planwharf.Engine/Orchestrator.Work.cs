@@ -8,6 +8,8 @@ public sealed record OrchestratorWorkResult(bool Ok, string? Reason = null,
 
 public sealed partial class Orchestrator
 {
+    Task<T> WithWorkContextAsync<T>(string? projectId, Func<Task<T>> work, CancellationToken ct)
+        => WithProjectGateAsync(projectId, () => WithTeamAsync(projectId, work), ct);
     async Task<(NotebookProject? Item, NotebookTask? Job)> WorkFindAsync(string projectId, CancellationToken cancellationToken)
     {
         var plan = await Options.ReadPlan!(cancellationToken).ConfigureAwait(false);
@@ -17,7 +19,7 @@ public sealed partial class Orchestrator
 
     public Task<OrchestratorWorkResult> ApproveAsync(string projectId, string? megaTaskId = null,
         JsonNode? policy = null, CancellationToken cancellationToken = default)
-        => WithProjectGateAsync<OrchestratorWorkResult>(projectId, async () =>
+        => WithWorkContextAsync<OrchestratorWorkResult>(projectId, async () =>
     {
         if (string.IsNullOrWhiteSpace(projectId)) return new(false, "invalid data");
         var plan = await Options.ReadPlan!(cancellationToken).ConfigureAwait(false);
@@ -80,7 +82,7 @@ public sealed partial class Orchestrator
 
     public Task<OrchestratorWorkResult> StartAutoTaskAsync(string projectId, JsonObject? request = null,
         string? goldModel = null, CancellationToken cancellationToken = default)
-        => WithProjectGateAsync<OrchestratorWorkResult>(projectId, async () =>
+        => WithWorkContextAsync<OrchestratorWorkResult>(projectId, async () =>
     {
         if (string.IsNullOrWhiteSpace(projectId)) return new(false, "project not found");
         var plan = await Options.ReadPlan!(cancellationToken).ConfigureAwait(false);
@@ -183,7 +185,7 @@ public sealed partial class Orchestrator
     }, cancellationToken);
 
     public Task<OrchestratorWorkResult> ResumeAsync(string projectId, JsonObject? request = null,
-        CancellationToken cancellationToken = default) => WithProjectGateAsync<OrchestratorWorkResult>(projectId, async () =>
+        CancellationToken cancellationToken = default) => WithWorkContextAsync<OrchestratorWorkResult>(projectId, async () =>
     {
         if (string.IsNullOrWhiteSpace(projectId)) return new(false, "invalid data");
         var (item, job) = await WorkFindAsync(projectId, cancellationToken).ConfigureAwait(false);
@@ -224,7 +226,19 @@ public sealed partial class Orchestrator
         {
             var planFile = new PlanFile(null);
             var goal = item.Revisions?.LastOrDefault()?.Direction?.Trim() ?? "";
-            var prepared = planFile.Prepare(folder, new PlanPrepareOptions(Goal: goal, Steps: [], KeepWorkPlan: Options.KeepWorkPlan?.Invoke() ?? false));
+            var roster = RosterRows(projectId);
+            var crewSteps = (steps ?? []).OfType<JsonObject>().Select(sub =>
+            {
+                var title = Text(sub["title"]) is { Length: > 0 } named ? named : Text(sub["slice"]);
+                var modelId = Text(sub["assignedModelId"]) is { Length: > 0 } assigned ? assigned : Text(sub["modelId"]);
+                var label = Text(roster.FirstOrDefault(model => Text(model["id"]) == modelId)?["label"]);
+                if (label.Length == 0) label = Text(sub["label"]);
+                if (label.Length == 0) label = modelId.Length == 0 ? "unassigned" : modelId;
+                var role = Text(sub["type"]) == "AUDIT" ? "Review" : Text(sub["type"]) == "RESEARCH" ? "Research"
+                    : title.StartsWith("Verify the work independently", StringComparison.Ordinal) ? "Verify" : "Build";
+                return new PlanStep(Role: role, Model: label, Title: title);
+            }).ToArray();
+            var prepared = planFile.Prepare(folder, new PlanPrepareOptions(Goal: goal, Steps: crewSteps, KeepWorkPlan: Options.KeepWorkPlan?.Invoke() ?? false));
             if (!prepared.Ok) return (false, prepared.Reason);
             return (true, null);
         }
@@ -262,7 +276,7 @@ public sealed partial class Orchestrator
     }
 
     public Task<OrchestratorWorkResult> AddToWorkAsync(string projectId, JsonObject? request = null,
-        CancellationToken cancellationToken = default) => WithProjectGateAsync<OrchestratorWorkResult>(projectId, async () =>
+        CancellationToken cancellationToken = default) => WithWorkContextAsync<OrchestratorWorkResult>(projectId, async () =>
     {
         if (string.IsNullOrWhiteSpace(projectId)) return new(false, "invalid data");
         var (item, job) = await WorkFindAsync(projectId, cancellationToken).ConfigureAwait(false);
@@ -304,7 +318,7 @@ public sealed partial class Orchestrator
     }, cancellationToken);
 
     public Task<OrchestratorWorkResult> StopAsync(string projectId, string? megaTaskId = null,
-        CancellationToken cancellationToken = default) => WithProjectGateAsync<OrchestratorWorkResult>(projectId, async () =>
+        CancellationToken cancellationToken = default) => WithWorkContextAsync<OrchestratorWorkResult>(projectId, async () =>
     {
         if (string.IsNullOrWhiteSpace(projectId)) return new(false, "invalid data");
         var (item, job) = await WorkFindAsync(projectId, cancellationToken).ConfigureAwait(false);
@@ -332,7 +346,7 @@ public sealed partial class Orchestrator
     }, cancellationToken);
 
     public Task<OrchestratorWorkResult> PauseAfterCurrentAsync(string projectId, string megaTaskId,
-        CancellationToken cancellationToken = default) => WithProjectGateAsync<OrchestratorWorkResult>(projectId, async () =>
+        CancellationToken cancellationToken = default) => WithWorkContextAsync<OrchestratorWorkResult>(projectId, async () =>
     {
         var (item, job) = await WorkFindAsync(projectId, cancellationToken).ConfigureAwait(false);
         if (item is null || job?.ExecutionVersion != 2) return new(false, "No running MegaTask on this project.");
@@ -346,7 +360,7 @@ public sealed partial class Orchestrator
     }, cancellationToken);
 
     public Task<OrchestratorWorkResult> StopWorkerAsync(string projectId, int pid,
-        CancellationToken cancellationToken = default) => WithProjectGateAsync<OrchestratorWorkResult>(projectId, async () =>
+        CancellationToken cancellationToken = default) => WithWorkContextAsync<OrchestratorWorkResult>(projectId, async () =>
     {
         var (item, job) = await WorkFindAsync(projectId, cancellationToken).ConfigureAwait(false);
         if (item is null) return new(false, "project not found");
@@ -362,7 +376,7 @@ public sealed partial class Orchestrator
     }, cancellationToken);
 
     public Task<OrchestratorWorkResult> ResetWorkAsync(string projectId,
-        CancellationToken cancellationToken = default) => WithProjectGateAsync<OrchestratorWorkResult>(projectId, async () =>
+        CancellationToken cancellationToken = default) => WithWorkContextAsync<OrchestratorWorkResult>(projectId, async () =>
     {
         if (string.IsNullOrWhiteSpace(projectId)) return new(false, "invalid data");
         var (item, job) = await WorkFindAsync(projectId, cancellationToken).ConfigureAwait(false);

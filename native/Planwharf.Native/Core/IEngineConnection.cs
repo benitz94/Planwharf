@@ -17,8 +17,9 @@ namespace Planwharf.Native.Core;
 // EngineFactory creates exactly one of them at startup from the saved preference.
 
 // An engine answer. StatusCode is the HTTP-equivalent status (200-299 success, 409 the resume
-// confirmation, etc.); Body is the response text exactly as produced, never reshaped or re-encoded.
-public sealed record EngineReply(int StatusCode, string Body);
+// confirmation, etc.); Body is the response text exactly as produced, never reshaped or re-encoded;
+// Headers carries optional HTTP response headers (Location, Content-Type, Cache-Control) for static/redirect routes.
+public sealed record EngineReply(int StatusCode, string Body, IReadOnlyDictionary<string, string>? Headers = null);
 
 // The request and lifetime contract. SendAsync carries GetAsync, PostAsync, ResumeOrAskAsync,
 // ExportProjectAsync and every other public helper composed from them.
@@ -73,12 +74,18 @@ public interface IEngineServices
     // without deadlocking), recovering after a failing write. Long reads and git work stay outside it.
     Task<T> InWriteQueueAsync<T>(Func<Task<T>> work, CancellationToken ct = default);
 
+    Task SaveNotebookAsync(System.Text.Json.Nodes.JsonObject notebook, CancellationToken ct = default)
+        => NotebookFile.WritePlanAsync(PlanFile, notebook, ct);
+
     // The standard answer for a route sheet parts 2 and 3 will fill. It never fakes success and never
     // guesses a response; it returns a reply naming the route so the facade and the owner see the gap.
     EngineReply NotPorted(string method, string path);
 
     // The resolved app folder containing models.json and fixtures, or null if unavailable.
     string? AppRoot => null;
+
+    // The app version passed to StartAsync, or null when unavailable.
+    string? AppVersion => null;
 
     // Whether startup models discovery is currently in flight.
     bool ModelsChecking => false;
@@ -102,6 +109,9 @@ public interface IEngineServices
 
     // The live model catalog array exposed for /models.json and route handlers.
     JsonArray LiveModels => Orchestrator.ModelCatalog;
+
+    // Returns a thread-safe clone of the live model catalog array for route serialization.
+    JsonArray SnapshotLiveModels() => (JsonArray)LiveModels.DeepClone();
 }
 
 // ---------------------------------------------------------------------------------------------

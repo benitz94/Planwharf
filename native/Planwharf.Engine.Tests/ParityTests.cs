@@ -1100,6 +1100,7 @@ public class ParityTests
         ["saving-mode/verifyLightNote"] = a => (JsonNode)JsonValue.Create(SavingMode.VerifyLightNote(Text(a, 0)))!,
         ["saving-mode/leadInstruction"] = a => (JsonNode)JsonValue.Create(SavingMode.LeadInstruction(Text(a, 0)))!,
         ["saving-mode/changedSentence"] = a => (JsonNode)JsonValue.Create(SavingMode.ChangedSentence(Text(a, 0), Text(a, 1)))!,
+        ["pr-panel/checkState"] = a => (JsonNode)JsonValue.Create(PrPanel.CheckState(Node(a, 0)))!,
     };
 
     // Same JSON: numbers by value (35 and 35.0 are the same), objects by keys, arrays in order.

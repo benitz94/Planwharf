@@ -129,6 +129,10 @@ public sealed partial class Orchestrator
         }
         else
         {
+            // The Node ask path refreshes repository evidence before a model sees the project.
+            var contextProject = route.TargetProject?.Id ?? effectiveProjectId;
+            if (!string.IsNullOrEmpty(contextProject))
+                await InspectRepositoryAsync(contextProject, cancellationToken: cancellationToken).ConfigureAwait(false);
             var lead = LeadModel();
             if (lead is null)
             {

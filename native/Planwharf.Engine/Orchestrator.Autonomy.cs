@@ -17,6 +17,8 @@ public sealed partial class Orchestrator
     Supervisor? _supervisor;
     readonly object _supervisorLock = new();
 
+    public JsonObject ObserveSupervisor(JsonObject snapshot) => AutonomySupervisor().Observe(snapshot);
+
     Supervisor AutonomySupervisor()
     {
         if (_supervisor is not null) return _supervisor;

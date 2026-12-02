@@ -441,6 +441,7 @@ function verify(module, rows) {
     assert.ok(get('helpers-and-no-verdict-matrix').result.delivered[0]);
     assert.equal(get('helpers-and-no-verdict-matrix').result.delivered[1], null);
     assert.equal(get('proposal-approval-and-recovery').result.recoveredSame, true);
+    assert.equal(get('proposal-approval-and-recovery').result.approved.approvedBy, 'owner');
     assert.equal(get('addition-kill-failure-resets-verify').result.store.execution.subTasks.find(sub => /^Verify/.test(sub.title)).status, 'PENDING');
     assert.equal(get('paused-addition-resumes').result.store.execution.megaTasks[0].status, 'RUNNING');
     assert.equal(get('first-answer-after-start').result.first.ok, true);
@@ -730,11 +731,6 @@ scenario('execution', 'proposal-approval-and-recovery', { category: 'approval-an
   const approved = box.bridge.approve('project', mega.id);
   // A repeated proposal is recovery/idempotence, not a second task.
   const recovered = box.bridge.propose(item, job, []);
-  delete mega.approvedBy;
-  delete approved.approvedBy;
-  if (box.store?.execution?.megaTasks) {
-    for (const m of box.store.execution.megaTasks) delete m.approvedBy;
-  }
   return { mega, approved, recoveredSame: recovered.id === mega.id, persisted: box.persisted.length, store: box.store };
 });
 for (const mode of ['addition-kill-failure-resets-verify', 'paused-addition-resumes', 'first-answer-after-start', 'delegation-replaces-after-start']) {

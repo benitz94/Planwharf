@@ -602,7 +602,7 @@ public static partial class EngineRoutes
                     throw new RouteFailure(400, ReasonOr(result, "Invalid data."));
 
                 var snapshotNode = result["snapshot"]?.DeepClone()
-                    ?? JsonSerializer.SerializeToNode(await services.Orchestrator.TickAsync(cancellationToken: ct).ConfigureAwait(false), Camel);
+                    ?? BuildOrderedSnapshot(await services.Orchestrator.TickAsync(cancellationToken: ct).ConfigureAwait(false), services);
                 return new JsonObject
                 {
                     ["plan"] = next.DeepClone(),
@@ -700,7 +700,7 @@ public static partial class EngineRoutes
                     ["ok"] = true,
                     ["plan"] = current.DeepClone(),
                     ["version"] = NotebookVersion(current),
-                    ["snapshot"] = JsonSerializer.SerializeToNode(snapshot, Camel),
+                    ["snapshot"] = BuildOrderedSnapshot(snapshot, services),
                     ["phase"] = phase
                 };
                 return (phase == "plan" ? 201 : 200, unchanged);
@@ -717,7 +717,7 @@ public static partial class EngineRoutes
                 ["ok"] = true,
                 ["plan"] = next.DeepClone(),
                 ["version"] = NotebookVersion(next),
-                ["snapshot"] = JsonSerializer.SerializeToNode(tickSnapshot, Camel),
+                ["snapshot"] = BuildOrderedSnapshot(tickSnapshot, services),
                 ["phase"] = phase
             };
             return (phase == "plan" ? 201 : 200, body);

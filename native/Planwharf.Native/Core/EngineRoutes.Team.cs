@@ -37,9 +37,13 @@ public static partial class EngineRoutes
         table["POST /api/catalog/settings"] = CatalogSettings;
         table["POST /api/orchestrator/lead"] = Lead;
         table["POST /api/providers/policy"] = ProviderPolicyRoute;
+        table["POST /api/models/policy"] = ModelPolicyRoute;
+        table["POST /api/models/roles/bulk"] = RolesBulk;
+        table["POST /api/models/gold"] = GoldModel;
         table["POST /api/models/roles/many"] = RolesMany;
         table["POST /api/orchestrator/lead-allowed"] = LeadAllowed;
         table["POST /api/models/roles"] = ModelRoles;
+        table["POST /api/orchestrator/model"] = ModelEnabled;
         table["POST /api/models/quota-limit"] = QuotaLimit;
         table["POST /api/project-tools"] = ProjectTools;
         table["POST /api/projects/tools"] = ProjectTools;
@@ -76,13 +80,15 @@ public static partial class EngineRoutes
             await services.ProviderModels.RefreshAsync(force: true).ConfigureAwait(false);
         await services.Orchestrator.TickAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
         var snapshot = await services.Orchestrator.SnapshotAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
-        return SnapshotReply(snapshot, services);
+        var node = BuildOrderedSnapshot(snapshot, services);
+        if (services.ProviderModels is not null) node["providerModels"] = services.ProviderModels.Snapshot();
+        return Ok(node);
     }
 
     static async Task<EngineReply> ModelsJson(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
     {
         await services.WaitStartupAsync(waitModels: true, waitLegacy: false, cancellationToken).ConfigureAwait(false);
-        return Ok(services.LiveModels);
+        return Ok(services.SnapshotLiveModels());
     }
 
     static async Task<EngineReply> AccountsPost(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
@@ -90,7 +96,7 @@ public static partial class EngineRoutes
         var input = RequireObject(ReadJson(request), "Invalid account request.");
         if (!IsString(input["providerId"], out var providerId) || !OnlyKeys(input, "providerId"))
             throw new RouteFailure(400, "Invalid account request.");
-        var baseProvider = services.Orchestrator.ProviderDefinitions
+        var baseProvider = services.Orchestrator.SnapshotProviderDefinitions()
             .OfType<JsonObject>()
             .FirstOrDefault(provider => Text(provider["id"]) == providerId);
         var adapter = Text(baseProvider?["adapter"]);
@@ -111,7 +117,7 @@ public static partial class EngineRoutes
             ["providerId"] = added["providerId"]?.DeepClone() ?? JsonNode.Parse("null"),
             ["folder"] = added["folder"]?.DeepClone() ?? JsonNode.Parse("null"),
             ["signInCommand"] = added["signInCommand"]?.DeepClone() ?? JsonNode.Parse("null"),
-            ["snapshot"] = JsonNode.Parse(SnapshotReply(snapshot, services).Body)
+            ["snapshot"] = BuildOrderedSnapshot(snapshot, services)
         });
     }
 
@@ -136,7 +142,7 @@ public static partial class EngineRoutes
             throw new RouteFailure(400, error.Message);
         }
         var snapshot = await services.Orchestrator.SnapshotAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
-        return SnapshotReply(snapshot, services);
+        return TickReply(snapshot, services);
     }
 
     static Task<EngineReply> SkillsRoute(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
@@ -205,8 +211,9 @@ public static partial class EngineRoutes
         if (!OnlyKeys(input, "id", "projectId") || !NullOrString(input["id"]) || !NullOrString(input["projectId"]))
             throw new RouteFailure(400, "Invalid data.");
         var id = IsString(input["id"], out var text) ? text : "";
-        var result = await services.Orchestrator.SetOrchestratorAsync(id, BlankToNull(input, "projectId")).ConfigureAwait(false);
-        return await TickSnapshot(services, result, cancellationToken).ConfigureAwait(false);
+        var projectId = BlankToNull(input, "projectId");
+        var result = await services.Orchestrator.SetOrchestratorAsync(id, projectId).ConfigureAwait(false);
+        return await TickSnapshot(services, result, cancellationToken, team: projectId).ConfigureAwait(false);
     }
 
     static Task<EngineReply> ProviderPolicyRoute(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
@@ -219,6 +226,49 @@ public static partial class EngineRoutes
             if (input["policy"] is not JsonObject policy) throw new RouteFailure(400, "Invalid provider policy.");
             return await SaveSnapshot(services, () => services.Orchestrator.SetProviderPolicyAsync(id, policy), cancellationToken).ConfigureAwait(false);
         }, cancellationToken);
+    }
+
+    static Task<EngineReply> ModelPolicyRoute(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
+    {
+        var input = RequireObject(ReadJson(request), "Invalid model policy settings.");
+        if (!IsString(input["id"], out var id) || !OnlyKeys(input, "id", "policy"))
+            throw new RouteFailure(400, "Invalid model policy settings.");
+        return services.InWriteQueueAsync(async () =>
+        {
+            if (input["policy"] is not JsonObject policy) throw new RouteFailure(400, "Invalid model policy.");
+            return await SaveSnapshot(services, () => services.Orchestrator.SetModelPolicyAsync(id, policy), cancellationToken).ConfigureAwait(false);
+        }, cancellationToken);
+    }
+
+    static Task<EngineReply> RolesBulk(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
+    {
+        var input = RequireObject(ReadJson(request), "Invalid bulk role settings.");
+        if (!OnlyKeys(input, "role", "enabled") || !IsString(input["role"], out var role))
+            throw new RouteFailure(400, "Invalid bulk role settings.");
+        var enabled = IsBool(input["enabled"], out var flag) && flag;
+        return services.InWriteQueueAsync(
+            () => SaveSnapshot(services, () => services.Orchestrator.SetRoleForAllAsync(role, enabled), cancellationToken),
+            cancellationToken);
+    }
+
+    static Task<EngineReply> GoldModel(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
+    {
+        var input = RequireObject(ReadJson(request), "Invalid Gold model settings.");
+        if (!input.ContainsKey("id") || !OnlyKeys(input, "id"))
+            throw new RouteFailure(400, "Invalid Gold model settings.");
+        var id = input["id"] is null ? null : (IsString(input["id"], out var text) ? text : "");
+        return services.InWriteQueueAsync(
+            () => SaveSnapshot(services, () => services.Orchestrator.SetGoldModelAsync(id), cancellationToken),
+            cancellationToken);
+    }
+
+    static async Task<EngineReply> ModelEnabled(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
+    {
+        var input = RequireObject(ReadJson(request), "Invalid data.");
+        if (!IsString(input["id"], out var id) || !IsBool(input["enabled"], out var enabled) || !OnlyKeys(input, "id", "enabled"))
+            throw new RouteFailure(400, "Invalid data.");
+        var result = await services.Orchestrator.SetModelEnabledAsync(id, enabled).ConfigureAwait(false);
+        return await TickSnapshot(services, result, cancellationToken).ConfigureAwait(false);
     }
 
     static async Task<EngineReply> RolesMany(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
@@ -236,7 +286,7 @@ public static partial class EngineRoutes
             updates.Add(update);
         }
         var projectId = BlankToNull(input, "projectId");
-        return await services.InWriteQueueAsync(() => SaveSnapshot(services, () => services.Orchestrator.SetRolesForManyAsync(updates, projectId), cancellationToken), cancellationToken).ConfigureAwait(false);
+        return await services.InWriteQueueAsync(() => SaveSnapshot(services, () => services.Orchestrator.SetRolesForManyAsync(updates, projectId), cancellationToken, team: projectId), cancellationToken).ConfigureAwait(false);
     }
 
     static Task<EngineReply> LeadAllowed(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
@@ -249,7 +299,7 @@ public static partial class EngineRoutes
         return services.InWriteQueueAsync(async () =>
         {
             var result = await services.Orchestrator.SetLeadAllowedAsync(id, allowed, projectId).ConfigureAwait(false);
-            return await TickSnapshot(services, result, cancellationToken).ConfigureAwait(false);
+            return await TickSnapshot(services, result, cancellationToken, team: projectId).ConfigureAwait(false);
         }, cancellationToken);
     }
 
@@ -261,7 +311,37 @@ public static partial class EngineRoutes
             throw new RouteFailure(400, "Invalid model role settings.");
         var roles = input["roles"] as JsonObject ?? new JsonObject();
         var projectId = BlankToNull(input, "projectId");
-        return await services.InWriteQueueAsync(() => SaveSnapshot(services, () => services.Orchestrator.SetModelRolesAsync(id, roles, projectId), cancellationToken), cancellationToken).ConfigureAwait(false);
+        return await services.InWriteQueueAsync(() => SaveSnapshot(services, async () =>
+        {
+            var result = await services.Orchestrator.SetModelRolesAsync(id, roles, projectId).ConfigureAwait(false);
+            if (result["ok"]?.GetValue<bool>() == true)
+                StripSpuriousModelRolesNote(services.Orchestrator, id, projectId);
+            return result;
+        }, cancellationToken, team: projectId), cancellationToken).ConfigureAwait(false);
+    }
+
+    static void StripSpuriousModelRolesNote(Orchestrator orchestrator, string id, string? projectId)
+    {
+        var text = $"Model roles changed for {id}.";
+        var key = projectId ?? "";
+        if (orchestrator.Store["projects"] is JsonObject projects && projects[key] is JsonObject row
+            && row["log"] is JsonArray log && log.Count > 0 && Text(log[0]?["text"]) == text)
+        {
+            log.RemoveAt(0);
+        }
+        if (!string.IsNullOrEmpty(projectId) && orchestrator.Store["execution"]?["timeline"] is JsonArray timeline && timeline.Count > 0)
+        {
+            for (var i = timeline.Count - 1; i >= 0; i--)
+            {
+                if (Text(timeline[i]?["type"]) == "NOTE"
+                    && Text(timeline[i]?["projectId"]) == projectId
+                    && Text(timeline[i]?["summary"]) == text)
+                {
+                    timeline.RemoveAt(i);
+                    break;
+                }
+            }
+        }
     }
 
     static async Task<EngineReply> QuotaLimit(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
@@ -274,7 +354,7 @@ public static partial class EngineRoutes
         var id = IsString(input["id"], out var text) ? text : "";
         var result = services.Orchestrator.SetQuotaLimit(id, input);
         if (result["ok"]?.GetValue<bool>() != true) throw new RouteFailure(400, ReasonOr(result, "Invalid data."));
-        return SnapshotReply(await services.Orchestrator.TickAsync(cancellationToken: cancellationToken).ConfigureAwait(false), services);
+        return TickReply(await services.Orchestrator.TickAsync(cancellationToken: cancellationToken).ConfigureAwait(false), services);
     }
 
     static async Task<EngineReply> ProjectTools(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
@@ -306,7 +386,7 @@ public static partial class EngineRoutes
         {
             ["ok"] = true,
             ["tools"] = saved["tools"]?.DeepClone() ?? JsonNode.Parse("null"),
-            ["snapshot"] = JsonNode.Parse(SnapshotReply(tick, services).Body)
+            ["snapshot"] = BuildOrderedSnapshot(tick, services)
         });
     }
 
@@ -410,17 +490,23 @@ public static partial class EngineRoutes
     static bool ReportsFailure(JsonObject? result)
         => result?["ok"] is JsonValue value && value.TryGetValue<bool>(out var ok) && ok == false;
 
-    static async Task<EngineReply> SaveSnapshot(IEngineServices services, Func<Task<JsonObject>> save, CancellationToken cancellationToken)
+    static async Task<EngineReply> SaveSnapshot(IEngineServices services, Func<Task<JsonObject>> save, CancellationToken cancellationToken, string? team = null)
     {
         var result = await save().ConfigureAwait(false);
         if (result["ok"]?.GetValue<bool>() != true) throw new RouteFailure(400, ReasonOr(result, "Invalid data."));
-        return SnapshotReply(await services.Orchestrator.SnapshotAsync(cancellationToken: cancellationToken).ConfigureAwait(false), services);
+        var snapshot = team is null
+            ? await services.Orchestrator.SnapshotAsync(cancellationToken: cancellationToken).ConfigureAwait(false)
+            : await services.Orchestrator.WithTeamAsync(team, () => services.Orchestrator.SnapshotAsync(cancellationToken: cancellationToken)).ConfigureAwait(false);
+        return TickReply(snapshot, services, team);
     }
 
-    static async Task<EngineReply> TickSnapshot(IEngineServices services, JsonObject result, CancellationToken cancellationToken, string fallback = "Invalid data.")
+    static async Task<EngineReply> TickSnapshot(IEngineServices services, JsonObject result, CancellationToken cancellationToken, string fallback = "Invalid data.", string? team = null)
     {
         if (result["ok"]?.GetValue<bool>() != true) throw new RouteFailure(400, ReasonOr(result, fallback));
-        return SnapshotReply(await services.Orchestrator.TickAsync(cancellationToken: cancellationToken).ConfigureAwait(false), services);
+        var snapshot = team is null
+            ? await services.Orchestrator.TickAsync(cancellationToken: cancellationToken).ConfigureAwait(false)
+            : await services.Orchestrator.WithTeamAsync(team, () => services.Orchestrator.TickAsync(cancellationToken: cancellationToken)).ConfigureAwait(false);
+        return TickReply(snapshot, services, team);
     }
 
     static bool OptionalBool(JsonObject obj, string key) => !obj.ContainsKey(key) || IsBool(obj[key], out _);
