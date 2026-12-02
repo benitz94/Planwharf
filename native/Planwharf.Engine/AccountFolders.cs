@@ -144,6 +144,9 @@ public static class AccountFolders
         }
         catch (FileNotFoundException) { }
         catch (DirectoryNotFoundException) { }
+        // Another thread is writing or deleting the lock right now (Windows sharing): look again on the next try.
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     private static T WithLock<T>(string file, Func<T> fn)
@@ -172,12 +175,20 @@ public static class AccountFolders
                 }
                 finally
                 {
-                    try
+                    // On Windows another thread reading the lock (ReclaimLock) makes the delete fail for a moment.
+                    // A lock left behind names this live process, so nobody would reclaim it and every later add
+                    // would wait 5 seconds and fail "busy" (Windows ARM CI). Try again briefly.
+                    for (var attempt = 0; attempt < 50; attempt++)
                     {
-                        if (File.Exists(lockFile) && File.ReadAllText(lockFile) == owner)
-                            File.Delete(lockFile);
+                        try
+                        {
+                            if (File.Exists(lockFile) && File.ReadAllText(lockFile) == owner)
+                                File.Delete(lockFile);
+                            break;
+                        }
+                        catch (IOException) { Thread.Sleep(10); }
+                        catch (UnauthorizedAccessException) { Thread.Sleep(10); }
                     }
-                    catch { }
                 }
             }
             catch (IOException)
