@@ -74,6 +74,9 @@ public interface IEngineServices
     // without deadlocking), recovering after a failing write. Long reads and git work stay outside it.
     Task<T> InWriteQueueAsync<T>(Func<Task<T>> work, CancellationToken ct = default);
 
+    Task SaveNotebookAsync(System.Text.Json.Nodes.JsonObject notebook, CancellationToken ct = default)
+        => NotebookFile.WritePlanAsync(PlanFile, notebook, ct);
+
     // The standard answer for a route sheet parts 2 and 3 will fill. It never fakes success and never
     // guesses a response; it returns a reply naming the route so the facade and the owner see the gap.
     EngineReply NotPorted(string method, string path);

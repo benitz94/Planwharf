@@ -11,9 +11,11 @@ public sealed class NodeEngineConnection : IEngineConnection
     HttpClient? http;
 
     public NodeEngineConnection(string dataFolder) => host = new ServerHost(dataFolder);
+    internal NodeEngineConnection(string dataFolder, string appRoot) => host = new ServerHost(dataFolder) { AppRootOverride = appRoot };
 
     // The resolved data folder, for the factory and startup wiring.
     public string DataFolder => host.DataFolder;
+    internal string? Address => host.Address;
 
     public async Task StartAsync(string version, TimeSpan timeout, CancellationToken ct = default)
     {
@@ -28,12 +30,12 @@ public sealed class NodeEngineConnection : IEngineConnection
             http ?? throw new InvalidOperationException(Planwharf.Engine.Strings.T("Planwharf is not answering: ")),
             method, path, jsonBody, ct);
 
-    // Dispose the client first, then let ServerHost quit the engine and close its log (Windows keeps
-    // an open log file locked, so ServerHost closes it last).
+    // Keep accepted requests connected while ServerHost drains shutdown. Closing their sockets first
+    // lets Node finish closing the listener before their pending notebook writes finish.
     public async ValueTask DisposeAsync()
     {
+        await host.DisposeAsync();
         http?.Dispose();
         http = null;
-        await host.DisposeAsync();
     }
 }

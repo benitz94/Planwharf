@@ -338,7 +338,7 @@ public record RepositoryInfo(
     [property: JsonPropertyName("local")] JsonObject? Local = null,
     [property: JsonPropertyName("remote")] JsonObject? Remote = null,
     [property: JsonPropertyName("comparison")] JsonObject? Comparison = null,
-    [property: JsonPropertyName("error")] string? Error = null
+    [property: JsonPropertyName("error"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Error = null
 );
 
 public record MegaTaskRecord(
@@ -700,11 +700,15 @@ public sealed class OrchestratorState
 
     private static JsonObject ToolFlagsObject(JsonObject? chosen)
     {
-        var flags = chosen is null ? new JsonObject() : (JsonObject)chosen.DeepClone();
+        var flags = new JsonObject();
         foreach (var name in Claude.ToolNames)
         {
             flags[name] = chosen != null && BoolOrFalse(chosen[name]);
         }
+        // Keep unknown persisted values after the ordered screen flags.
+        if (chosen is not null)
+            foreach (var pair in chosen.Where(pair => !Claude.ToolNames.Contains(pair.Key)))
+                flags[pair.Key] = pair.Value?.DeepClone();
         return flags;
     }
 
@@ -816,7 +820,8 @@ public sealed class OrchestratorState
     private static RepositoryInfo? RepositoryFromObject(JsonNode? node)
     {
         if (node is not JsonObject obj) return null;
-        return new RepositoryInfo(StringOrNull(obj["checkedAt"]), StringOrNull(obj["folder"]), StringOrNull(obj["github"]));
+        return new RepositoryInfo(StringOrNull(obj["checkedAt"]), StringOrNull(obj["folder"]), StringOrNull(obj["github"]),
+            obj["local"] as JsonObject, obj["remote"] as JsonObject, obj["comparison"] as JsonObject, StringOrNull(obj["error"]));
     }
 
     private static MonitoringMetrics? MonitoringFromObject(JsonNode? node)
@@ -2340,7 +2345,8 @@ public sealed class OrchestratorState
             ActivitySessionPagination = new(true, all.Count, ActivitySessions.SessionLimit),
             ActivitySessions = sessions.Take(ActivitySessions.SessionLimit).ToArray(),
             Checkpoint = entry.Checkpoint,
-            Timing = task?.Timing ?? entry.PendingAutoStart?.Timing,
+            Timing = task?.Raw is { } taskRaw ? StringOrNull(taskRaw["timing"]) ?? entry.PendingAutoStart?.Timing
+                : task?.Timing ?? entry.PendingAutoStart?.Timing,
             DeadlineAt = task?.DeadlineAt ?? entry.PendingAutoStart?.DeadlineAt,
             CanGrillDocs = docsAvailability is "available" or "unknown",
             DocsAvailability = docsAvailability,
@@ -3032,6 +3038,10 @@ public sealed class OrchestratorState
         context.Row["jobRevisionId"] = NotebookTaskJson(job)["revision_id"]?.DeepClone();
         try
         {
+            var linked = ProjectWorkspace.LinkedWorkspace(item.Folder);
+            if (existing is null || StringOrNull(existing["status"]) == "RUNNING"
+                || StringOrNull(context.Row["facts"]?["folder"]) != linked || context.Row["facts"] is null)
+                context.Row["facts"] = bridge.Options.Inspect(item.Folder ?? "").DeepClone();
             bridge.Advance(NotebookItemJson(item), NotebookTaskJson(job), _collaborators.DispatchParts?.Invoke(item, job) ?? []);
         }
         catch (InvalidOperationException error)
@@ -3442,7 +3452,7 @@ public sealed class OrchestratorState
             ["remote"] = value.Remote?.DeepClone(),
             ["comparison"] = value.Comparison?.DeepClone()
         };
-        if (value.Error is not null) result["error"] = value.Error;
+        if (!string.IsNullOrEmpty(value.Error)) result["error"] = value.Error;
         return result;
     }
 

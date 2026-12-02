@@ -108,12 +108,13 @@ public static class ProjectExport
             ["providerPolicies"] = sett["providerPolicies"]?.DeepClone(),
             ["modelPolicies"] = sett["modelPolicies"]?.DeepClone(),
             ["modelRoles"] = sett["modelRoles"]?.DeepClone(),
-            ["accountModelRoles"] = sett["accountModelRoles"]?.DeepClone(),
             ["mode"] = sett["mode"]?.DeepClone(),
             ["orchestratorId"] = sett["orchestratorId"]?.DeepClone(),
             ["enabled"] = sett["enabled"]?.DeepClone(),
             ["providerEnabled"] = sett["providerEnabled"]?.DeepClone()
         };
+        if (sett.ContainsKey("accountModelRoles"))
+            exportSettings["accountModelRoles"] = sett["accountModelRoles"]?.DeepClone();
 
         var revisions = project["revisions"] as JsonArray ?? new JsonArray();
         var lastDirection = "";

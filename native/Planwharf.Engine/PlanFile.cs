@@ -191,7 +191,7 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
         }
         else steps = same ? previous.Steps.Select(step => new PlanStep(ParsedLabel(step), step.Done, step.Commit)).ToArray() : [];
         Directory.CreateDirectory(Path.GetDirectoryName(PlanPath(folder))!);
-        var rendered = Render(new(goal, spec.Base.Length > 0 ? spec.Base : previous.Base, spec.Branch.Length > 0 ? spec.Branch : previous.Branch, steps, spec.Done ?? (same ? previous.Done : "")));
+        var rendered = Render(new(goal, spec.Base.Length > 0 ? spec.Base : previous.Base, spec.Branch.Length > 0 ? spec.Branch : previous.Branch, steps, spec.Done ?? (same ? previous.Done : ""))).TrimEnd('\n') + "\n";
         File.WriteAllText(PlanPath(folder), rendered);
         return rendered;
     }
@@ -207,7 +207,7 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
         if (index < 0) index = Array.FindIndex(lines, line => line.StartsWith("- [ ]", StringComparison.Ordinal));
         if (index < 0) return false;
         lines[index] = lines[index].Replace("- [ ]", "- [x]", StringComparison.Ordinal) + " — " + (spec.Commit.Length > 0 ? spec.Commit : "not committed");
-        File.WriteAllText(file, string.Join("\n", lines));
+        File.WriteAllText(file, string.Join("\n", lines).TrimEnd('\n') + "\n");
         return true;
     }
     public bool CurrentBranchExists(string folder, string name) => Git(folder, "show-ref", "--verify", "--quiet", "refs/heads/" + name).Ok;

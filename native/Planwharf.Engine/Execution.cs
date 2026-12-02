@@ -129,11 +129,13 @@ public sealed partial class ExecutionBridge
     IReadOnlyList<JsonObject> SubTasks(JsonObject mega) => Data.SubTasks.OfType<JsonObject>()
         .Where(sub => JsonNode.DeepEquals(sub["megaTaskId"], mega["id"])).ToArray();
 
-    public void Event(string projectId, string type, string summary, JsonObject reference, string? key = null)
+    public void Event(string projectId, string type, string summary, JsonObject? reference = null, string? key = null)
     {
         if (!string.IsNullOrEmpty(key) && Data.Timeline.OfType<JsonObject>().Any(row => Execution.Text(row["key"]) == key)) return;
         var entry = new JsonObject { ["id"] = "EV-" + Options.NewId(), ["projectId"] = projectId,
-            ["type"] = type, ["summary"] = summary, ["reference"] = reference.DeepClone(), ["createdAt"] = Options.Now() };
+            ["type"] = type, ["summary"] = summary };
+        if (reference is not null) entry["reference"] = reference.DeepClone();
+        entry["createdAt"] = Options.Now();
         if (!string.IsNullOrEmpty(key)) entry["key"] = key;
         Data.Timeline.Add((JsonNode)entry);
     }
@@ -144,7 +146,9 @@ public sealed partial class ExecutionBridge
         foreach (var revision in (item["revisions"] as JsonArray ?? []).OfType<JsonObject>())
         {
             var id = Execution.Text(revision["id"]);
-            Event(projectId, "PLAN_REVISION", $"Living Plan R{id}: {Execution.Text(revision["title"] ?? revision["direction"])}",
+            var title = Execution.Text(revision["title"]);
+            if (title.Length == 0) title = Execution.Text(revision["direction"]);
+            Event(projectId, "PLAN_REVISION", $"Living Plan R{id}: {title}",
                 new JsonObject { ["planRevisionId"] = revision["id"]?.DeepClone() }, $"revision:{projectId}:{id}");
         }
         foreach (var note in (item["home"]?["notes"] as JsonArray ?? []).OfType<JsonObject>())
@@ -313,6 +317,7 @@ public sealed partial class ExecutionBridge
         mega["approvedAt"] = Options.Now(); mega["status"] = "RUNNING";
         mega["approvedMegaTaskId"] = mega["id"]?.DeepClone();
         mega["authorizedSessionId"] = Options.SessionId;
+        mega["approvedBy"] = Execution.Truthy(policy) ? "autonomy" : "owner";
         Event(projectId, "MEGATASK_APPROVED", Execution.Truthy(policy) ?
             $"Approved {Execution.Text(mega["title"])} by the project autonomy setting." :
             $"Approved {Execution.Text(mega["title"])}.", new JsonObject { ["megaTaskId"] = megaTaskId });

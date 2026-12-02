@@ -13,10 +13,10 @@ numbers below.
 
 | | Now | At the end |
 |---|---|---|
-| Engine modules ported to C# | **70 of 74** (`chat-mode` and `saving-mode` counted and ported in job 54) | 74 |
-| JavaScript engine lines ported | **about 12,200 of 14,000** (87%) | all; the orchestrator alone is about 3,800 |
-| Phases done | 0 (foundations), 1 (test bench), 2 (modules with no dependencies), 3 (first level, job 40), comparison cases for jobs 24 and 40 (job 41), plus the pipeline (jobs 32 to 34), the pipeline drawn (job 38) and the decisions inbox (job 39), 4 (processes and providers, job 43), 5 (execution and project home, job 45); phase 6 (orchestrator): job 46 sheets merged (#244), job 47 order parsing merged (#245), job 48 team models merged (#246), job 49 job building merged (#247), job 50 lead questions merged (#248), job 51 orchestrator state merged (#250), job 52 composition root merged (#251); phase 7: job 53 sheet (#256), job 54 part 1 (#257), job 54 part 2 (#258) | 0 to 8 |
-| C# engine tests | 3402, plus comparison cases with the JavaScript across 49 modules and 145 scenario parity cases; native app tests 353 | |
+| Engine modules ported to C# | **71 of 75** (`chat-mode`, `saving-mode` and `pr-panel` ported in job 54) | 75 |
+| JavaScript engine lines ported | **about 12,400 of 14,000** (89%) | all; the orchestrator alone is about 3,800 |
+| Phases done | 0 (foundations), 1 (test bench), 2 (modules with no dependencies), 3 (first level, job 40), comparison cases for jobs 24 and 40 (job 41), plus the pipeline (jobs 32 to 34), the pipeline drawn (job 38) and the decisions inbox (job 39), 4 (processes and providers, job 43), 5 (execution and project home, job 45); phase 6 (orchestrator): job 46 sheets merged (#244), job 47 order parsing merged (#245), job 48 team models merged (#246), job 49 job building merged (#247), job 50 lead questions merged (#248), job 51 orchestrator state merged (#250), job 52 composition root merged (#251); phase 7: job 53 sheet (#256), job 54 parts 1 and 2 (#257, #258), and job 54 part 3 done on `port/54-csharp-option`, waiting for review (local Native AOT waived; platform CI runs on push; job 55 owner test next) | 0 to 8 |
+| C# engine tests | 3504 passed, including 1657 pure comparison cases across 50 modules and 139 scenario parity cases; native app tests 403 passed, including 21 screen/switch comparison tests; fake AI CLI tests 64 passed | |
 
 Ported so far: `account-folders`, `activity`, `activity-events`, `activity-evidence`, `activity-sessions`,
 `antigravity`, `api-agent`, `atomic-rename`, `attempts`, `autonomy`, `briefing`, `browser-settings`,
@@ -24,13 +24,35 @@ Ported so far: `account-folders`, `activity`, `activity-events`, `activity-evide
 `model-policy`, `model-roles`, `model-routing`, `models`, `notebook-file`, `orchestrator` (composition root), `orchestrator-job-building`,
 `orchestrator-lead-questions`, `orchestrator-order-parsing`, `orchestrator-team-models`,
 `phone`, `phone-activation`, `phone-activation-check`, `phone-handover`, `phone-handover-live`,
-`phone-ollama`, `phone-voice`, `plan`, `plan-file`, `plan-status`, `planUsage`, `pr-check`,
+`phone-ollama`, `phone-voice`, `plan`, `plan-file`, `plan-status`, `planUsage`, `pr-check`, `pr-panel`,
 `project-checks`, `project-export`, `project-history`, `project-home`, `project-workspace`,
 `provider-accounts`, `provider-adapters`, `provider-catalog`, `provider-connections`,
 `provider-diagnostics`, `provider-models`, `provider-policy`, `provider-refusal`, `provider-runtime`,
 `provider-status`, `push-email`, `quota`, `repository`, `runner`, `sentinel`, `skills`,
 `step-outcomes`, `structured-final`, `supervisor`, `temp-cleanup`, `time-left`, `worker-result`,
 `worktrees`, `orchestrator-state`.
+
+## Job 54 C# engine option, done, waiting for review
+
+Job 54 has all three sheet 53 implementation parts complete and marked **Done, waiting for review**
+(review branch `port/54-csharp-option`, from `origin/main` `5bcdb08`). Part 1 (#257) added the
+two-sided `IEngineConnection`, kept Node as the default, added the in-process C# side and the Settings
+choice, and ported `chat-mode` and `saving-mode`. Part 2 (#258) added queued
+notebook/settings/project/account/model glue and the four-second monitor. Part 3 (`#?`) adds
+repository commit/push, `pr-panel`, PR fix/stop, the remaining app/window/open/update/static routes,
+four missing Team mutations, parity fixes across engine/route/work-plan/export/cache serialization, and
+the full Node-versus-C# screen, lifecycle, recovery, and engine-switch comparison suite. The handovers are
+`native/porting/jobs/54-part1-handover.md`, `54-part2-handover.md`, and `54-part3-handover.md`.
+
+All local .NET builds and test suites passed on the implemented tree (`Planwharf.Engine` Release build
+0 warnings/0 errors; `Planwharf.Native` build 0 warnings/0 errors; `Planwharf.Engine.Tests` 3,504
+passed; `Planwharf.Native.Tests` 403 passed, including all 21 screen and switch comparison cases;
+`Planwharf.FakeCli.Tests` 64 passed). Local Native AOT publish is explicitly waived due to missing
+Visual Studio/MSVC C++ build tools and was not run locally. Windows, macOS, and Linux GitHub Actions
+CI and cross-platform Native AOT publish run once the owner pushes (`git push -u origin HEAD`) for
+review; nothing has been pushed or merged. Job 55 (the owner's click-only Windows test with the real
+AI programs) is the next step after review/merge, followed by Job 56 (making C# the only engine) once
+Job 55 passes.
 
 ## Job 52 composition root, waiting for review
 
@@ -246,9 +268,10 @@ The crews so far use models from Anthropic, OpenAI, Google and xAI.
 
 | Job | Pull request | What | What the review changed |
 |---|---|---|---|
+| 54 | #? | Part 3 of sheet 53: repository commit/push, the C# `pr-panel`, PR fix/stop, remaining app/window/open/update/static routes, four Team mutations, parity fixes, and full Node-versus-C# screen, lifecycle, recovery, and engine-switch comparisons | Fixed comparison parity differences and added full screen, queue/recovery, and bidirectional switch comparisons (`EngineComparisonTests*.cs`, `SwitchComparisonTests.cs`). Local builds and tests passed (Engine 3,504, Native 403, FakeCli 64); local Native AOT publish waived (missing Visual Studio/MSVC C++ build tools); Windows/macOS/Linux CI runs upon push for review; Job 55 owner Windows test is next. **Done, waiting for review** |
 | 52 | #251 | Master composition root: wired five orchestrator parts with Execution bridge and ProjectHome; recovered Ask/Team/Quota/Work/Research/Autonomy/PullRequests slices; retired order-routing stubs; raised parity floors; documented Native AOT linker blocker | Integration tests for chat/order routing, approve/start/stop/reset, autonomy settings, and scenario parity. **Done (#251)** |
-| 54 | #258 | Part 2 of sheet 53: the `server.cjs` glue in C#: plan version hash and queued atomic notebook writes, settings and project folders, the notebook, projects, tasks, notes, start, grill and revisions routes, account sync, connections, `models.json`, research report containment and the four-second monitor tick | The review found two faults the crew's tests showed only on Linux and macOS: two projects created at once could get the same folder (a rename onto an empty folder replaces it there), and the rollback test made the notebook read-only, which does not stop a rename there. **Part 2 done (#258); part 3 to do** |
-| 54 | #257 | Part 1 of sheet 53: ported `chat-mode` and `saving-mode`; one engine interface in the app with a Node side (unchanged) and an in-process C# side; the Settings choice `Engine: Node (default) / C# (test)`, refused while work or a reply is running, applied at the next start. Routes owned by parts 2 and 3 answer 501 "not available in the C# engine yet" | Handover in `native/porting/jobs/54-part1-handover.md`. Native AOT publish not run locally (no MSVC tools); CI builds on every system. **Part 1 done (#257); parts 2 and 3 to do** |
+| 54 | #258 | Part 2 of sheet 53: the `server.cjs` glue in C#: plan version hash and queued atomic notebook writes, settings and project folders, the notebook, projects, tasks, notes, start, grill and revisions routes, account sync, connections, `models.json`, research report containment and the four-second monitor tick | The review found two faults the crew's tests showed only on Linux and macOS: two projects created at once could get the same folder (a rename onto an empty folder replaces it there), and the rollback test made the notebook read-only, which does not stop a rename there. **Part 2 done (#258); part 3 is the #? row above** |
+| 54 | #257 | Part 1 of sheet 53: ported `chat-mode` and `saving-mode`; one engine interface in the app with a Node side (unchanged) and an in-process C# side; the Settings choice `Engine: Node (default) / C# (test)`, refused while work or a reply is running, applied at the next start. Routes owned by parts 2 and 3 initially answered 501 "not available in the C# engine yet" | Handover in `native/porting/jobs/54-part1-handover.md`. Native AOT publish not run locally (no MSVC tools); CI builds on every system. **Part 1 done (#257); parts 2 and 3 are recorded above** |
 | 53 | #256 | Wrote the [Phase 7 C# engine option sheet](../native/porting/jobs/53-phase7-csharp-option.md): an inventory of every native-app engine call (55 distinct method-and-path pairs in 57 rows) and the server.cjs route coverage (100 routes: 54 Full, 26 Partial and 20 None, with 54 already answered by C#); the two-sided engine interface; the Settings choice `Engine: Node (default) / C# (test)` with one shared data folder and the rule that running work must be stopped before switching; and the click-by-click owner test for job 55 | The remaining C# is about 600 must-port lines, mostly data and file glue, so job 54 is not split into new numbered jobs. Its sheet order is (1) chat mode and saving mode, the two-sided interface and Settings toggle; (2) plan-version hash, read/write queue, settings file, projects, account sync, plan fetch and monitor timer; (3) commit/push and PR-panel process launch. Rows 54–56 keep their numbers and branches. **Sheet only: build is Job 54 (#256)** |
 | 51 | #250 | Ported orchestrator state (`OrchestratorState.cs`) as specified in sheet 46d; pure and scenario parity with raised floors | Durable load/persist, tick, checkpoints, research/multi-project isolation. **Done (#250)** |
 | 50 | #248 | Ported lead questioning, prompt generation, grill questionnaire parsing, lead envelopes, and advisory review to C# (`OrchestratorLeadQuestions.cs`) as specified in sheet 46c on `port/50-lead-questions`; added unit tests, pure parity vectors, and scenario parity replay tests | Covers document discovery and collection, grill questionnaire extraction, prompt formatting, deterministic answer classification, isolated state packing, action envelopes, grill clarification round, autonomous decision retries, supervisor review, and ask turns. **Done (#248)** |

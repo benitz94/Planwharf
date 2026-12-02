@@ -397,7 +397,7 @@ public static partial class EngineRoutes
                 {
                     _currentVersion = currentVersion;
                     _canInstall = false;
-                    _reason = null;
+                    _reason = "Desktop app: download the new installer from the release page.";
                     if (release is not null)
                     {
                         _latestVersion = release.Tag;

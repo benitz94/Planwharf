@@ -234,7 +234,8 @@ public sealed class Supervisor
         var alerts = new JsonArray();
         void AddAlert(string kind, string severity, string title, string message, JsonArray evidence)
         {
-            var rawKey = $"{projectId}|{megaTaskId ?? row["jobId"]?.ToString()}|{kind}|{evidence.ToJsonString()}";
+            var rawKey = new JsonArray(projectId, megaTaskId ?? row["jobId"]?.ToString(), kind, evidence.DeepClone())
+                .ToJsonString(new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
             var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(rawKey))).ToLowerInvariant()[..24];
             var actions = new JsonArray { (JsonNode)"inspect", (JsonNode)"ask" };
             if (activeCount > 0 && !string.IsNullOrEmpty(megaTaskId) && row["status"]?.ToString() == "watching")

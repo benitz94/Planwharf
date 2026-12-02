@@ -336,8 +336,9 @@ public sealed partial class Orchestrator
             foreach (var pair in tools) selected[pair.Key] = pair.Value?.DeepClone();
         }
         var active = ToolsFor(projectId, modelId);
+        var names = string.Join(", ", Claude.ToolNames.Where(name => TeamBool(active[name])));
         Note(projectId, "Tools" + (modelId is null ? "" : " for " + modelId) + ": "
-            + string.Join(", ", Claude.ToolNames.Where(name => TeamBool(active[name]))) + "." );
+            + (names.Length == 0 ? "none" : names) + "." );
         Persist();
         return new JsonObject { ["ok"] = true, ["tools"] = active };
     }

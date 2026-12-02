@@ -1623,6 +1623,7 @@ public class OrchestratorStateTests
             Assert.True(result.Ok);
             Assert.Equal("in-sync", result.Repository!.Comparison!["status"]!.GetValue<string>());
             Assert.Equal("in-sync", state.EntryRow("alpha")["repository"]!["comparison"]!["status"]!.GetValue<string>());
+            Assert.False(state.EntryRow("alpha")["repository"]!.AsObject().ContainsKey("error"));
         }
         finally { try { Directory.Delete(dir, true); } catch { } }
     }

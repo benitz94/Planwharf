@@ -939,7 +939,7 @@ public sealed class OrchestratorTests
     }
 
     [Fact]
-    public async Task Snapshot_enrich_respects_project_own_team_when_project_id_is_passed()
+    public async Task Snapshot_project_filter_keeps_shared_team_until_team_context_is_explicit()
     {
         var dir = Path.Combine(Path.GetTempPath(), "planwharf-own-team-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
@@ -969,7 +969,10 @@ public sealed class OrchestratorTests
             var sharedSnap = await orchestra.SnapshotAsync();
             Assert.Contains("lead-a", sharedSnap.LeadOrder);
 
-            var alphaSnap = await orchestra.SnapshotAsync("alpha");
+            var filtered = await orchestra.SnapshotAsync("alpha");
+            Assert.Null(filtered.TeamProjectId);
+            Assert.Contains("lead-a", filtered.LeadOrder);
+            var alphaSnap = await orchestra.WithTeamAsync("alpha", () => orchestra.SnapshotAsync("alpha"));
             Assert.Equal("alpha", alphaSnap.TeamProjectId);
             Assert.DoesNotContain("lead-a", alphaSnap.LeadOrder);
             Assert.Contains("lead-b", alphaSnap.LeadOrder);

@@ -150,6 +150,7 @@ public sealed record OrchestratorOptions
     // Notebook task preparation (autonomy and chat), and the work plan file setting.
     public Func<OrchestratorLeadQuestions.TaskPreparationRequest, CancellationToken, ValueTask<JsonObject>>? PrepareTask { get; init; }
     public Func<bool>? KeepWorkPlan { get; init; }
+    public PlanFile? WorkPlan { get; init; }
     public Func<Func<Task>, Task>? RunExclusive { get; init; }
     public bool EnforceSessionBoundary { get; init; }
     public bool Phase2 { get; init; }
@@ -300,7 +301,8 @@ public sealed partial class Orchestrator
             OnRefusal = (modelId, reason) => { if (_hooks.OnRefusal is not null) _hooks.OnRefusal(modelId, reason); else CoreOnRefusal(modelId, reason); },
             Replacement = (sub, exclude) => _hooks.Replacement is not null ? _hooks.Replacement(sub, exclude) : CoreReplacement(sub, exclude),
             FreezeSavingMode = (projectId, sub) => StepSavingMode(projectId, sub, true),
-            Files = options.Files ?? new ExecutionFiles()
+            Files = options.Files ?? new ExecutionFiles(),
+            Plan = options.WorkPlan
         });
         // The state reuses this very bridge; it refuses a bridge over a different store or row.
         _state.AttachExecutionBridge(_bridge);
@@ -1057,7 +1059,8 @@ public sealed partial class Orchestrator
 
     OrchestratorStateSnapshot EnrichSnapshot(OrchestratorStateSnapshot snapshot)
     {
-        var scope = !string.IsNullOrEmpty(CurrentProjectId) ? CurrentProjectId : snapshot.TeamProjectId;
+        // A project's data filter does not enter its team scope. Only WithTeam does, as in Node.
+        var scope = CurrentProjectId;
         return WithTeam(scope, () =>
         {
             var plansLive = _plansLive;
@@ -1130,6 +1133,8 @@ public sealed partial class Orchestrator
 
             return snapshot with
             {
+                TeamProjectId = string.IsNullOrEmpty(scope) ? null : scope,
+                OwnTeam = TeamFor(scope) is not null,
                 Plans = plans,
                 Providers = providers,
                 StepOutcomes = stepOutcomesSummary,
