@@ -1492,6 +1492,203 @@ public sealed class CSharpEngineConnectionTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task InWriteQueueAsync_cancelling_queued_waiter_while_active_writer_runs_unblocks_third_writer()
+    {
+        await using var engine = await Started();
+        var writer1Entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseWriter1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writer3Ran = false;
+
+        var writer1 = engine.InWriteQueueAsync(async () =>
+        {
+            writer1Entered.TrySetResult();
+            await releaseWriter1.Task.ConfigureAwait(false);
+            return 1;
+        });
+        await writer1Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        using var cts2 = new CancellationTokenSource();
+        var writer2 = engine.InWriteQueueAsync(() => Task.FromResult(2), cts2.Token);
+        var writer3 = engine.InWriteQueueAsync(() =>
+        {
+            writer3Ran = true;
+            return Task.FromResult(3);
+        });
+
+        // Cancel writer 2 while writer 1 still owns the queue (hits !previous.IsCompleted ContinueWith branch).
+        cts2.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => writer2).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(writer3Ran);
+
+        releaseWriter1.SetResult();
+        Assert.Equal(1, await writer1.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(3, await writer3.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(writer3Ran);
+    }
+
+    [Fact]
+    public async Task StartAsync_fails_closed_on_malformed_lock_and_when_starter_notebook_is_missing()
+    {
+        var corruptDir = Path.Combine(_root, "corrupt-lock-" + Guid.NewGuid().ToString("N"));
+        var corruptAttempts = Path.Combine(corruptDir, ".attempts-plan");
+        Directory.CreateDirectory(corruptAttempts);
+        var starterRoot = CreateAppRoot(new JsonObject { ["schema"] = 3, ["providers"] = new JsonArray() });
+        File.Copy(Path.Combine(starterRoot, "fixtures", "starter-notebook.json"), Path.Combine(corruptDir, "plan.json"));
+        var lockPath = Path.Combine(corruptAttempts, "app-instance.json");
+        File.WriteAllText(lockPath, "{not-valid-json");
+        File.SetLastWriteTimeUtc(lockPath, DateTime.UtcNow.AddSeconds(2));
+
+        await using (var engineCorrupt = new CSharpEngineConnection(corruptDir)
+        {
+            AppRootOverride = starterRoot,
+            RefreshModelsOverride = false
+        })
+        {
+            await Assert.ThrowsAnyAsync<Exception>(() => engineCorrupt.StartAsync("test", TimeSpan.FromMilliseconds(50)));
+            Assert.False(Directory.EnumerateFiles(corruptAttempts, "*.invalid-*").Any());
+        }
+
+        var missingDir = Path.Combine(_root, "missing-plan-" + Guid.NewGuid().ToString("N"));
+        var emptyAppRoot = Path.Combine(_root, "empty-app-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(missingDir);
+        Directory.CreateDirectory(emptyAppRoot);
+
+        await using var engineMissing = new CSharpEngineConnection(missingDir)
+        {
+            AppRootOverride = emptyAppRoot,
+            RefreshModelsOverride = false
+        };
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => engineMissing.StartAsync("test", TimeSpan.FromSeconds(2)));
+        Assert.Contains("Planwharf could not start", ex.Message, StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.Combine(missingDir, ".attempts-plan", "app-instance.json")));
+    }
+
+    [Fact]
+    public async Task CompleteTasks_and_PrepareTask_route_notebook_writes_through_SaveNotebookAsync()
+    {
+        var appRoot = CreateAppRoot(new JsonObject
+        {
+            ["schema"] = 3,
+            ["providers"] = new JsonArray(new JsonObject
+            {
+                ["id"] = "codex",
+                ["label"] = "ChatGPT",
+                ["adapter"] = "codex",
+                ["enabled"] = true,
+                ["models"] = new JsonArray(new JsonObject { ["id"] = "gpt-5.5", ["label"] = "GPT-5.5", ["cli"] = "gpt-5.5", ["enabled"] = true })
+            })
+        });
+        var data = Path.Combine(_root, "save-seam-" + Guid.NewGuid().ToString("N"));
+        var runningTask = new JsonObject
+        {
+            ["id"] = "task-run",
+            ["projectId"] = "alpha",
+            ["revision_id"] = 1,
+            ["title"] = "Running work",
+            ["detail"] = "Detail",
+            ["status"] = "running",
+            ["executionVersion"] = 2
+        };
+        Directory.CreateDirectory(data);
+        File.WriteAllText(
+            Path.Combine(data, "plan.json"),
+            new JsonObject
+            {
+                ["schema"] = 2,
+                ["projects"] = new JsonArray(CreateProjectJson("alpha", "Alpha", new JsonArray(runningTask)))
+            }.ToJsonString());
+
+        await using var engine = new CSharpEngineConnection(data)
+        {
+            AppRootOverride = appRoot,
+            RefreshModelsOverride = false,
+            MonitorIntervalMs = 0
+        };
+        await engine.StartAsync("test", TimeSpan.FromSeconds(5));
+        await engine.WaitStartupAsync(waitModels: true, waitLegacy: true);
+
+        var saveHooks = 0;
+        engine.BeforeNotebookSave = _ =>
+        {
+            Interlocked.Increment(ref saveHooks);
+            throw new IOException("simulated save failure");
+        };
+
+        await Assert.ThrowsAsync<IOException>(() => engine.Orchestrator.Options.PrepareTask!(
+            new OrchestratorLeadQuestions.TaskPreparationRequest("alpha", "Fail save", () => true),
+            CancellationToken.None).AsTask());
+
+        var planBefore = await engine.Orchestrator.Options.ReadPlan!(CancellationToken.None);
+        var fp = OrchestratorState.JobFingerprint(planBefore.Projects[0].Tasks![0]);
+        await Assert.ThrowsAsync<IOException>(() => engine.Orchestrator.Options.CompleteTasks!(
+            [new CompletedNotebookTask("alpha", "task-run", fp, "att-1", "mt-1")],
+            CancellationToken.None));
+
+        Assert.Equal(2, Volatile.Read(ref saveHooks));
+
+        // Queue recovers after failed writes.
+        engine.BeforeNotebookSave = null;
+        var prepared = await engine.Orchestrator.Options.PrepareTask!(
+            new OrchestratorLeadQuestions.TaskPreparationRequest("alpha", "Succeeded after recovery", () => true),
+            CancellationToken.None);
+        Assert.True(prepared["ok"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public async Task Concurrent_accounts_add_with_models_json_and_orchestrator_snapshot_preserves_every_account()
+    {
+        var appRoot = CreateAppRoot(new JsonObject
+        {
+            ["schema"] = 3,
+            ["providers"] = new JsonArray(new JsonObject
+            {
+                ["id"] = "claude",
+                ["label"] = "Claude Code",
+                ["adapter"] = "claude",
+                ["quotaPoolId"] = "Claude",
+                ["enabled"] = true,
+                ["models"] = new JsonArray(new JsonObject { ["id"] = "claude-sonnet", ["label"] = "Claude Sonnet", ["cli"] = "claude-sonnet", ["enabled"] = true })
+            })
+        });
+        var data = Path.Combine(_root, "conc-accounts-" + Guid.NewGuid().ToString("N"));
+        await using var engine = new CSharpEngineConnection(data)
+        {
+            AppRootOverride = appRoot,
+            RefreshModelsOverride = false,
+            MonitorIntervalMs = 0
+        };
+        await engine.StartAsync("test", TimeSpan.FromSeconds(5));
+
+        var addTasks = Enumerable.Range(0, 6)
+            .Select(_ => Task.Run(() => engine.SendAsync("POST", "/api/accounts", """{"providerId":"claude"}""")))
+            .ToArray();
+        var readTasks = Enumerable.Range(0, 12)
+            .Select(i => Task.Run(() => engine.SendAsync("GET", i % 2 == 0 ? "/models.json" : "/api/orchestrator?readOnly=1", null)))
+            .ToArray();
+
+        var addReplies = await Task.WhenAll(addTasks);
+        var readReplies = await Task.WhenAll(readTasks);
+
+        Assert.All(addReplies, reply => Assert.Equal(200, reply.StatusCode));
+        Assert.All(readReplies, reply => Assert.Equal(200, reply.StatusCode));
+
+        var createdFolders = addReplies
+            .Select(reply => JsonNode.Parse(reply.Body)!["folder"]!.GetValue<string>())
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Assert.Equal(6, createdFolders.Count);
+
+        var accountsFile = Path.Combine(engine.AttemptsFolder, "accounts.json");
+        var accountsRoot = Path.Combine(engine.AttemptsFolder, "accounts");
+        var persistedAccounts = AccountFolders.ReadAccounts(accountsFile, accountsRoot);
+        Assert.Equal(6, persistedAccounts.Count);
+
+        var finalModels = await engine.SendAsync("GET", "/models.json", null);
+        Assert.Equal(200, finalModels.StatusCode);
+        var modelArray = JsonNode.Parse(finalModels.Body)!.AsArray();
+        Assert.Equal(7, modelArray.Count);
+    }
+
     static JsonObject ReadLock(CSharpEngineConnection engine)
     {
         var file = Path.Combine(engine.AttemptsFolder, "app-instance.json");

@@ -363,7 +363,7 @@ public static partial class EngineRoutes
             }
         }
 
-        public Task<JsonObject> CheckAsync(
+        public async Task<JsonObject> CheckAsync(
             IEngineServices services,
             Func<CancellationToken, Task<NativeRelease?>> checkImpl,
             CancellationToken ct)
@@ -382,7 +382,8 @@ public static partial class EngineRoutes
                     _pendingCheck = running;
                 }
             }
-            return running.WaitAsync(ct);
+            var result = await running.WaitAsync(ct).ConfigureAwait(false);
+            return (JsonObject)result.DeepClone();
         }
 
         async Task<JsonObject> RunCheckAsync(

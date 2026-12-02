@@ -121,4 +121,41 @@ public sealed class SwitchComparisonTests
             ["projectId"] = "alpha", ["megaTaskId"] = snapshot["projects"]![0]!["megaTaskId"]!.DeepClone(),
             ["checkpointId"] = snapshot["projects"]![0]!["checkpointId"]!.DeepClone()
         }.ToJsonString());
+
+    [Fact]
+    public void Prefs_Save_rejects_read_only_preferences_file_without_changing_engine_or_dropping_unknown_fields()
+    {
+        var root = Directory.CreateTempSubdirectory("pw-prefs-ro-").FullName;
+        var oldPrefs = Prefs.File;
+        var prefsPath = Path.Combine(root, "native-window.json");
+        try
+        {
+            Prefs.File = prefsPath;
+            File.WriteAllText(prefsPath, """{"engine":"node","theme":"dark","customFlag":{"x":42}}""");
+            Prefs.Load();
+            Assert.Equal("node", Prefs.Engine);
+
+            var beforeBytes = File.ReadAllBytes(prefsPath);
+            File.SetAttributes(prefsPath, FileAttributes.ReadOnly);
+
+            Assert.False(Prefs.Save(engine: "csharp"));
+            Assert.Equal("node", Prefs.Engine);
+            Assert.Equal(beforeBytes, File.ReadAllBytes(prefsPath));
+
+            File.SetAttributes(prefsPath, FileAttributes.Normal);
+            Assert.True(Prefs.Save(engine: "csharp"));
+            Prefs.Load();
+            Assert.Equal("csharp", Prefs.Engine);
+            var saved = JsonNode.Parse(File.ReadAllText(prefsPath))!.AsObject();
+            Assert.Equal("dark", saved["theme"]!.GetValue<string>());
+            Assert.Equal(42, saved["customFlag"]!["x"]!.GetValue<int>());
+        }
+        finally
+        {
+            if (File.Exists(prefsPath)) File.SetAttributes(prefsPath, FileAttributes.Normal);
+            Prefs.File = oldPrefs;
+            Prefs.Load();
+            Directory.Delete(root, true);
+        }
+    }
 }

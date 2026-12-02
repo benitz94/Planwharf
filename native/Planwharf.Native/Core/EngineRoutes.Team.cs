@@ -88,7 +88,7 @@ public static partial class EngineRoutes
     static async Task<EngineReply> ModelsJson(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
     {
         await services.WaitStartupAsync(waitModels: true, waitLegacy: false, cancellationToken).ConfigureAwait(false);
-        return Ok(services.LiveModels);
+        return Ok(services.SnapshotLiveModels());
     }
 
     static async Task<EngineReply> AccountsPost(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
@@ -96,7 +96,7 @@ public static partial class EngineRoutes
         var input = RequireObject(ReadJson(request), "Invalid account request.");
         if (!IsString(input["providerId"], out var providerId) || !OnlyKeys(input, "providerId"))
             throw new RouteFailure(400, "Invalid account request.");
-        var baseProvider = services.Orchestrator.ProviderDefinitions
+        var baseProvider = services.Orchestrator.SnapshotProviderDefinitions()
             .OfType<JsonObject>()
             .FirstOrDefault(provider => Text(provider["id"]) == providerId);
         var adapter = Text(baseProvider?["adapter"]);

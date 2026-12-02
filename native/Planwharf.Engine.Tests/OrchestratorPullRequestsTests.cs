@@ -841,4 +841,157 @@ public sealed class OrchestratorPullRequestsTests
         Assert.Equal(3, refusalAttempts.Count);
         Assert.Contains("The merge of origin/main into this branch stopped on conflicts in: notes.md.", conflictDetail);
     }
+
+    [Fact]
+    public async Task PullRequestContext_reports_live_activity_from_worker_log_while_fix_is_running()
+    {
+        var workerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finishWorker = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var exitPathSeen = "";
+
+        using var world = new Harness(
+            spawnWorker: info =>
+            {
+                var logPath = Text(info["logPath"]);
+                exitPathSeen = Text(info["exitPath"]);
+                Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
+                File.WriteAllText(
+                    logPath,
+                    "{\"item\":{\"type\":\"command_execution\",\"command\":\"dotnet test Planwharf.Engine.Tests\",\"status\":\"in_progress\"}}\n");
+                workerStarted.TrySetResult();
+                return new JsonObject { ["pid"] = 701 };
+            },
+            isProcessAlive: _ => !finishWorker.Task.IsCompleted,
+            runCommand: (cmd, args, _) =>
+            {
+                if (cmd == "gh")
+                {
+                    return Task.FromResult(CmdOk(OpenPrView(
+                        checks: new JsonArray(new JsonObject { ["name"] = "ci", ["conclusion"] = "FAILURE" })).ToJsonString()));
+                }
+                if (cmd == "git" && args.Count > 0 && args[0] == "rev-parse") return Task.FromResult(CmdOk("abc\n"));
+                return Task.FromResult(CmdOk());
+            });
+
+        Assert.True((await world.Orchestra.FixPullRequestAsync("alpha", 40))["started"]!.GetValue<bool>());
+        await workerStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        string activity = "";
+        var deadline = Environment.TickCount64 + 5000;
+        while (Environment.TickCount64 < deadline)
+        {
+            var fixing = (world.Orchestra.PullRequestContext("alpha")["fixing"] as JsonArray)!;
+            if (fixing.Count == 1)
+            {
+                activity = Text(fixing[0]!["activity"]);
+                if (!string.IsNullOrEmpty(activity)) break;
+            }
+            await Task.Delay(20);
+        }
+
+        Directory.CreateDirectory(Path.GetDirectoryName(exitPathSeen)!);
+        File.WriteAllText(exitPathSeen, "{}");
+        finishWorker.TrySetResult();
+        await SettleAsync(world.Orchestra, "alpha");
+
+        Assert.False(string.IsNullOrEmpty(activity));
+        Assert.Contains("test", activity, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task StopPullRequestFix_requested_while_ReadPlan_is_pending_skips_PrepareFix()
+    {
+        var readPlanStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var planTcs = new TaskCompletionSource<NotebookPlan>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var commandCount = 0;
+
+        using var world = new Harness(
+            readPlan: _ =>
+            {
+                readPlanStarted.TrySetResult();
+                return planTcs.Task;
+            },
+            spawnWorker: _ => new JsonObject { ["pid"] = 1 },
+            runCommand: (cmd, _, _) =>
+            {
+                Interlocked.Increment(ref commandCount);
+                return Task.FromResult(CmdOk(cmd == "gh" ? OpenPrView().ToJsonString() : ""));
+            });
+
+        var fixTask = world.Orchestra.FixPullRequestAsync("alpha", 41);
+        await readPlanStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var stopReply = world.Orchestra.StopPullRequestFix("alpha", 41);
+        Assert.True(stopReply["ok"]?.GetValue<bool>());
+
+        planTcs.SetResult(new NotebookPlan([new NotebookProject("alpha", "Alpha", world.ProjectFolder, "owner/repo")]));
+        var startReply = await fixTask;
+        Assert.True(startReply["started"]?.GetValue<bool>());
+
+        var settled = await SettleAsync(world.Orchestra, "alpha");
+        Assert.Equal(0, Volatile.Read(ref commandCount));
+        Assert.Equal("failed", Text(settled["fixes"]![0]!["result"]));
+        Assert.Equal("Pull request #41: you stopped the fix. Nothing was pushed.", Text(settled["fixes"]![0]!["text"]));
+    }
+
+    [Fact]
+    public async Task RememberPullRequest_concurrent_with_background_fix_and_context_polls_preserves_state()
+    {
+        var spawnCount = 0;
+        var exitPath = "";
+        using var world = new Harness(
+            spawnWorker: info =>
+            {
+                Interlocked.Increment(ref spawnCount);
+                var logPath = Text(info["logPath"]);
+                exitPath = Text(info["exitPath"]);
+                Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
+                File.WriteAllText(logPath, "{\"item\":{\"type\":\"agent_message\",\"text\":\"Fixing ci failure\"}}\n");
+                Directory.CreateDirectory(Path.GetDirectoryName(exitPath)!);
+                File.WriteAllText(exitPath, "{}");
+                return new JsonObject { ["pid"] = 808 };
+            },
+            isProcessAlive: _ => false,
+            runCommand: (cmd, args, _) =>
+            {
+                if (cmd == "gh")
+                {
+                    return Task.FromResult(CmdOk(OpenPrView(
+                        checks: new JsonArray(new JsonObject { ["name"] = "ci", ["conclusion"] = "FAILURE" })).ToJsonString()));
+                }
+                if (cmd == "git" && args.Count > 0 && args[0] == "rev-parse")
+                    return Task.FromResult(CmdOk(Volatile.Read(ref spawnCount) == 0 ? "abc\n" : "def\n"));
+                return Task.FromResult(CmdOk());
+            });
+
+        ((JsonArray)world.Orchestra.Store["execution"]!["megaTasks"]!).Add(new JsonObject
+        {
+            ["id"] = "mega-concurrent",
+            ["projectId"] = "alpha",
+            ["title"] = "Concurrent PR goal",
+            ["createdAt"] = "2026-01-01T00:00:00.000Z"
+        });
+
+        Assert.True((await world.Orchestra.FixPullRequestAsync("alpha", 42))["started"]!.GetValue<bool>());
+
+        var tasks = new List<Task>();
+        for (var i = 0; i < 8; i++)
+        {
+            var prNum = 100 + i;
+            tasks.Add(Task.Run(() =>
+            {
+                for (var iter = 0; iter < 15; iter++)
+                {
+                    var remembered = world.Orchestra.RememberPullRequest("alpha", prNum, $"https://github.com/owner/repo/pull/{prNum}");
+                    Assert.True(remembered["ok"]?.GetValue<bool>());
+                    _ = world.Orchestra.PullRequestContext("alpha");
+                }
+            }));
+        }
+        await Task.WhenAll(tasks);
+
+        var settled = await SettleAsync(world.Orchestra, "alpha");
+        Assert.Equal("fixed", Text(settled["fixes"]![0]!["result"]));
+        Assert.Single((settled["works"] as JsonArray)!);
+    }
 }

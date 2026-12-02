@@ -109,6 +109,9 @@ public interface IEngineServices
 
     // The live model catalog array exposed for /models.json and route handlers.
     JsonArray LiveModels => Orchestrator.ModelCatalog;
+
+    // Returns a thread-safe clone of the live model catalog array for route serialization.
+    JsonArray SnapshotLiveModels() => (JsonArray)LiveModels.DeepClone();
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -63,6 +63,7 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
     public bool ModelsChecking => Volatile.Read(ref _modelsChecking) != 0;
     public bool RefreshModelsEnabled => RefreshModelsOverride ?? _defaultModelsLoaded;
     public JsonArray LiveModels => Orchestrator.ModelCatalog;
+    public JsonArray SnapshotLiveModels() => Orchestrator.SnapshotModelCatalog();
     public Func<string> Now { get; } = () => DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture);
     public Orchestrator Orchestrator => _orchestrator ?? throw NotAnswering();
     public ProviderModels.IProviderModelsInstance? ProviderModels { get; private set; }
@@ -682,15 +683,7 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
         if (_orchestrator is null) return;
         lock (_catalogLock)
         {
-            var known = new HashSet<string>(
-                _orchestrator.ModelCatalog.OfType<JsonObject>().Select(m => Text(m["id"])),
-                StringComparer.Ordinal);
-            foreach (var model in _models)
-            {
-                var id = Text(model["id"]);
-                if (!string.IsNullOrEmpty(id) && known.Add(id))
-                    _orchestrator.ModelCatalog.Add((JsonNode)model);
-            }
+            _orchestrator.SyncCatalogModels(_models);
         }
     }
 
@@ -783,44 +776,47 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
         ct.ThrowIfCancellationRequested();
         _ = Orchestrator;
 
-        string adapter;
-        JsonArray existingArray;
-        lock (_catalogLock)
+        return InWriteQueueAsync(() =>
         {
-            var baseProvider = _providers.FirstOrDefault(p => Text(p["id"]) == providerId);
-            adapter = Text(baseProvider?["adapter"]);
-            if (baseProvider is null || adapter is not ("claude" or "codex") || Text(baseProvider["id"]) != adapter)
-                throw StatusError(400, "This AI tool does not support another account.");
-
-            existingArray = new JsonArray(_addedAccounts.Select(item => (JsonNode)new JsonObject
+            string adapter;
+            JsonArray existingArray;
+            lock (_catalogLock)
             {
-                ["id"] = item.Id,
-                ["adapter"] = item.Adapter,
-                ["providerId"] = item.ProviderId,
-                ["folder"] = item.Folder
-            }).ToArray());
-        }
+                var baseProvider = _providers.FirstOrDefault(p => Text(p["id"]) == providerId);
+                adapter = Text(baseProvider?["adapter"]);
+                if (baseProvider is null || adapter is not ("claude" or "codex") || Text(baseProvider["id"]) != adapter)
+                    throw StatusError(400, "This AI tool does not support another account.");
 
-        var accountsFile = Path.Combine(AttemptsFolder, "accounts.json");
-        var accountsRoot = Path.Combine(AttemptsFolder, "accounts");
-        var row = AccountFolders.AddAccount(accountsFile, accountsRoot, adapter, providerId, existingArray);
-        var record = new AccountFolderRecord(row.Id, row.Adapter, row.ProviderId, row.Folder);
+                existingArray = new JsonArray(_addedAccounts.Select(item => (JsonNode)new JsonObject
+                {
+                    ["id"] = item.Id,
+                    ["adapter"] = item.Adapter,
+                    ["providerId"] = item.ProviderId,
+                    ["folder"] = item.Folder
+                }).ToArray());
+            }
 
-        lock (_catalogLock)
-        {
-            _addedAccounts.Add(record);
-            var (newProvider, clones) = BuildAccountAttachment(record, _providers, _models);
-            Orchestrator.AddCatalogProvider(newProvider, clones);
-            AppendLiveCatalogEntries(clones.Count);
-        }
-        ProviderModels?.ObserveScope(row.ProviderId + "@" + row.Id);
+            var accountsFile = Path.Combine(AttemptsFolder, "accounts.json");
+            var accountsRoot = Path.Combine(AttemptsFolder, "accounts");
+            var row = AccountFolders.AddAccount(accountsFile, accountsRoot, adapter, providerId, existingArray);
+            var record = new AccountFolderRecord(row.Id, row.Adapter, row.ProviderId, row.Folder);
 
-        return Task.FromResult(new JsonObject
-        {
-            ["providerId"] = row.ProviderId,
-            ["folder"] = row.Folder,
-            ["signInCommand"] = row.SignInCommand
-        });
+            lock (_catalogLock)
+            {
+                _addedAccounts.Add(record);
+                var (newProvider, clones) = BuildAccountAttachment(record, _providers, _models);
+                Orchestrator.AddCatalogProvider(newProvider, clones);
+                AppendLiveCatalogEntries(clones.Count);
+            }
+            ProviderModels?.ObserveScope(row.ProviderId + "@" + row.Id);
+
+            return Task.FromResult(new JsonObject
+            {
+                ["providerId"] = row.ProviderId,
+                ["folder"] = row.Folder,
+                ["signInCommand"] = row.SignInCommand
+            });
+        }, ct);
     }
 
     public async Task<JsonObject> AddConnectionAsync(JsonObject input, CancellationToken ct = default)
@@ -908,7 +904,7 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
             {
                 if (!Plan.Validate(current))
                     throw Fail("Completed tasks failed notebook validation.");
-                await NotebookFile.WritePlanAsync(PlanFile, current, ct).ConfigureAwait(false);
+                await SaveNotebookAsync(current, ct).ConfigureAwait(false);
             }
             return NotebookFrom(current);
         }, ct);
@@ -964,7 +960,7 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
             if (!Plan.Validate(current))
                 return new JsonObject { ["ok"] = false, ["reason"] = "New task failed notebook validation." };
 
-            await NotebookFile.WritePlanAsync(PlanFile, current, ct).ConfigureAwait(false);
+            await SaveNotebookAsync(current, ct).ConfigureAwait(false);
             Orchestrator.PrepareForNewTask(request.ProjectId);
             var ticked = await Orchestrator.TickAsync(request.ProjectId, ct).ConfigureAwait(false);
             return new JsonObject
@@ -1324,7 +1320,7 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
                     }
                 }
                 if (changed)
-                    await NotebookFile.WritePlanAsync(PlanFile, current, CancellationToken.None).ConfigureAwait(false);
+                    await SaveNotebookAsync(current, CancellationToken.None).ConfigureAwait(false);
                 return 0;
             }).ConfigureAwait(false);
         }
