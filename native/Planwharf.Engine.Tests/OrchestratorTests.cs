@@ -780,7 +780,10 @@ public sealed class OrchestratorTests
             var second = orchestra.RefreshRepositoriesAsync();
             // TickAsync triggers RefreshRepositoryMetadata through OrchestratorStateCollaborators and deduplicates on the same in-flight task.
             await orchestra.TickAsync("alpha");
-            Assert.Equal(1, calls);
+            // The refresh starts on the thread pool: wait for it to reach ReadRepository (a slow CI Mac read 0 here).
+            for (var waited = 0; Volatile.Read(ref calls) == 0 && waited < 5000; waited += 10) await Task.Delay(10);
+            await Task.Delay(50);
+            Assert.Equal(1, Volatile.Read(ref calls));
 
             gate.SetResult(new RepositoryInfo(
                 CheckedAt: DateTimeOffset.UtcNow.ToString("O"),

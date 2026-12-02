@@ -540,6 +540,39 @@ public sealed class OrchestratorPullRequestsTests
     }
 
     [Fact]
+    public async Task StopPullRequestFix_while_the_worker_starts_ends_it_once_it_has_a_process()
+    {
+        var killed = new List<int>();
+        Orchestrator? orchestra = null;
+        using var world = new Harness(
+            models: new JsonArray(Model("astra", "GPT-6 Astra", "codex", "premium", cli: "gpt-6-astra")),
+            spawnWorker: info =>
+            {
+                var logPath = Text(info["logPath"]);
+                Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
+                File.WriteAllText(logPath, "working\n");
+                // The owner presses Stop before the process id is known.
+                Assert.True(orchestra!.StopPullRequestFix("alpha", 7)["ok"]!.GetValue<bool>());
+                return new JsonObject { ["pid"] = 5151 };
+            },
+            isProcessAlive: pid => !killed.Contains(pid),
+            killWorker: pid => { killed.Add(pid); return true; },
+            runCommand: (cmd, args, _) =>
+            {
+                if (cmd == "gh")
+                    return Task.FromResult(CmdOk(OpenPrView(checks: new JsonArray(new JsonObject { ["name"] = "ci", ["conclusion"] = "FAILURE" })).ToJsonString()));
+                if (cmd == "git" && args.Count > 0 && args[0] == "rev-parse")
+                    return Task.FromResult(CmdOk("abc\n"));
+                return Task.FromResult(CmdOk());
+            });
+        orchestra = world.Orchestra;
+        Assert.True((await world.Orchestra.FixPullRequestAsync("alpha", 7))["started"]!.GetValue<bool>());
+        var settled = await SettleAsync(world.Orchestra, "alpha");
+        Assert.Empty((settled["fixing"] as JsonArray)!);
+        Assert.Equal([5151], killed);
+    }
+
+    [Fact]
     public async Task StopPullRequestFix_kills_worker_sets_stopping_stage_and_skips_finish()
     {
         var alive = new HashSet<int>();
@@ -583,6 +616,8 @@ public sealed class OrchestratorPullRequestsTests
 
         var stopResult = world.Orchestra.StopPullRequestFix("alpha", 7);
         Assert.True(stopResult["ok"]!.GetValue<bool>());
+        // Stop can land while the worker is starting (a slow CI machine did): it is then ended right after it starts.
+        for (var waited = 0; killed.Count == 0 && waited < 5000; waited += 10) await Task.Delay(10);
         Assert.Equal([4242], killed);
 
         var settled = await SettleAsync(world.Orchestra, "alpha");

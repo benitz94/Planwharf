@@ -4770,6 +4770,8 @@ Orchestrator: ${turn.answer}`).join('\n\n').slice(-24000);
           worker: model, job: { kind: 'build', title: `Fix pull request #${number}`, detail: work.join('\n\n') }, slice: `Fix pull request #${number}` };
         launched = opts.spawnWorker(info);
         if (prFixes.has(key)) Object.assign(prFixes.get(key), { logPath: info.logPath, pid: launched?.pid || null });
+        // Stop pressed while the model was starting had no process to end yet: end it now.
+        if (stopped() && launched?.pid && typeof opts.killWorker === 'function') { try { opts.killWorker(launched.pid); } catch { /* the wait notices the stop anyway */ } }
         if (!launched?.pid) return done('PR_FIX_FAILED', `Pull request #${number} was not fixed: ${model.label || model.id} did not start.`);
         const limit = Date.now() + 90 * 60 * 1000;
         while (Date.now() < limit && !fs.existsSync(info.exitPath) && !stopped()) {
