@@ -181,3 +181,9 @@ test('a lead that sends finished work back twice stops the crew; accepting it en
     assert.equal(run.launches.length, launched, 'accepting starts no new work');
   } finally { await run.close(); }
 });
+
+test('every build step is told that CI on other systems, the owner test and a push are not blockers', () => {
+  const source = require('node:fs').readFileSync(require('node:path').join(__dirname, 'execution.cjs'), 'utf8');
+  assert.match(source, /What you cannot do here is not a blocker: CI on other systems .* Do not stop or report BLOCKED for them\. If your work is done and the checks you can run here pass, finish with status COMPLETE/);
+  assert.match(source, /\$\{sub\.type === 'RESEARCH' \? '' : '\\n\\n' \+ NOT_A_BLOCKER\}/);
+});
