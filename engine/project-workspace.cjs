@@ -67,6 +67,9 @@ function safeGitWorkspace(folder) {
 }
 function gitEnvironment(inherited = process.env) {
   const env = Object.fromEntries(Object.entries(inherited).filter(([key]) => !key.toUpperCase().startsWith('GIT_')));
-  return { ...env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null', GIT_TERMINAL_PROMPT: '0' };
+  // core.longpaths: on Windows a part's copy of the folder lives deep in the data folder, and its files passed the
+  // 260-character limit ("Filename too long"), leaving copies git could neither finish nor remove.
+  return { ...env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null', GIT_TERMINAL_PROMPT: '0',
+    GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.longpaths', GIT_CONFIG_VALUE_0: 'true' };
 }
 module.exports = { linkedWorkspace, within, requireWorkerWorkspace, safeGitWorkspace, gitEnvironment };

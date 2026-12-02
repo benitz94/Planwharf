@@ -184,10 +184,13 @@ public sealed class ProjectWorkspaceTests : IDisposable
         Assert.Equal("1", env["GIT_CONFIG_NOSYSTEM"]);
         Assert.Equal(OperatingSystem.IsWindows() ? "NUL" : "/dev/null", env["GIT_CONFIG_GLOBAL"]);
         Assert.Equal("0", env["GIT_TERMINAL_PROMPT"]);
+        Assert.Equal("core.longpaths", env["GIT_CONFIG_KEY_0"]);
+        Assert.Equal("true", env["GIT_CONFIG_VALUE_0"]);
+        Assert.Equal("1", env["GIT_CONFIG_COUNT"]);
         Assert.False(env.ContainsKey("GIT_DIR"));
         Assert.False(env.ContainsKey("Git_Config_Count"));
         Assert.False(env.ContainsKey("git_author_name"));
-        Assert.Equal(6, env.Count);
+        Assert.Equal(9, env.Count);
     }
 
     [Fact]

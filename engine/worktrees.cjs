@@ -106,7 +106,12 @@ function cleanup({ folder, dir, projectId, megaId, parts, discardBranches = fals
       // Completion keeps uncommitted work for the owner. Drop this work removes it.
       if (dirty && !discardBranches) throw new Error(`Worktree has recoverable changes: ${destination}`);
       if (dirty === null) { fs.rmSync(destination, { recursive: true, force: true }); git(folder, ['worktree', 'prune']); }
-      else git(folder, discardBranches ? ['worktree', 'remove', '--force', '--force', destination] : ['worktree', 'remove', destination]);
+      else if (!discardBranches) git(folder, ['worktree', 'remove', destination]);
+      else {
+        // Drop this work: if git cannot remove the copy (a path too long for Windows), remove the folder itself.
+        try { git(folder, ['worktree', 'remove', '--force', '--force', destination]); }
+        catch { fs.rmSync(destination, { recursive: true, force: true }); git(folder, ['worktree', 'prune']); }
+      }
     } else git(folder, ['worktree', 'prune']);
     try { git(folder, ['branch', discardBranches ? '-D' : '-d', part.branch]); }
     catch (error) {

@@ -67,6 +67,11 @@ public static class ProjectWorkspace
         env["GIT_CONFIG_NOSYSTEM"] = "1";
         env["GIT_CONFIG_GLOBAL"] = OperatingSystem.IsWindows() ? "NUL" : "/dev/null";
         env["GIT_TERMINAL_PROMPT"] = "0";
+        // core.longpaths: on Windows a part's copy of the folder lives deep in the data folder, and its files passed
+        // the 260-character limit ("Filename too long"), leaving copies git could neither finish nor remove.
+        env["GIT_CONFIG_COUNT"] = "1";
+        env["GIT_CONFIG_KEY_0"] = "core.longpaths";
+        env["GIT_CONFIG_VALUE_0"] = "true";
         return env;
     }
 

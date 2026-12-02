@@ -30,6 +30,9 @@ public sealed class ProcessPlanGit : IPlanGit
             info.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
             info.Environment["GIT_CONFIG_GLOBAL"] = OperatingSystem.IsWindows() ? "NUL" : "/dev/null";
             info.Environment["GIT_TERMINAL_PROMPT"] = "0";
+            info.Environment["GIT_CONFIG_COUNT"] = "1";
+            info.Environment["GIT_CONFIG_KEY_0"] = "core.longpaths";
+            info.Environment["GIT_CONFIG_VALUE_0"] = "true";
             foreach (var arg in args) info.ArgumentList.Add(arg);
             using var process = Process.Start(info);
             if (process is null) return new(false, Error: "git did not start");
