@@ -2696,7 +2696,7 @@ public sealed class OrchestratorState
             .ToArray() ?? [];
     }
 
-    private static string ClipSummary(string value)
+    internal static string ClipSummary(string value)
     {
         if (value.Length <= 600) return value;
         var decisions = value.Split(["\r\n", "\n"], StringSplitOptions.None)
@@ -2883,13 +2883,14 @@ public sealed class OrchestratorState
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return ""; }
     }
 
-    private static string ResearchTail(string? path)
+    internal static string TailLog(string? path, int maxChars = 1600)
     {
         if (string.IsNullOrWhiteSpace(path)) return "";
         try
         {
+            var max = Math.Max(200, maxChars);
             var raw = File.ReadAllText(path, Encoding.UTF8);
-            return raw[Math.Max(0, raw.Length - 1600)..].Replace("\r", "", StringComparison.Ordinal).Trim();
+            return raw[Math.Max(0, raw.Length - max)..].Replace("\r", "", StringComparison.Ordinal).Trim();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return ""; }
     }
@@ -2909,7 +2910,7 @@ public sealed class OrchestratorState
                 record["folder"] = Execution.Truthy(part?["folder"]) ? part!["folder"]!.DeepClone() : null;
                 if (Execution.Truthy(part?["sessionId"])) record["sessionId"] = part!["sessionId"]!.DeepClone();
                 record["logPath"] = Execution.Truthy(part?["logPath"]) ? part!["logPath"]!.DeepClone() : null;
-                record["workerTail"] = part is not null ? ResearchTail(StringOrNull(part["logPath"])) : "";
+                record["workerTail"] = part is not null ? TailLog(StringOrNull(part["logPath"])) : "";
                 var megaTaskId = StringOrNull(record["megaTaskId"]);
                 var result = !string.IsNullOrEmpty(megaTaskId)
                     ? execResults.LastOrDefault(r => StringOrNull(r["megaTaskId"]) == megaTaskId)
@@ -2926,7 +2927,7 @@ public sealed class OrchestratorState
                 ? _collaborators.IsProcessAlive(pid.Value.ToString(System.Globalization.CultureInfo.InvariantCulture))
                 : StringOrNull(record["status"]) == "watching");
             record["alive"] = alive;
-            var tail = ResearchTail(StringOrNull(record["logPath"]));
+            var tail = TailLog(StringOrNull(record["logPath"]));
             if (tail != StringOrNull(record["workerTail"])) record["updatedAt"] = _now();
             record["workerTail"] = tail;
             record["activity"] = Activity.InterpretActivity(tail, null, alive);

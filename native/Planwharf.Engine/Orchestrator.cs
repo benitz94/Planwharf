@@ -187,6 +187,7 @@ public sealed partial class Orchestrator
     readonly Dictionary<string, string> _activeLeadInvocations = new(StringComparer.Ordinal);
     readonly Dictionary<string, Task> _repositoryPending = new(StringComparer.Ordinal);
     readonly object _repositoryLock = new();
+    readonly object _catalogGate = new();
 
     // Per-project isolation. A project's context, ask token and gate are its own: cancelling or
     // serialising one project never reaches another, and different projects run fully in parallel.
@@ -221,6 +222,33 @@ public sealed partial class Orchestrator
     public InvocationLedger? Ledger => _ledger;
     public JsonArray ModelCatalog => _models;
     public JsonArray ProviderDefinitions => _providerDefinitions;
+
+    public JsonArray SnapshotModelCatalog()
+    {
+        lock (_catalogGate) return (JsonArray)_models.DeepClone();
+    }
+
+    public JsonArray SnapshotProviderDefinitions()
+    {
+        lock (_catalogGate) return (JsonArray)_providerDefinitions.DeepClone();
+    }
+
+    public void SyncCatalogModels(IEnumerable<JsonObject> models)
+    {
+        ArgumentNullException.ThrowIfNull(models);
+        lock (_catalogGate)
+        {
+            var known = new HashSet<string>(
+                _models.OfType<JsonObject>().Select(m => Text(m["id"])),
+                StringComparer.Ordinal);
+            foreach (var model in models)
+            {
+                var id = Text(model["id"]);
+                if (!string.IsNullOrEmpty(id) && known.Add(id))
+                    _models.Add((JsonNode)model.DeepClone());
+            }
+        }
+    }
     public JsonArray PlansLive => _plansLive;
     public ConcurrentDictionary<string, JsonObject> ThinkingByKey => _thinkingByKey;
     public ConcurrentDictionary<string, JsonObject> PullRequestFixes => _pullRequestFixes;
@@ -496,9 +524,9 @@ public sealed partial class Orchestrator
         var scope = string.IsNullOrEmpty(projectId) ? CurrentProjectId : projectId;
         return new TeamRosterContext
         {
-            Models = _models,
+            Models = SnapshotModelCatalog(),
             Store = Store,
-            ProviderDefinitions = _providerDefinitions,
+            ProviderDefinitions = SnapshotProviderDefinitions(),
             PlansLive = _plansLive,
             CurrentProjectId = () => scope ?? "",
             Now = _now,
@@ -1066,7 +1094,8 @@ public sealed partial class Orchestrator
             var plansLive = _plansLive;
             var plans = plansLive.OfType<JsonObject>().Select(item => (JsonObject)item.DeepClone()).ToArray();
             var rosterRows = RosterRows();
-            var providerDefs = _providerDefinitions.OfType<JsonObject>().ToList();
+            var catalogModels = SnapshotModelCatalog();
+            var providerDefs = SnapshotProviderDefinitions().OfType<JsonObject>().ToList();
             var planObjs = plansLive.OfType<JsonObject>().ToList();
 
             var providers = ProviderCatalog.ProviderViews(providerDefs, rosterRows, planObjs, Store);
@@ -1074,7 +1103,7 @@ public sealed partial class Orchestrator
             {
                 var providerId = Text(provider["id"]);
                 var definition = providerDefs.FirstOrDefault(item => Text(item["id"]) == providerId) ?? provider;
-                var (policy, source) = ProviderPolicy.GetPolicyAndSource(definition, _models, Store);
+                var (policy, source) = ProviderPolicy.GetPolicyAndSource(definition, catalogModels, Store);
                 var effective = new JsonObject
                 {
                     ["minRemainingPercent"] = policy["minRemainingPercent"]?.DeepClone(),

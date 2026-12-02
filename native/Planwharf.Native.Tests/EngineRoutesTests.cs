@@ -1308,6 +1308,108 @@ public sealed class EngineRoutesTests
         }
     }
 
+    [Fact]
+    public async Task App_updates_check_coalesces_concurrent_calls_handles_cancellation_and_installs_with_zero_active_tasks()
+    {
+        var appRoot = Path.Combine(Path.GetTempPath(), "pw-updates-conc-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(appRoot);
+        using var world = new World { AppVersion = "v1.0.0", AppRoot = appRoot };
+        world.WriteNotebook(running: false);
+
+        var releaseTcs = new TaskCompletionSource<NativeRelease?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checkStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checkCalls = 0;
+
+        try
+        {
+            EngineRoutes.UpdateCheck.Value = _ =>
+            {
+                Interlocked.Increment(ref checkCalls);
+                checkStarted.TrySetResult();
+                return releaseTcs.Task;
+            };
+
+            using var cancelledCaller = new CancellationTokenSource();
+            var cancelledTask = world.Send("POST", "/api/app/updates/check", "{}", cancelledCaller.Token);
+            var concurrentTasks = Enumerable.Range(0, 8)
+                .Select(_ => Task.Run(() => world.Send("POST", "/api/app/updates/check", "{}")))
+                .ToArray();
+
+            await checkStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            cancelledCaller.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelledTask);
+
+            releaseTcs.SetResult(new NativeRelease(
+                "v1.2.0",
+                "https://github.com/benitz94/Planwharf/releases/tag/v1.2.0",
+                "asset.zip",
+                "https://github.com/benitz94/Planwharf/releases/download/v1.2.0/asset.zip",
+                new string('0', 64)));
+
+            var replies = await Task.WhenAll(concurrentTasks);
+            Assert.Equal(1, Volatile.Read(ref checkCalls));
+            foreach (var reply in replies)
+            {
+                Assert.Equal(200, reply.StatusCode);
+                var body = JsonNode.Parse(reply.Body)!.AsObject();
+                Assert.Equal("available", body["state"]!.GetValue<string>());
+                Assert.Equal(0, body["activeTasks"]!.GetValue<int>());
+            }
+
+            // With zero active tasks, install does not ask for running-work confirmation.
+            var install = await world.Send("POST", "/api/app/updates/install", "{}");
+            Assert.Equal(409, install.StatusCode);
+            Assert.DoesNotContain("requiresConfirmation", install.Body, StringComparison.Ordinal);
+            Assert.Contains("NativeUpdater", install.Body, StringComparison.Ordinal);
+        }
+        finally
+        {
+            EngineRoutes.UpdateCheck.Value = null;
+            try { Directory.Delete(appRoot, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task Open_handles_missing_github_missing_folder_valid_url_and_missing_static_file_404()
+    {
+        var appRoot = Path.Combine(Path.GetTempPath(), "pw-static-miss-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(appRoot);
+        File.WriteAllText(Path.Combine(appRoot, "chat.html"), "<html>ok</html>");
+        using var world = new World { AppRoot = appRoot };
+        (string Kind, string Target)? opened = null;
+        EngineRoutes.OpenTarget.Value = (kind, target) => opened = (kind, target);
+
+        try
+        {
+            world.WriteNotebook(running: false);
+
+            var noGithub = await world.Send("POST", "/api/open", """{"projectId":"alpha","target":"github"}""");
+            Assert.Equal(400, noGithub.StatusCode);
+            Assert.Contains("No GitHub", noGithub.Body, StringComparison.Ordinal);
+
+            var doc = JsonNode.Parse(File.ReadAllText(world.PlanFile))!.AsObject();
+            doc["projects"]![0]!["project"]!["github"] = "https://github.com/owner/repo";
+            doc["projects"]![0]!["project"]!["folder"] = Path.Combine(world.Dir, "missing-folder");
+            File.WriteAllText(world.PlanFile, doc.ToJsonString());
+
+            var validUrl = await world.Send("POST", "/api/open", """{"projectId":"alpha","target":"github"}""");
+            Assert.Equal(200, validUrl.StatusCode);
+            Assert.Equal(("url", "https://github.com/owner/repo"), opened);
+
+            var badFolder = await world.Send("POST", "/api/open", """{"projectId":"alpha","target":"folder"}""");
+            Assert.Equal(400, badFolder.StatusCode);
+
+            Assert.Equal(200, (await world.Send("GET", "/")).StatusCode);
+            Assert.Equal(404, (await world.Send("GET", "/work-summary.js")).StatusCode);
+            Assert.Equal(404, (await world.Send("GET", "/unknown-file.txt")).StatusCode);
+        }
+        finally
+        {
+            EngineRoutes.OpenTarget.Value = null;
+            try { Directory.Delete(appRoot, true); } catch { }
+        }
+    }
+
     sealed class World : IEngineServices, IDisposable
     {
         readonly SemaphoreSlim _gate = new(1, 1);
@@ -1463,8 +1565,8 @@ public sealed class EngineRoutesTests
             File.WriteAllText(PlanFile, notebook.ToJsonString());
         }
 
-        public Task<EngineReply> Send(string method, string path, string? body = null)
-            => EngineRoutes.DispatchAsync(new EngineRequest(method, path, body), this);
+        public Task<EngineReply> Send(string method, string path, string? body = null, CancellationToken cancellationToken = default)
+            => EngineRoutes.DispatchAsync(new EngineRequest(method, path, body), this, cancellationToken);
 
         NotebookPlan? _override;
 

@@ -20,21 +20,24 @@ public sealed partial class Orchestrator
         if (string.IsNullOrWhiteSpace(projectId) || number <= 0)
             return PullRequestError("Pull request number required.");
 
-        var row = EntryRow(projectId);
-        var execution = Store["execution"] as JsonObject;
-        var megas = (execution?["megaTasks"] as JsonArray ?? [])
-            .OfType<JsonObject>()
-            .Where(item => PullRequestText(item["projectId"]) == projectId)
-            .ToList();
-        var currentId = PullRequestText(row["megaTaskId"]);
-        var mega = megas.FirstOrDefault(item => PullRequestText(item["id"]) == currentId)
-            ?? megas.OrderByDescending(item => PullRequestText(item["createdAt"]), StringComparer.Ordinal).FirstOrDefault();
-        if (mega is null) return PullRequestError("No work to attach.");
+        lock (_pullRequestStoreLock)
+        {
+            var row = EntryRow(projectId);
+            var execution = Store["execution"] as JsonObject;
+            var megas = (execution?["megaTasks"] as JsonArray ?? [])
+                .OfType<JsonObject>()
+                .Where(item => PullRequestText(item["projectId"]) == projectId)
+                .ToList();
+            var currentId = PullRequestText(row["megaTaskId"]);
+            var mega = megas.FirstOrDefault(item => PullRequestText(item["id"]) == currentId)
+                ?? megas.OrderByDescending(item => PullRequestText(item["createdAt"]), StringComparer.Ordinal).FirstOrDefault();
+            if (mega is null) return PullRequestError("No work to attach.");
 
-        mega["pullRequest"] = number;
-        if (!string.IsNullOrEmpty(url)) mega["pullRequestUrl"] = url[..Math.Min(300, url.Length)];
-        Persist();
-        return new JsonObject { ["ok"] = true, ["megaTaskId"] = mega["id"]?.DeepClone(), ["number"] = number };
+            mega["pullRequest"] = number;
+            if (!string.IsNullOrEmpty(url)) mega["pullRequestUrl"] = url[..Math.Min(300, url.Length)];
+            Persist();
+            return new JsonObject { ["ok"] = true, ["megaTaskId"] = mega["id"]?.DeepClone(), ["number"] = number };
+        }
     }
 
     /// <summary>Returns the panel's project-scoped pull-request work, history, and active fixes.</summary>
@@ -93,12 +96,16 @@ public sealed partial class Orchestrator
         foreach (var pair in PullRequestFixes.Where(pair => pair.Key.StartsWith(projectId + "#", StringComparison.Ordinal)))
         {
             var value = pair.Value;
+            var logPath = PullRequestText(value["logPath"]);
+            var activity = !string.IsNullOrEmpty(logPath)
+                ? OrchestratorState.ClipSummary(Activity.InterpretActivity(OrchestratorState.TailLog(logPath, 8000), null, true) ?? "")
+                : "";
             fixing.Add((JsonNode)new JsonObject
             {
                 ["number"] = int.TryParse(pair.Key[(projectId.Length + 1)..], out var number) ? number : null,
                 ["startedAt"] = value["startedAt"]?.DeepClone(), ["text"] = PullRequestText(value["text"]),
                 ["model"] = PullRequestText(value["model"]), ["stage"] = PullRequestText(value["stage"]),
-                ["activity"] = PullRequestText(value["activity"])
+                ["activity"] = activity
             });
         }
 
@@ -306,6 +313,7 @@ public sealed partial class Orchestrator
     {
         var pr = CreatePrCheck();
         var keepLocal = false;
+        var prepared = false;
         var stoppedText = $"Pull request #{number}: you stopped the fix. Nothing was pushed.";
 
         JsonObject NoteKept(JsonObject result)
@@ -344,6 +352,12 @@ public sealed partial class Orchestrator
 
         try
         {
+            if (Stopped())
+            {
+                Done("PR_FIX_FAILED", stoppedText);
+                return;
+            }
+            prepared = true;
             var fix = await pr.PrepareFix(projectFolder, number, worktree).ConfigureAwait(false);
             if (fix["ok"]?.GetValueKind() != JsonValueKind.True)
             {
@@ -504,7 +518,7 @@ public sealed partial class Orchestrator
         {
             try
             {
-                if (!keepLocal)
+                if (!keepLocal && prepared)
                 {
                     try { await pr.RemoveWorktree(projectFolder, worktree).ConfigureAwait(false); } catch { /* ignore */ }
                     var copy = Path.GetFullPath(worktree);

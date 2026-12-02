@@ -466,6 +466,153 @@ public sealed class EngineRoutesRepositoryTests
         Assert.Equal("", RunGit(world.Dir, "status", "--porcelain").Trim());
     }
 
+    [Fact]
+    public async Task Slow_push_does_not_block_concurrent_notes_write_queue()
+    {
+        using var world = new World();
+        world.AttachWork();
+        var git = TopicGit();
+        git.On(["ls-remote", "--symref", "origin", "HEAD"], 0, "ref: refs/heads/main\tHEAD\n");
+        var pushStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releasePush = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gh = new ScriptedGh();
+        gh.On(["pr", "view", "--json", "url,number"], 1, "");
+        gh.OnCreate("https://github.com/owner/repo/pull/51\n");
+
+        EngineRoutes.CommitGitCommand.Value = async (args, push) =>
+        {
+            if (args.Count > 0 && args[0] == "push")
+            {
+                pushStarted.TrySetResult();
+                await releasePush.Task.ConfigureAwait(false);
+                return new ProcessResult(0, "", "");
+            }
+            return await git.Run(args, push).ConfigureAwait(false);
+        };
+        EngineRoutes.CommitGhCommand.Value = gh.Run;
+
+        try
+        {
+            var commitTask = Commit(world, """{"projectId":"p","message":"Slow push","push":true}""");
+            await pushStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            var noteReply = await EngineRoutes.DispatchAsync(
+                new EngineRequest("POST", "/api/notes", """{"projectId":"p","action":"add","text":"Note during slow push"}"""),
+                world).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(200, noteReply.StatusCode);
+
+            releasePush.TrySetResult();
+            var commitReply = await commitTask.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(200, commitReply.StatusCode);
+            Assert.Equal(51, JsonNode.Parse(commitReply.Body)!["prNumber"]!.GetValue<int>());
+        }
+        finally
+        {
+            releasePush.TrySetResult();
+            EngineRoutes.CommitGitCommand.Value = null;
+            EngineRoutes.CommitGhCommand.Value = null;
+        }
+    }
+
+    [Fact]
+    public async Task Push_when_gh_pr_create_fails_returns_200_with_empty_prUrl_and_no_remembered_pr()
+    {
+        using var world = new World();
+        world.AttachWork();
+        var git = TopicGit();
+        git.On(["ls-remote", "--symref", "origin", "HEAD"], 0, "ref: refs/heads/main\tHEAD\n");
+        git.On(["push", "-u", "origin", "HEAD"], 0, "", push: true);
+        var gh = new ScriptedGh();
+        gh.On(["pr", "view", "--json", "url,number"], 1, "");
+        EngineRoutes.CommitGitCommand.Value = git.Run;
+        EngineRoutes.CommitGhCommand.Value = gh.Run;
+
+        try
+        {
+            var reply = await Commit(world, """{"projectId":"p","message":"Pushed without PR","push":true}""");
+            Assert.Equal(200, reply.StatusCode);
+            var body = JsonNode.Parse(reply.Body)!.AsObject();
+            Assert.True(body["ok"]!.GetValue<bool>());
+            Assert.True(body["pushed"]!.GetValue<bool>());
+            Assert.Equal("", body["prUrl"]!.GetValue<string>());
+            Assert.True(body["prNumber"] is null || body["prNumber"]!.GetValueKind() == System.Text.Json.JsonValueKind.Null);
+
+            var context = world.Orchestrator.PullRequestContext("p");
+            Assert.Empty((context["works"] as JsonArray)!);
+        }
+        finally
+        {
+            EngineRoutes.CommitGitCommand.Value = null;
+            EngineRoutes.CommitGhCommand.Value = null;
+        }
+    }
+
+    [Fact]
+    public async Task Push_GH007_retry_push_failure_returns_formatted_push_error_without_opening_pr()
+    {
+        using var world = new World();
+        var git = TopicGit();
+        git.On(["ls-remote", "--symref", "origin", "HEAD"], 0, "ref: refs/heads/main\tHEAD\n");
+        git.FailFirstPush = "remote: error: GH007: Your push would contain a private email address\n";
+        git.On(["config", "user.email", "12345+octocat@users.noreply.github.com"], 0, "");
+        git.On(["rev-list", "--reverse", "HEAD", "--not", "--remotes"], 0, "");
+        git.On(["push", "-u", "origin", "HEAD"], 1, "", "! [rejected] topic -> topic (non-fast-forward)\n", push: true);
+        var gh = new ScriptedGh();
+        gh.On(["api", "user", "--jq", "\"\\(.id)+\\(.login)@users.noreply.github.com\""], 0, "12345+octocat@users.noreply.github.com\n");
+        EngineRoutes.CommitGitCommand.Value = git.Run;
+        EngineRoutes.CommitGhCommand.Value = gh.Run;
+
+        try
+        {
+            var reply = await Commit(world, """{"projectId":"p","message":"Retry fails","push":true}""");
+            Assert.Equal(400, reply.StatusCode);
+            var error = ErrorOf(reply);
+            Assert.Contains("rejected", error, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("Push failed. The commit is saved; nothing was sent.", error, StringComparison.Ordinal);
+            Assert.Equal(2, git.PushCount);
+            Assert.DoesNotContain(gh.Calls, call => call.Count > 1 && call[0] == "pr" && call[1] == "create");
+        }
+        finally
+        {
+            EngineRoutes.CommitGitCommand.Value = null;
+            EngineRoutes.CommitGhCommand.Value = null;
+        }
+    }
+
+    [Fact]
+    public async Task Push_with_empty_megaTasks_opens_pr_from_revision_direction_without_crashing()
+    {
+        using var world = new World();
+        world.WriteNotebook(direction: "Ship empty megaTasks fallback\nExtra line");
+        var git = TopicGit(dirty: false);
+        git.On(["ls-remote", "--symref", "origin", "HEAD"], 0, "ref: refs/heads/main\tHEAD\n");
+        git.On(["push", "-u", "origin", "HEAD"], 0, "", push: true);
+        var gh = new ScriptedGh();
+        gh.On(["pr", "view", "--json", "url,number"], 1, "");
+        gh.OnCreate("https://github.com/owner/repo/pull/62\n");
+        EngineRoutes.CommitGitCommand.Value = git.Run;
+        EngineRoutes.CommitGhCommand.Value = gh.Run;
+
+        try
+        {
+            var reply = await Commit(world, """{"projectId":"p","message":"push","push":true}""");
+            Assert.Equal(200, reply.StatusCode);
+            var body = JsonNode.Parse(reply.Body)!.AsObject();
+            Assert.True(body["pushed"]!.GetValue<bool>());
+            Assert.Equal("https://github.com/owner/repo/pull/62", body["prUrl"]!.GetValue<string>());
+            Assert.Equal(62, body["prNumber"]!.GetValue<int>());
+
+            var created = gh.Calls.First(call => call.Count > 1 && call[0] == "pr" && call[1] == "create").ToList();
+            Assert.Equal("Ship empty megaTasks fallback", created[created.IndexOf("--title") + 1]);
+            Assert.Contains("## Goal\n\nShip empty megaTasks fallback", created[created.IndexOf("--body") + 1], StringComparison.Ordinal);
+        }
+        finally
+        {
+            EngineRoutes.CommitGitCommand.Value = null;
+            EngineRoutes.CommitGhCommand.Value = null;
+        }
+    }
+
     static string RunGit(string folder, params string[] args)
     {
         var start = new System.Diagnostics.ProcessStartInfo("git")

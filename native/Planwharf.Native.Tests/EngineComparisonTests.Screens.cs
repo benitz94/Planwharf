@@ -68,6 +68,8 @@ public sealed partial class EngineComparisonTests
         await pair.Call("POST", "/api/settings/phone/ollama", "{}");
         await pair.Call("GET", "/api/provider-status");
         await pair.Call("POST", "/api/skills/open", """{"program":"unknown","kind":"unknown"}""");
+        var (skill404, _) = await pair.Call("POST", "/api/skills/open", """{"cli":"unknown","what":"file"}""");
+        Assert.Equal(404, skill404.StatusCode);
         await pair.Call("POST", "/api/settings/browser", """{"kind":"invalid"}""");
         await pair.Call("POST", "/api/app/updates/check", "{}");
         await pair.Call("GET", "/api/app/updates");
@@ -77,6 +79,10 @@ public sealed partial class EngineComparisonTests
         var (nPlan, cPlan) = await CompareCallWithPlanVersion(pair.Node, pair.CSharp, pair.N, pair.C, "GET", "/api/plan", null, null);
         Assert.NotEmpty(JsonNode.Parse(nPlan.Body)!["version"]!.GetValue<string>());
         Assert.NotEmpty(JsonNode.Parse(cPlan.Body)!["version"]!.GetValue<string>());
+        await pair.Call("POST", "/api/project-home", """{"projectId":"alpha","visit":true}""");
+        var (nAfterVisit, cAfterVisit) = await CompareCallWithPlanVersion(pair.Node, pair.CSharp, pair.N, pair.C, "GET", "/api/plan", null, null);
+        Assert.Equal(JsonNode.Parse(nPlan.Body)!["version"]!.GetValue<string>(), JsonNode.Parse(nAfterVisit.Body)!["version"]!.GetValue<string>());
+        Assert.Equal(JsonNode.Parse(cPlan.Body)!["version"]!.GetValue<string>(), JsonNode.Parse(cAfterVisit.Body)!["version"]!.GetValue<string>());
         var (stale, _) = await pair.Call("POST", "/api/revisions", """{"version":"stale","projectId":"alpha","draft":{"title":"Changed","direction":"Fixture goal","state":"Ready","closed":[],"open":[]}}""");
         Assert.Equal(409, stale.StatusCode);
     }

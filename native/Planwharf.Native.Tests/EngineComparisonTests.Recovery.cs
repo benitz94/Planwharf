@@ -84,4 +84,48 @@ public sealed partial class EngineComparisonTests
             foreach (var engine in engines) Assert.Equal(["accepted", "after cancellation"], SavedNotes(engine));
         }
     }
+
+    [Fact]
+    public async Task Create_project_with_createFolder_rolls_back_created_directory_when_save_fails_then_recovers()
+    {
+        var pair = await StartScreenPair("create-rollback");
+        var engines = new IEngineConnection[] { pair.Node, pair.CSharp };
+        var nRoot = Path.Combine(DataOf(pair.Node), "projects-root");
+        var cRoot = Path.Combine(DataOf(pair.CSharp), "projects-root");
+        Directory.CreateDirectory(nRoot);
+        Directory.CreateDirectory(cRoot);
+
+        await CompareCall(pair.Node, pair.CSharp, pair.N, pair.C, "POST", "/api/settings",
+            new JsonObject { ["projectsRoot"] = nRoot }.ToJsonString(),
+            new JsonObject { ["projectsRoot"] = cRoot }.ToJsonString());
+
+        var (nPlan0, cPlan0) = await CompareCallWithPlanVersion(pair.Node, pair.CSharp, pair.N, pair.C, "GET", "/api/plan", null, null);
+        var nVer0 = JsonNode.Parse(nPlan0.Body)!["version"]!.GetValue<string>();
+        var cVer0 = JsonNode.Parse(cPlan0.Body)!["version"]!.GetValue<string>();
+        var before = engines.Select(engine => File.ReadAllBytes(Path.Combine(DataOf(engine), "plan.json"))).ToArray();
+
+        foreach (var engine in engines) Signal(engine, "fail-save");
+        var (nFail, cFail) = await CompareCallWithPlanVersion(pair.Node, pair.CSharp, pair.N, pair.C, "POST", "/api/projects",
+            new JsonObject { ["version"] = nVer0, ["project"] = new JsonObject { ["name"] = "Gamma App", ["direction"] = "Rollback test" }, ["createFolder"] = true }.ToJsonString(),
+            new JsonObject { ["version"] = cVer0, ["project"] = new JsonObject { ["name"] = "Gamma App", ["direction"] = "Rollback test" }, ["createFolder"] = true }.ToJsonString());
+        Assert.Equal(500, nFail.StatusCode);
+        Assert.Equal(500, cFail.StatusCode);
+        Assert.False(Directory.Exists(Path.Combine(nRoot, "gamma-app")));
+        Assert.False(Directory.Exists(Path.Combine(cRoot, "gamma-app")));
+
+        for (var i = 0; i < engines.Length; i++)
+        {
+            Assert.Equal(before[i], File.ReadAllBytes(Path.Combine(DataOf(engines[i]), "plan.json")));
+            Assert.Empty(Directory.GetFiles(DataOf(engines[i]), "*.tmp"));
+            File.Delete(Path.Combine(DataOf(engines[i]), "fail-save"));
+        }
+
+        var (nOk, cOk) = await CompareCallWithPlanVersion(pair.Node, pair.CSharp, pair.N, pair.C, "POST", "/api/projects",
+            new JsonObject { ["version"] = nVer0, ["project"] = new JsonObject { ["name"] = "Gamma App", ["direction"] = "Rollback test" }, ["createFolder"] = true }.ToJsonString(),
+            new JsonObject { ["version"] = cVer0, ["project"] = new JsonObject { ["name"] = "Gamma App", ["direction"] = "Rollback test" }, ["createFolder"] = true }.ToJsonString());
+        Assert.Equal(201, nOk.StatusCode);
+        Assert.Equal(201, cOk.StatusCode);
+        Assert.True(Directory.Exists(Path.Combine(nRoot, "gamma-app")));
+        Assert.True(Directory.Exists(Path.Combine(cRoot, "gamma-app")));
+    }
 }

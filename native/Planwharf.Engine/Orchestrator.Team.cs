@@ -13,10 +13,10 @@ public sealed partial class Orchestrator
     static bool TeamBool(JsonNode? node) => node?.GetValueKind() == System.Text.Json.JsonValueKind.True;
 
     bool TeamHasModel(string? id)
-        => !string.IsNullOrWhiteSpace(id) && ModelCatalog.OfType<JsonObject>().Any(item => TeamText(item["id"]) == id);
+        => !string.IsNullOrWhiteSpace(id) && SnapshotModelCatalog().OfType<JsonObject>().Any(item => TeamText(item["id"]) == id);
 
     bool TeamHasProvider(string? id)
-        => !string.IsNullOrWhiteSpace(id) && ProviderDefinitions.OfType<JsonObject>().Any(item => TeamText(item["id"]) == id);
+        => !string.IsNullOrWhiteSpace(id) && SnapshotProviderDefinitions().OfType<JsonObject>().Any(item => TeamText(item["id"]) == id);
 
     TeamRosterContext TeamContext(string? projectId = null)
         => RosterContext(projectId) with { Persist = null };
@@ -135,12 +135,12 @@ public sealed partial class Orchestrator
 
     public Task<JsonObject> SetProviderPolicyAsync(string id, JsonObject input)
     {
-        var provider = ProviderDefinitions.OfType<JsonObject>().FirstOrDefault(item => TeamText(item["id"]) == id);
+        var provider = SnapshotProviderDefinitions().OfType<JsonObject>().FirstOrDefault(item => TeamText(item["id"]) == id);
         if (provider is null) return Task.FromResult(TeamError("Provider not present."));
         try
         {
             var saved = TeamObject(Store, "providerPolicies");
-            var current = saved[id] as JsonObject ?? ProviderPolicy.GetPolicyAndSource(provider, ModelCatalog, Store).Policy;
+            var current = saved[id] as JsonObject ?? ProviderPolicy.GetPolicyAndSource(provider, SnapshotModelCatalog(), Store).Policy;
             var policy = ProviderPolicy.ValidateProviderPolicy(TeamMerge(current, input));
             var fallback = TeamText(policy["fallbackProviderId"]);
             if (!string.IsNullOrEmpty(fallback) && fallback != "@automatic" &&
@@ -179,7 +179,7 @@ public sealed partial class Orchestrator
     public Task<JsonObject> SetCatalogSettingsAsync(JsonObject input)
     {
         var providerId = TeamText(input["providerId"]);
-        var provider = ProviderDefinitions.OfType<JsonObject>().FirstOrDefault(item => TeamText(item["id"]) == providerId);
+        var provider = SnapshotProviderDefinitions().OfType<JsonObject>().FirstOrDefault(item => TeamText(item["id"]) == providerId);
         if (provider is null) return Task.FromResult(TeamError("Provider not present."));
         var providerEnabled = TeamObject(Store, "providerEnabled");
         var visibility = TeamObject(Store, "catalogVisibility");
@@ -217,10 +217,13 @@ public sealed partial class Orchestrator
     {
         ArgumentNullException.ThrowIfNull(provider);
         ArgumentNullException.ThrowIfNull(models);
-        ProviderDefinitions.Add((JsonNode)provider.DeepClone());
-        foreach (var model in models)
-            if (model is not null)
-                ModelCatalog.Add((JsonNode)model.DeepClone());
+        lock (_catalogGate)
+        {
+            ProviderDefinitions.Add((JsonNode)provider.DeepClone());
+            foreach (var model in models)
+                if (model is not null)
+                    ModelCatalog.Add((JsonNode)model.DeepClone());
+        }
     }
 
     public async Task<JsonObject> SetSavingModeAsync(string projectId, string mode, CancellationToken cancellationToken = default)
@@ -288,7 +291,7 @@ public sealed partial class Orchestrator
 
     public void InvalidateAccountCache(string providerId)
     {
-        var provider = ProviderDefinitions.OfType<JsonObject>().FirstOrDefault(item => TeamText(item["id"]) == providerId);
+        var provider = SnapshotProviderDefinitions().OfType<JsonObject>().FirstOrDefault(item => TeamText(item["id"]) == providerId);
         if (provider is null) return;
         var poolId = TeamText(provider["quotaPoolId"]);
         _plansAtMs = 0;
