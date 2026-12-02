@@ -1016,6 +1016,10 @@ public sealed partial class ExecutionBridge
         return string.Join("\n", lines) + "\n\n";
     }
 
+    // A finished step that stops for evidence no worker can make here sends the work round again (job 54 part 3,
+    // 2 December 2026: an hour of work reported BLOCKED only for CI on other systems).
+    const string NotABlocker = "What you cannot do here is not a blocker: CI on other systems (the Windows, macOS and Linux runs on GitHub), a test the owner runs by hand, a push, a pull request or a merge. Do not stop or report BLOCKED for them. If your work is done and the checks you can run here pass, finish with status COMPLETE and list them in your summary under \"For the owner to check:\".";
+
     void Launch(JsonObject item, JsonObject job, JsonObject mega, JsonObject sub)
     {
         var projectId = Execution.Text(mega["projectId"]); var megaId = Execution.Text(mega["id"]);
@@ -1130,7 +1134,7 @@ public sealed partial class ExecutionBridge
             : "";
         if (scope.Length > 0 && sub["scopeViolation"] is JsonArray { Count: > 0 } violations)
             scope += $"\nLast time this part was stopped for changing files outside its scope: {string.Join(", ", violations.Select(Execution.Text))}. Do not touch them: if the work needs them, say so in your result and stop.";
-        var detail = TakeoverText(sub) + $"{(job.ContainsKey("detail") ? job["detail"]?.ToString() ?? "null" : "undefined")}\n\nSubTask: {(sub.ContainsKey("detail") ? sub["detail"]?.ToString() ?? "null" : "undefined")}{scope}\n\n" +
+        var detail = TakeoverText(sub) + $"{(job.ContainsKey("detail") ? job["detail"]?.ToString() ?? "null" : "undefined")}\n\nSubTask: {(sub.ContainsKey("detail") ? sub["detail"]?.ToString() ?? "null" : "undefined")}{scope}{(research ? "" : "\n\n" + NotABlocker)}\n\n" +
             (research ? $"Source project (read only for research): {projectFolder ?? "null"}" : $"Project folder (work here): {folder ?? "null"}") +
             "\n\nDurable handoff:\n" + handoff.ToJsonString(Execution.Json);
         var request = (JsonObject)part.DeepClone();
