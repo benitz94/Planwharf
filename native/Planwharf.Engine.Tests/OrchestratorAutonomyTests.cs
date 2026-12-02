@@ -74,3 +74,49 @@ public sealed class OrchestratorAutonomyTests
         finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
     }
 }
+
+public sealed class OrchestratorReviewLoopAnswerTests
+{
+    static string Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : "";
+
+    [Fact]
+    public async Task Accepting_a_review_loop_decision_ends_the_work_as_the_goal_reached()
+    {
+        var dir = Path.Combine(ScenarioParityTests.RealRootForTests(Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar)), "planwharf-review-loop-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var root = Orchestrator.Create(new OrchestratorOptions
+            {
+                Dir = dir,
+                SessionId = "auto-session",
+                Attempts = AttemptEngine.Create(Path.Combine(dir, "attempts")),
+                ReadPlan = _ => Task.FromResult(new NotebookPlan([
+                    new NotebookProject("a", "A", dir, Revisions: [new NotebookRevision("Build")])])),
+                Now = () => "2026-01-01T00:00:00.000Z",
+                IsProcessAlive = _ => false,
+                KillWorker = _ => false,
+                SpawnWorker = _ => new JsonObject()
+            });
+            Assert.True((await root.SetAutonomyAsync("a", true))["ok"]!.GetValue<bool>());
+            var settings = (JsonObject)root.Store["autonomy"]!["a"]!;
+            settings["stopReason"] = "REVIEW_LOOP";
+            if (root.Store["execution"] is not JsonObject execution) { execution = new JsonObject(); root.Store["execution"] = execution; }
+            if (execution["decisions"] is not JsonArray decisions) { decisions = new JsonArray(); execution["decisions"] = decisions; }
+            decisions.Add((JsonNode)new JsonObject
+            {
+                ["id"] = "review-loop-MT-1", ["kind"] = "no-progress", ["projectId"] = "a", ["megaTaskId"] = "MT-1",
+                ["breaks"] = true, ["at"] = "2026-01-01T00:00:00.000Z", ["answer"] = "",
+                ["text"] = "The crew finished two works in a row and the lead sent each back as not done.",
+                ["suggestion"] = "Accept the work as it is"
+            });
+
+            var answered = root.AnswerDecision("a", "review-loop-MT-1", "Accept the work as it is");
+            Assert.True(answered["ok"]!.GetValue<bool>(), answered.ToJsonString());
+            var after = (JsonObject)root.Store["autonomy"]!["a"]!;
+            Assert.Equal("GOAL_REACHED", Text(after["stopReason"]));
+            Assert.Null(after["preparing"]);
+        }
+        finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
+    }
+}
