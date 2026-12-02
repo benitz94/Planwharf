@@ -454,6 +454,11 @@ public sealed partial class Orchestrator
                     Done("PR_FIX_FAILED", $"Pull request #{number} was not fixed: {modelLabel} did not start.");
                     return;
                 }
+                // Stop pressed while the model was starting had no process to end yet: end it now.
+                if (Stopped() && Options.KillWorker is not null)
+                {
+                    try { Options.KillWorker(launchedPid!.Value); } catch { /* the wait notices the stop anyway */ }
+                }
 
                 await WaitForPullRequestWorkerAsync(PullRequestText(info["exitPath"]), launchedPid!.Value, Stopped, stopCts.Token).ConfigureAwait(false);
 
