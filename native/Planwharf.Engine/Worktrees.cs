@@ -186,8 +186,17 @@ public sealed class Worktrees
                     if (Directory.Exists(destination)) Directory.Delete(destination, recursive: true); else File.Delete(destination);
                     Git(folder, "worktree", "prune");
                 }
-                else if (discardBranches) Git(folder, "worktree", "remove", "--force", "--force", destination);
-                else Git(folder, "worktree", "remove", destination);
+                else if (!discardBranches) Git(folder, "worktree", "remove", destination);
+                else
+                {
+                    // Drop this work: if git cannot remove the copy (a path too long for Windows), remove the folder itself.
+                    try { Git(folder, "worktree", "remove", "--force", "--force", destination); }
+                    catch (InvalidOperationException)
+                    {
+                        if (Directory.Exists(destination)) Directory.Delete(destination, recursive: true);
+                        Git(folder, "worktree", "prune");
+                    }
+                }
             }
             else Git(folder, "worktree", "prune");
             try { Git(folder, "branch", discardBranches ? "-D" : "-d", part.Branch); }

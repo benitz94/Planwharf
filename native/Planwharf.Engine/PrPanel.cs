@@ -104,6 +104,9 @@ public static class PrPanel
             start.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
             start.Environment["GIT_CONFIG_GLOBAL"] = OperatingSystem.IsWindows() ? "NUL" : "/dev/null";
             start.Environment["GIT_TERMINAL_PROMPT"] = "0";
+            start.Environment["GIT_CONFIG_COUNT"] = "1";
+            start.Environment["GIT_CONFIG_KEY_0"] = "core.longpaths";
+            start.Environment["GIT_CONFIG_VALUE_0"] = "true";
         }
         try
         {

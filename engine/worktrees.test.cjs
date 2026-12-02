@@ -608,3 +608,12 @@ test('a worktree removed before integration is handed over and can still be merg
   assert.equal(git(f.folder, 'branch', '--list', 'feat/work--part-*'), '');
   assert.equal(git(f.folder, 'status', '--porcelain'), '');
 });
+
+test('git runs with long paths allowed, so deep part copies work on Windows', () => {
+  // Owner, 2 December 2026: Drop this work failed with "Filename too long" in a part copy under AppData.
+  const env = require('./project-workspace.cjs').gitEnvironment({ ...process.env, GIT_CONFIG_COUNT: '9' });
+  assert.equal(env.GIT_CONFIG_COUNT, '1');
+  assert.equal(env.GIT_CONFIG_KEY_0, 'core.longpaths');
+  assert.equal(env.GIT_CONFIG_VALUE_0, 'true');
+  assert.equal(spawnSync('git', ['config', '--get', 'core.longpaths'], { encoding: 'utf8', env }).stdout.trim(), 'true');
+});
