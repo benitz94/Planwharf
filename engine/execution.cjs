@@ -8,6 +8,9 @@ const scopeText = (sub, isolated = false) => Array.isArray(sub.scope) && sub.sco
   ? `\n\nYour scope: change only these files or folders, relative to ${isolated ? 'this worker folder' : 'the project folder'}: ${sub.scope.join(', ')}. ${isolated ? 'Other workers have their own folders.' : 'Other workers are changing other files in this folder at the same time.'} A change outside your scope stops your part. Tests or checks that fail outside your scope are not yours to fix: if your own work is done and its tests pass, finish with status COMPLETE and list those failures in your summary under "Outside my scope:"; the part that wires the work together, or Verify, fixes them.`
     + (Array.isArray(sub.scopeViolation) && sub.scopeViolation.length ? `\nLast time this part was stopped for changing files outside its scope: ${sub.scopeViolation.join(', ')}. Do not touch them: if the work needs them, say so in your result and stop.` : '')
   : '';
+// A finished step that stops for evidence no worker can make here sends the work round again (job 54 part 3,
+// 2 December 2026: an hour of work reported BLOCKED only for CI on other systems).
+const NOT_A_BLOCKER = 'What you cannot do here is not a blocker: CI on other systems (the Windows, macOS and Linux runs on GitHub), a test the owner runs by hand, a push, a pull request or a merge. Do not stop or report BLOCKED for them. If your work is done and the checks you can run here pass, finish with status COMPLETE and list them in your summary under "For the owner to check:".';
 const slash = file => String(file).replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
 const inScope = (file, scope) => scope.some(entry => file === entry || file.startsWith(entry + '/'));
 // Files that differ from the last commit, as git lists them (renames count by their new name).
@@ -578,7 +581,7 @@ function createExecutionBridge(options) {
     try {
       const handoff = { megaTask: mega, subTasks: subtasks(mega), results: data.results.filter(result => result.megaTaskId === mega.id), checkpoint: data.checkpoints.find(cp => cp.id === mega.currentCheckpointId), notes: (item.home?.notes || []).filter(note => note.aiRelevant === true) };
       const launched = spawnWorker({ ...part, linkedFolder: item.project.folder, projectId: mega.projectId, worker, ...identity(mega, sub, attemptId), job: { title: sub.title, kind: sub.type === 'RESEARCH' ? 'research' : sub.type === 'AUDIT' ? 'audit' : job.kind,
-        detail: `${takeoverText(sub)}${job.detail}\n\nSubTask: ${sub.detail}${scopeText(sub, Boolean(worktree))}\n\n${sub.type === 'RESEARCH' ? `Source project (read only for research): ${item.project.folder}` : `Project folder (work here): ${folder}`}\n\nDurable handoff:\n${JSON.stringify(handoff)}` } });
+        detail: `${takeoverText(sub)}${job.detail}\n\nSubTask: ${sub.detail}${scopeText(sub, Boolean(worktree))}${sub.type === 'RESEARCH' ? '' : '\n\n' + NOT_A_BLOCKER}\n\n${sub.type === 'RESEARCH' ? `Source project (read only for research): ${item.project.folder}` : `Project folder (work here): ${folder}`}\n\nDurable handoff:\n${JSON.stringify(handoff)}` } });
       if (!Number.isInteger(launched?.pid) || launched.pid <= 0) throw new Error('Worker did not start.');
       Object.assign(part, { pid: launched.pid, alive: true, observedAlive: true, logPath: launched.logPath || part.logPath });
       row.workerPid = part.pid; row.workerLog = part.logPath;
