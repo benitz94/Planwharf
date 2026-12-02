@@ -80,7 +80,11 @@ public sealed class App : Application
             connection = EngineFactory.Create(preference);
             remember(connection);
             ActiveEngine = EngineChoice.Normalize(preference);
-            await connection.StartAsync(Version, TimeSpan.FromSeconds(60));
+            var starting = connection.StartAsync(Version, TimeSpan.FromSeconds(60));
+            // A start that never ends must not leave the window on "Starting Planwharf" with nothing to read.
+            if (await Task.WhenAny(starting, Task.Delay(TimeSpan.FromSeconds(90))) != starting)
+                window.ShowError(Planwharf.Engine.Strings.T("The engine has not started after 90 seconds. Its diary is native-csharp.log in the Planwharf data folder."));
+            await starting;
             window.Connect(new PlanwharfApi(connection));
         }
         catch (Exception error)

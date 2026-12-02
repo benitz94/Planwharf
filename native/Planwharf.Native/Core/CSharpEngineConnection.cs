@@ -107,24 +107,38 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
         PlanFile = Path.Combine(DataFolder, "plan.json");
         AttemptsFolder = Path.Combine(DataFolder, ".attempts-plan");
         Directory.CreateDirectory(DataFolder);
-        CopyStarterNotebook();
-        if (!File.Exists(PlanFile)) throw new InvalidOperationException(Strings.T("Planwharf could not start"));
-        Directory.CreateDirectory(AttemptsFolder);
-        await AcquireOwnershipAsync(timeout, ct).ConfigureAwait(false);
+        _logFile = Path.Combine(DataFolder, "native-csharp.log");
+        var clock = Stopwatch.StartNew();
+        Log($"start {version} data={DataFolder} app={AppRoot ?? "(none)"}");
         try
         {
-            _orchestrator = CreateOrchestrator();
-            _phoneNotifier = CreatePhoneNotifier();
+            CopyStarterNotebook();
+            if (!File.Exists(PlanFile)) throw new InvalidOperationException(Strings.T("Planwharf could not start"));
+            Directory.CreateDirectory(AttemptsFolder);
+            await AcquireOwnershipAsync(timeout, ct).ConfigureAwait(false);
+            Log($"lock taken after {clock.ElapsedMilliseconds} ms");
+            try
+            {
+                _orchestrator = CreateOrchestrator();
+                Log($"orchestrator ready after {clock.ElapsedMilliseconds} ms");
+                _phoneNotifier = CreatePhoneNotifier();
+            }
+            catch
+            {
+                ReleaseIfOwner();
+                throw;
+            }
         }
-        catch
+        catch (Exception error)
         {
-            ReleaseIfOwner();
+            Log($"start failed after {clock.ElapsedMilliseconds} ms: {error.GetType().Name}: {error.Message}");
             throw;
         }
         AppVersion = string.IsNullOrEmpty(version) ? null : version;
         Volatile.Write(ref _accepting, 1);
         LaunchStartupTasks();
         StartMonitorLoop();
+        Log($"accepting requests after {clock.ElapsedMilliseconds} ms");
     }
 
     // Same first-start copy as ServerHost: the bundled starter notebook, only when plan.json is absent.
@@ -351,7 +365,15 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
             CacheFile = Path.Combine(AttemptsFolder, "provider-model-catalogs.json"),
             Discover = DiscoverModels is not null
                 ? provider => DiscoverModels(provider)
-                : DiscoverProviderModelsAsync,
+                : async provider =>
+                {
+                    var id = Text(provider?["id"]);
+                    var clock = Stopwatch.StartNew();
+                    Log($"models: asking {id}");
+                    var found = await DiscoverProviderModelsAsync(provider).ConfigureAwait(false);
+                    Log($"models: {id} answered in {clock.ElapsedMilliseconds} ms, ok={found["ok"]?.ToString()} {Text(found["reason"])}");
+                    return found;
+                },
             // As server.cjs: real discovery looks for each tool's program, so a tool that is not installed is
             // shown as not installed; injected discovery (tests) does not.
             FindExecutable = DiscoverModels is not null ? null : adapter => Planwharf.Engine.ProviderRuntime.Executable(adapter) != null
@@ -1235,6 +1257,14 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
         if (timeout == TimeSpan.Zero) deadline.Cancel();
         else deadline.CancelAfter(timeout);
         var delay = Task.Delay(Timeout.InfiniteTimeSpan, linked.Token);
+        var requestClock = Stopwatch.StartNew();
+        var logThis = Interlocked.Increment(ref _requestsLogged) <= 20;
+        if (logThis) Log($"request {method} {path}");
+        _ = dispatch.ContinueWith(done =>
+        {
+            if (logThis || requestClock.ElapsedMilliseconds > 5000)
+                Log($"request {method} {path} answered in {requestClock.ElapsedMilliseconds} ms ({done.Status})");
+        }, TaskScheduler.Default);
         try
         {
             Task? winner = null;
@@ -1301,6 +1331,7 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
 
     async Task CloseLegacyTasksAsync()
     {
+        Log("old tasks: closing");
         try
         {
             await InWriteQueueAsync(async () =>
@@ -1335,16 +1366,32 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
         }
     }
 
+    // The first screen waits for this. A program that never answers must not keep the app on "Starting
+    // Planwharf" for ever: past these limits the start goes on with what is known, and the diary says so.
+    internal static TimeSpan AccountSyncLimit { get; set; } = TimeSpan.FromSeconds(60);
+    internal static TimeSpan ModelSyncLimit { get; set; } = TimeSpan.FromSeconds(120);
+
     async Task RunInitialModelsSyncAsync()
     {
+        var clock = Stopwatch.StartNew();
         try
         {
-            await SyncAccountsAsync().ConfigureAwait(false);
+            Log("accounts: reading");
+            if (!await Within(SyncAccountsAsync(), AccountSyncLimit).ConfigureAwait(false))
+                Log($"accounts: still not read after {clock.ElapsedMilliseconds} ms; going on without waiting");
+            else Log($"accounts: read in {clock.ElapsedMilliseconds} ms");
             if (RefreshModelsEnabled && ProviderModels is not null)
-                await ProviderModels.RefreshAsync(true).ConfigureAwait(false);
+            {
+                var models = Stopwatch.StartNew();
+                Log("models: looking for models");
+                if (!await Within(ProviderModels.RefreshAsync(true), ModelSyncLimit).ConfigureAwait(false))
+                    Log($"models: still looking after {models.ElapsedMilliseconds} ms; going on without waiting");
+                else Log($"models: done in {models.ElapsedMilliseconds} ms");
+            }
         }
         catch (Exception error)
         {
+            Log("models: failed: " + error.Message);
             Console.Error.WriteLine("Initial model discovery failed: " + error.Message);
         }
         finally
@@ -1523,6 +1570,36 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
     void Note(string step)
     {
         lock (LifetimeTrace) LifetimeTrace.Add(step);
+    }
+
+    // A diary of the start and of slow requests, in the data folder: the C# engine stayed on "Starting Planwharf"
+    // on the owner's computer with no error and nothing to read (3 December 2026).
+    readonly object _logLock = new();
+    string? _logFile;
+    int _requestsLogged;
+    internal void Log(string text)
+    {
+        var file = _logFile;
+        if (file is null) return;
+        try
+        {
+            lock (_logLock)
+            {
+                var info = new FileInfo(file);
+                if (info.Exists && info.Length > 2_000_000) File.Delete(file);
+                File.AppendAllText(file, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture) + " " + text + Environment.NewLine);
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    static async Task<bool> Within(Task work, TimeSpan limit)
+    {
+        var finished = await Task.WhenAny(work, Task.Delay(limit)).ConfigureAwait(false);
+        if (finished != work) return false;
+        await work.ConfigureAwait(false);
+        return true;
     }
 
     sealed class SyncedProviderModels(

@@ -31,6 +31,32 @@ public sealed class EngineChoiceTests : IDisposable
         try { Directory.Delete(directory, true); } catch { /* temp cleanup */ }
     }
 
+    [Avalonia.Headless.XUnit.AvaloniaFact]
+    public void Settings_says_a_restart_is_needed_and_offers_it_when_the_next_engine_differs()
+    {
+        // Owner, 3 December 2026: chose C# (test), "and nothing happens" — the restart sentence went to the chat hint.
+        Assert.True(Prefs.Save(engine: "csharp"));
+        var window = new MainWindow("v0.2.24");
+        window.Show();
+        try
+        {
+            window.Show(SampleState.Working());
+            window.OpenSide("settings");
+            window.UpdateLayout();
+            var advanced = Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(window)
+                .First(c => c.GetType().Name == "FoldBox" && Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(c)
+                    .OfType<Avalonia.Controls.TextBlock>().Any(tb => tb.Text == Strings.T("Advanced settings")));
+            advanced.GetType().GetProperty("IsExpanded")!.SetValue(advanced, true);
+            window.UpdateLayout();
+            var texts = Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(window).OfType<Avalonia.Controls.TextBlock>().Select(tb => tb.Text).ToList();
+            Assert.Contains("Running now: Node (default)", texts);
+            Assert.Contains("Next start: C# (test)", texts);
+            Assert.Contains("Restart Planwharf to use this choice.", texts);
+            Assert.Contains("Restart Planwharf now", texts);
+        }
+        finally { window.Close(); }
+    }
+
     [Theory]
     [InlineData(null, "node")]
     [InlineData("", "node")]
