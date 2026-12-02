@@ -1842,3 +1842,35 @@ public sealed class CSharpEngineConnectionTests : IDisposable
         finally { process.Dispose(); }
     }
 }
+
+public sealed class CSharpEngineStartDiaryTests
+{
+    [Fact]
+    public async Task A_program_that_never_answers_does_not_hold_the_first_screen_and_the_diary_names_it()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "pw-diary-" + Guid.NewGuid().ToString("N"));
+        var (accounts, models) = (CSharpEngineConnection.AccountSyncLimit, CSharpEngineConnection.ModelSyncLimit);
+        CSharpEngineConnection.ModelSyncLimit = TimeSpan.FromMilliseconds(300);
+        var never = new TaskCompletionSource<System.Text.Json.Nodes.JsonObject>();
+        var connection = new CSharpEngineConnection(dir) { DiscoverModels = _ => never.Task, MonitorIntervalMs = 0 };
+        try
+        {
+            await connection.StartAsync("v0.0.1", TimeSpan.FromSeconds(10));
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var reply = await connection.SendAsync("GET", "/api/orchestrator", null);
+            Assert.Equal(200, reply.StatusCode);
+            Assert.True(clock.ElapsedMilliseconds < 10000, "the first snapshot waited " + clock.ElapsedMilliseconds + " ms");
+            var diary = File.ReadAllText(Path.Combine(dir, "native-csharp.log"));
+            Assert.Contains("lock taken after", diary);
+            Assert.Contains("accepting requests after", diary);
+            Assert.Contains("request GET /api/orchestrator", diary);
+        }
+        finally
+        {
+            never.TrySetResult(new System.Text.Json.Nodes.JsonObject { ["ok"] = false });
+            (CSharpEngineConnection.AccountSyncLimit, CSharpEngineConnection.ModelSyncLimit) = (accounts, models);
+            await connection.DisposeAsync();
+            try { Directory.Delete(dir, true); } catch (IOException) { }
+        }
+    }
+}

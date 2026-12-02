@@ -366,7 +366,25 @@ public sealed partial class MainWindow
         adv.Children.Add(Explain(EngineChoice.CombinedLabel()));
         adv.Children.Add(Explain(EngineChoice.ActiveRunningLine(active)));
         if (EngineChoice.SavedDiffersFromActive(saved, active))
+        {
             adv.Children.Add(Explain(EngineChoice.SavedNextStartLine(saved)));
+            // The choice is used only after a restart: say so here, where it was made, and offer it.
+            adv.Children.Add(Explain(EngineChoice.RestartMessage()));
+            var restart = Small(Strings.T("Restart Planwharf now"));
+            restart.Click += async (_, _) =>
+            {
+                if (!await Confirm(Strings.T("Restart Planwharf now? Unfinished work is saved."), Strings.T("Yes, restart"))) return;
+                var program = Environment.ProcessPath;
+                // The new Planwharf starts once this one has closed and let go of the data folder.
+                if (!string.IsNullOrEmpty(program))
+                    AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+                    {
+                        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(program) { UseShellExecute = false }); } catch { }
+                    };
+                Close();
+            };
+            adv.Children.Add(restart);
+        }
 
         var choices = new WrapPanel();
         foreach (var (value, label) in new[] { (EngineChoice.Node, EngineChoice.LabelNode()), (EngineChoice.CSharp, EngineChoice.LabelCSharp()) })
