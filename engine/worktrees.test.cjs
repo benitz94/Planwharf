@@ -83,6 +83,20 @@ test('explicit drop removes clean unmerged part branches', t => {
   assert.equal(git(f.folder, 'branch', '--list', first.branch), '');
 });
 
+test('drop removes a part copy git no longer knows, and a part branch that is already gone', t => {
+  // Owner, 2 December 2026: Drop this work stopped on "fatal: not a git repository (or any of the parent directories): .git".
+  const f = fixture(t), first = part(f, 'ST-1', 1), second = part(f, 'ST-2', 2);
+  fs.rmSync(path.join(first.folder, '.git'), { force: true });
+  assert.throws(() => worktrees.cleanup({ ...f, parts: [first] }), /not a git repository/i, 'completion keeps a broken copy for the owner');
+  assert.equal(fs.existsSync(first.folder), true);
+  git(f.folder, 'worktree', 'remove', '--force', second.folder);
+  git(f.folder, 'branch', '-D', second.branch);
+  worktrees.cleanup({ ...f, parts: [first, second], discardBranches: true });
+  assert.equal(fs.existsSync(first.folder), false);
+  assert.equal(git(f.folder, 'branch', '--list', first.branch), '');
+  assert.doesNotMatch(git(f.folder, 'worktree', 'list'), /ST-1/);
+});
+
 test('non-git folders do not acquire worktrees', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pw-worktrees-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

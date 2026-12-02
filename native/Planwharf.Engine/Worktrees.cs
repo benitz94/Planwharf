@@ -170,15 +170,31 @@ public sealed class Worktrees
                 throw new InvalidOperationException(Strings.T("Worktree cleanup path escaped its work"));
             if (Directory.Exists(destination) || File.Exists(destination))
             {
-                var dirty = Git(destination, "status", "--porcelain");
+                string? dirty;
+                try { dirty = Git(destination, "status", "--porcelain"); }
+                catch (InvalidOperationException) when (discardBranches)
+                {
+                    // A copy git no longer knows ("not a git repository"): Drop this work removes the folder;
+                    // completion keeps it for the owner to look at.
+                    dirty = null;
+                }
                 // Completion keeps uncommitted work for the owner. Drop this work removes it.
-                if (dirty.Length > 0 && !discardBranches)
+                if (dirty is { Length: > 0 } && !discardBranches)
                     throw new InvalidOperationException(Strings.Format("Worktree has recoverable changes: {0}", destination));
-                if (discardBranches) Git(folder, "worktree", "remove", "--force", "--force", destination);
+                if (dirty is null)
+                {
+                    if (Directory.Exists(destination)) Directory.Delete(destination, recursive: true); else File.Delete(destination);
+                    Git(folder, "worktree", "prune");
+                }
+                else if (discardBranches) Git(folder, "worktree", "remove", "--force", "--force", destination);
                 else Git(folder, "worktree", "remove", destination);
             }
             else Git(folder, "worktree", "prune");
-            Git(folder, "branch", discardBranches ? "-D" : "-d", part.Branch);
+            try { Git(folder, "branch", discardBranches ? "-D" : "-d", part.Branch); }
+            catch (InvalidOperationException error) when (discardBranches && error.Message.Contains("not found", StringComparison.OrdinalIgnoreCase))
+            {
+                // Drop this work does not stop on a part branch that is already gone.
+            }
         }
     }
 
