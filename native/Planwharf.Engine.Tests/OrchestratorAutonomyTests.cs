@@ -120,3 +120,38 @@ public sealed class OrchestratorReviewLoopAnswerTests
         finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
     }
 }
+
+public sealed class OrchestratorBindAccountTests
+{
+    [Fact]
+    public void An_unreadable_account_stored_as_null_is_not_a_change_every_time()
+    {
+        // As bindAccount in orchestrator.js. The owner's orchestrator.json has "claude": null and "antigravity": null;
+        // reading null as "" made both look changed at every request (3 December 2026).
+        var dir = Path.Combine(Path.GetTempPath(), "planwharf-bind-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var root = Orchestrator.Create(new OrchestratorOptions
+            {
+                Dir = dir,
+                SessionId = "bind-session",
+                Attempts = AttemptEngine.Create(Path.Combine(dir, "attempts")),
+                ReadPlan = _ => Task.FromResult(new NotebookPlan([])),
+                Now = () => "2026-01-01T00:00:00.000Z",
+                IsProcessAlive = _ => false,
+                KillWorker = _ => false,
+                SpawnWorker = _ => new System.Text.Json.Nodes.JsonObject()
+            });
+            Assert.False(root.BindAccount("claude", null, commit: false), "never seen is not a change");
+            Assert.False(root.BindAccount("claude", null));
+            Assert.False(root.BindAccount("claude", null, commit: false), "null after null is not a change");
+            Assert.False(root.BindAccount("claude", null));
+            Assert.True(root.BindAccount("claude", "key-1", commit: false), "a real key after null is a change");
+            Assert.True(root.BindAccount("claude", "key-1"));
+            Assert.False(root.BindAccount("claude", "key-1"));
+            Assert.True(root.BindAccount("claude", null), "back to unreadable is a change");
+        }
+        finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
+    }
+}

@@ -283,9 +283,13 @@ public sealed partial class Orchestrator
     public bool BindAccount(string providerId, string? key, bool commit = true)
     {
         var keys = TeamObject(Store, "lastAccountKeys");
-        var previous = keys.ContainsKey(providerId) ? TeamText(keys[providerId]) : null;
-        var changed = previous is not null && previous != key;
-        if (commit && previous != key) { keys[providerId] = key; Persist(); }
+        // As bindAccount in orchestrator.js: a provider never seen (undefined) is not a change; a stored null (no
+        // readable account) is a value like any other. Reading null as "" made an unreadable account look changed
+        // at every request, and its models were looked for again each time (owner's diary, 3 December 2026).
+        var known = keys.ContainsKey(providerId);
+        var previous = known && keys[providerId] is { } stored ? TeamText(stored) : null;
+        var changed = known && previous != key;
+        if (commit && (!known || previous != key)) { keys[providerId] = key; Persist(); }
         return changed;
     }
 

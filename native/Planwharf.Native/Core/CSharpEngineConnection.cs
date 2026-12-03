@@ -1271,8 +1271,12 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
         if (logThis) Log($"request {method} {path}");
         _ = dispatch.ContinueWith(done =>
         {
-            if (logThis || requestClock.ElapsedMilliseconds > 5000)
-                Log($"request {method} {path} answered in {requestClock.ElapsedMilliseconds} ms ({done.Status})");
+            var failed = done.IsCompletedSuccessfully && done.Result.StatusCode >= 500;
+            if (logThis || failed || requestClock.ElapsedMilliseconds > 5000)
+                Log($"request {method} {path} answered in {requestClock.ElapsedMilliseconds} ms ({done.Status}"
+                    + (done.IsCompletedSuccessfully ? $", {done.Result.StatusCode}" : "") + ")"
+                    + (failed ? ": " + (done.Result.Body.Length > 300 ? done.Result.Body[..300] : done.Result.Body) : "")
+                    + (done.Exception is { } error ? ": " + error.GetBaseException().Message : ""));
         }, TaskScheduler.Default);
         try
         {
