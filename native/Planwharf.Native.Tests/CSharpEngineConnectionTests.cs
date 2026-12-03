@@ -1860,7 +1860,10 @@ public sealed class CSharpEngineStartDiaryTests
             var reply = await connection.SendAsync("GET", "/api/orchestrator", null);
             Assert.Equal(200, reply.StatusCode);
             Assert.True(clock.ElapsedMilliseconds < 10000, "the first snapshot waited " + clock.ElapsedMilliseconds + " ms");
-            var diary = File.ReadAllText(Path.Combine(dir, "native-csharp.log"));
+            // The engine may be writing the diary right now: on Windows read it the way a viewer would, sharing it.
+            string diary;
+            using (var stream = new FileStream(Path.Combine(dir, "native-csharp.log"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var reader = new StreamReader(stream)) diary = reader.ReadToEnd();
             Assert.Contains("lock taken after", diary);
             Assert.Contains("accepting requests after", diary);
             Assert.Contains("request GET /api/orchestrator", diary);
