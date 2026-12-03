@@ -50,8 +50,10 @@ public static partial class EngineRoutes
         {
             throw;
         }
-        catch (Exception)
+        catch (Exception error)
         {
+            // The reply stays the generic one, as server.cjs; the diary keeps what really failed.
+            Planwharf.Engine.Diary.Log($"route {request.Method} {request.Path} failed: {error.GetType().Name}: {error.Message} | {error.StackTrace?.Split('\n').FirstOrDefault()?.Trim()}");
             return Error(500, "Failed to read or save file. No revision was added.");
         }
     }
