@@ -123,6 +123,8 @@ public static class Repository
             var stdoutTask = process.StandardOutput.ReadToEndAsync();
             var stderrTask = process.StandardError.ReadToEndAsync();
             await process.WaitForExitAsync(cts.Token);
+            if (!Diary.Settled(Path.GetFileName(psi.FileName) + " " + string.Join(' ', psi.ArgumentList), stdoutTask, stderrTask))
+                return new RepoExecResult(false, "", "Output did not close");
             var stdout = (await stdoutTask).Trim();
             var stderr = (await stderrTask).Trim();
             return new RepoExecResult(process.ExitCode == 0, stdout, process.ExitCode == 0 ? null : CleanError(stderr));

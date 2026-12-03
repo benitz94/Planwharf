@@ -108,6 +108,7 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
         AttemptsFolder = Path.Combine(DataFolder, ".attempts-plan");
         Directory.CreateDirectory(DataFolder);
         _logFile = Path.Combine(DataFolder, "native-csharp.log");
+        Planwharf.Engine.Diary.Write = Log;
         var clock = Stopwatch.StartNew();
         Log($"start {version} data={DataFolder} app={AppRoot ?? "(none)"}");
         try
@@ -751,6 +752,7 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
             foreach (var provider in providerSnapshot)
             {
                 ProviderAccounts.AccountMetadata? account = null;
+                var accountClock = Stopwatch.StartNew();
                 try
                 {
                     account = ReadAccount is not null
@@ -761,6 +763,7 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
                 account ??= ProviderAccounts.UnknownAccount();
 
                 var providerId = Text(provider["id"]);
+                if (accountClock.ElapsedMilliseconds > 3000) Log($"accounts: {providerId} took {accountClock.ElapsedMilliseconds} ms");
                 _accountStates.TryGetValue(providerId, out var previous);
                 provider["account"] = AccountToJson(account);
                 ProviderModels?.ObserveScope(providerId);
@@ -770,6 +773,7 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
                 var changedOnDisk = Orchestrator.BindAccount(providerId, account.Key, commit: false);
                 if (changedOnDisk || (previous is not null && !string.Equals(previous.Key, account.Key, StringComparison.Ordinal)))
                 {
+                    Log($"accounts: {providerId} account changed{(changedOnDisk ? " (saved)" : "")}; looking for its models again");
                     if (ProviderModels is not null)
                         await ProviderModels.InvalidateAsync(providerId).ConfigureAwait(false);
 
@@ -1012,22 +1016,27 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
             var expectedAccount = NonEmptyOrNull(accountNode?["key"]);
 
             JsonObject? quota = null;
+            var quotaClock = Stopwatch.StartNew();
             try
             {
                 var adapterId = Text(provider["adapter"]) is { Length: > 0 } a ? a : Text(provider["id"]);
+                Task<JsonObject?>? reading = null;
                 if (adapterId == "claude" && ProviderAdapters.FetchImpl is null)
+                    reading = ReadClaudeQuotaWithHttpAsync(provider, ct);
+                else if (ProviderAdapters.AdapterFor(provider) is { } adapter)
+                    reading = adapter.QuotaAsync(provider, ct);
+                // Every tick waits for this: a company that never answers must not stop the engine. The quota of
+                // that company is then shown as not readable, as when it answers with an error.
+                if (reading is not null)
                 {
-                    quota = await ReadClaudeQuotaWithHttpAsync(provider, ct).ConfigureAwait(false);
-                }
-                else
-                {
-                    var adapter = ProviderAdapters.AdapterFor(provider);
-                    if (adapter is not null)
-                        quota = await adapter.QuotaAsync(provider, ct).ConfigureAwait(false);
+                    if (await Task.WhenAny(reading, Task.Delay(QuotaReadLimit, ct)).ConfigureAwait(false) == reading)
+                        quota = await reading.ConfigureAwait(false);
+                    else Log($"quota: {Text(provider["id"])} gave no answer in {QuotaReadLimit.TotalSeconds:0} s");
                 }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch { quota = null; }
+            if (quotaClock.ElapsedMilliseconds > 3000) Log($"quota: {Text(provider["id"])} took {quotaClock.ElapsedMilliseconds} ms");
 
             if (accountNode is not null)
             {
@@ -1357,11 +1366,13 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
                     await SaveNotebookAsync(current, CancellationToken.None).ConfigureAwait(false);
                 return 0;
             }).ConfigureAwait(false);
+            Log("old tasks: closed");
         }
         catch (FileNotFoundException) { /* missing notebook is expected on a fresh folder */ }
         catch (DirectoryNotFoundException) { /* missing notebook folder is expected on a fresh folder */ }
         catch (Exception error)
         {
+            Log("old tasks: failed: " + error.Message);
             Console.Error.WriteLine("Closing old work failed: " + error.Message);
         }
     }
@@ -1369,6 +1380,7 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
     // The first screen waits for this. A program that never answers must not keep the app on "Starting
     // Planwharf" for ever: past these limits the start goes on with what is known, and the diary says so.
     internal static TimeSpan AccountSyncLimit { get; set; } = TimeSpan.FromSeconds(60);
+    internal static TimeSpan QuotaReadLimit { get; set; } = TimeSpan.FromSeconds(30);
     internal static TimeSpan ModelSyncLimit { get; set; } = TimeSpan.FromSeconds(120);
 
     async Task RunInitialModelsSyncAsync()

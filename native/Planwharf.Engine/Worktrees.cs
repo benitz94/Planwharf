@@ -36,8 +36,14 @@ public sealed class Worktrees
                 process.Kill(entireProcessTree: true);
                 return new GitReply(null, Error: "Git command timed out");
             }
-            if (call.TimeoutMs is null) process.WaitForExit();
-            Task.WaitAll(stdout, stderr);
+            if (call.TimeoutMs is null && !process.WaitForExit(60000))
+            {
+                process.Kill(entireProcessTree: true);
+                Diary.Log($"git {string.Join(' ', call.Args)}: no answer in 60 s, stopped");
+                return new GitReply(null, Error: "Git command timed out");
+            }
+            if (!Diary.Settled("git " + string.Join(' ', call.Args), stdout, stderr))
+                return new GitReply(null, Error: "Git command output did not close");
             if (call.MaxBytes is int max && Encoding.UTF8.GetByteCount(stdout.Result) + Encoding.UTF8.GetByteCount(stderr.Result) > max)
                 return new GitReply(null, Error: "Git command output exceeded limit");
             return new GitReply(process.ExitCode, stdout.Result, stderr.Result);
