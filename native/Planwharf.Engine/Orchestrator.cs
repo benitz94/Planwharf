@@ -1274,6 +1274,10 @@ public sealed partial class Orchestrator
         foreach (var item in (plan.Projects ?? []).Where(p => (string.IsNullOrEmpty(projectId) || p.Id == projectId) && !string.IsNullOrEmpty(p.Github)))
         {
             Task work;
+            // Read the state (its gate) before taking the repository lock, never inside it. The tick holds the state
+            // gate and then takes this lock; a refresh from the monitor that held this lock and waited for the gate
+            // stopped both for ever (the owner's first C# start, 3 December 2026).
+            var checkedText = _state.RepositoryCheckedAt(item.Id);
             lock (_repositoryLock)
             {
                 if (_repositoryPending.TryGetValue(item.Id, out var existing))
@@ -1281,7 +1285,6 @@ public sealed partial class Orchestrator
                     tasks.Add(existing);
                     continue;
                 }
-                var checkedText = _state.RepositoryCheckedAt(item.Id);
                 if (!string.IsNullOrEmpty(checkedText)
                     && DateTimeOffset.TryParse(checkedText, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var checkedAt)
                     && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - checkedAt.ToUnixTimeMilliseconds() < _options.RepositoryPollMs)

@@ -740,6 +740,45 @@ public sealed class OrchestratorTests
     }
 
     [Fact]
+    public async Task A_repository_refresh_waiting_for_the_state_does_not_block_a_tick_for_ever()
+    {
+        // The owner's first C# start (3 December 2026): the tick held the state gate and waited for the repository
+        // lock, while the 4-second monitor's repository refresh held that lock and waited for the gate.
+        var dir = Path.Combine(ScenarioParityTests.RealRootForTests(Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar)), "planwharf-repo-gate-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var plan = new NotebookPlan([new NotebookProject("alpha", "Alpha", dir, Github: "https://github.com/org/alpha")]);
+            var inTick = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var orchestra = Orchestrator.Create(new OrchestratorOptions
+            {
+                Dir = dir,
+                Phase2 = true,
+                SessionId = "gate-session",
+                Now = () => "2026-01-01T00:00:00.000Z",
+                ReadPlan = _ => Task.FromResult(plan),
+                Attempts = AttemptEngine.Create(Path.Combine(dir, "attempts")),
+                Models = FixtureModels(),
+                RepositoryPollMs = 0,
+                InspectFolder = _ => new JsonObject { ["git"] = false, ["dirty"] = new JsonArray(), ["fileCount"] = 0, ["names"] = new JsonArray() },
+                // The tick waits here, holding the state gate.
+                FetchPlans = async _ => { inTick.TrySetResult(); await release.Task; return new JsonArray(); },
+                ReadRepository = (_, _, _) => Task.FromResult(new RepositoryInfo(DateTimeOffset.UtcNow.ToString("O"), dir, "https://github.com/org/alpha", null, null, null, null))
+            });
+            var tick = Task.Run(() => orchestra.TickAsync("alpha"));
+            await inTick.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var refresh = Task.Run(() => orchestra.RefreshRepositoriesAsync());
+            await Task.Delay(300);
+            release.SetResult();
+            var both = Task.WhenAll(tick, refresh);
+            Assert.Same(both, await Task.WhenAny(both, Task.Delay(TimeSpan.FromSeconds(15))));
+            await both;
+        }
+        finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
+    }
+
+    [Fact]
     public async Task Refresh_repositories_deduplicates_inflight_respects_poll_ms_and_handles_errors()
     {
         var dir = Path.Combine(Path.GetTempPath(), "planwharf-repo-refresh-" + Guid.NewGuid().ToString("N"));
