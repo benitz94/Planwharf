@@ -1025,6 +1025,48 @@ public sealed class OrchestratorTests
     }
 
     [Fact]
+    public async Task A_cancelled_repository_refresh_is_not_shared_with_the_next_caller()
+    {
+        // A slow CI Mac: the first caller had given up, its refresh was still winding down, and the next caller got
+        // that cancelled refresh instead of a new one.
+        var dir = Path.Combine(Path.GetTempPath(), "planwharf-repo-cancel2-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var calls = 0;
+            var orchestra = Orchestrator.Create(new OrchestratorOptions
+            {
+                Dir = dir,
+                Phase2 = true,
+                SessionId = "repo-cancel2-session",
+                Now = () => "2026-01-01T00:00:00.000Z",
+                ReadPlan = _ => Task.FromResult(new NotebookPlan([new NotebookProject("alpha", "Alpha", null, Github: "https://github.com/org/alpha")])),
+                Attempts = AttemptEngine.Create(Path.Combine(dir, "attempts")),
+                Models = FixtureModels(),
+                RepositoryPollMs = 0,
+                InspectFolder = _ => new JsonObject(),
+                ReadRepository = async (_, _, ct) =>
+                {
+                    if (Interlocked.Increment(ref calls) == 1)
+                    {
+                        // The first read notices the cancellation only after a while.
+                        try { await Task.Delay(Timeout.Infinite, ct); } catch (OperationCanceledException) { await Task.Delay(500); throw; }
+                    }
+                    return new RepositoryInfo(CheckedAt: "2026-01-01T00:00:00.000Z", Folder: null, Github: "https://github.com/org/alpha");
+                }
+            });
+            using var cts = new CancellationTokenSource();
+            var first = orchestra.RefreshRepositoriesAsync(cts.Token);
+            await Task.Delay(100);
+            cts.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+            await orchestra.RefreshRepositoriesAsync();
+            Assert.Equal(2, Volatile.Read(ref calls));
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
+    [Fact]
     public async Task Refresh_repositories_honors_cancellation_and_skips_inspect_without_folder()
     {
         var dir = Path.Combine(Path.GetTempPath(), "planwharf-repo-cancel-" + Guid.NewGuid().ToString("N"));

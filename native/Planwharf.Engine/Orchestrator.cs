@@ -186,6 +186,8 @@ public sealed partial class Orchestrator
     readonly object _ledgerLock = new();
     readonly Dictionary<string, string> _activeLeadInvocations = new(StringComparer.Ordinal);
     readonly Dictionary<string, Task> _repositoryPending = new(StringComparer.Ordinal);
+    // Which refresh owns each pending entry (its start signal), so an old one never removes a newer one.
+    readonly Dictionary<string, (Task Signal, CancellationToken Token)> _repositoryOwners = new(StringComparer.Ordinal);
     readonly object _repositoryLock = new();
     readonly object _catalogGate = new();
 
@@ -1280,7 +1282,10 @@ public sealed partial class Orchestrator
             var checkedText = _state.RepositoryCheckedAt(item.Id);
             lock (_repositoryLock)
             {
-                if (_repositoryPending.TryGetValue(item.Id, out var existing))
+                // A refresh that already ended, or whose caller cancelled it, is not shared: a new one starts (a slow
+                // CI Mac reused a cancelled one and failed the next caller).
+                if (_repositoryPending.TryGetValue(item.Id, out var existing) && !existing.IsCompleted
+                    && !(_repositoryOwners.TryGetValue(item.Id, out var running) && running.Token.IsCancellationRequested))
                 {
                     tasks.Add(existing);
                     continue;
@@ -1294,6 +1299,7 @@ public sealed partial class Orchestrator
                 var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 work = RefreshOneRepositoryAsync(item, ready.Task, cancellationToken);
                 _repositoryPending[item.Id] = work;
+                _repositoryOwners[item.Id] = (ready.Task, cancellationToken);
                 ready.SetResult();
             }
             tasks.Add(work);
@@ -1333,7 +1339,14 @@ public sealed partial class Orchestrator
         }
         finally
         {
-            lock (_repositoryLock) _repositoryPending.Remove(item.Id);
+            lock (_repositoryLock)
+            {
+                if (_repositoryOwners.TryGetValue(item.Id, out var owner) && ReferenceEquals(owner.Signal, startSignal))
+                {
+                    _repositoryPending.Remove(item.Id);
+                    _repositoryOwners.Remove(item.Id);
+                }
+            }
         }
     }
 
