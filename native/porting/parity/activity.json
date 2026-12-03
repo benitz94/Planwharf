@@ -256,5 +256,66 @@
         }
       }
     ]
+  },
+  {
+    "fn": "activityEvents",
+    "args": [
+      "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}}\n{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Done.\"}]}}\n{\"item\":{\"type\":\"command_execution\",\"command\":\"dotnet test\",\"exit_code\":1}}"
+    ],
+    "result": [
+      {
+        "provider": "unknown",
+        "adapter": "unknown",
+        "model": "",
+        "protocol": "unknown",
+        "classification": "unknown",
+        "provenance": "unknown",
+        "state": "unknown",
+        "validated": false,
+        "friendly": "Unclassified worker activity.",
+        "technical": {
+          "protocol": "unknown",
+          "eventType": "stream_event"
+        }
+      },
+      {
+        "provider": "unknown",
+        "adapter": "unknown",
+        "model": "",
+        "protocol": "message-events",
+        "classification": "unknown",
+        "provenance": "reported",
+        "state": "observed",
+        "validated": false,
+        "friendly": "Worker update: Done.",
+        "technical": {
+          "protocol": "message-events",
+          "eventType": "assistant"
+        }
+      },
+      {
+        "provider": "unknown",
+        "adapter": "unknown",
+        "model": "",
+        "protocol": "item-events",
+        "classification": "warning",
+        "provenance": "observed",
+        "state": "failed",
+        "validated": false,
+        "friendly": "Hit an error while running a project command.",
+        "technical": {
+          "protocol": "item-events",
+          "eventType": "",
+          "exitCode": 1
+        }
+      }
+    ]
+  },
+  {
+    "fn": "workerReport",
+    "args": [
+      "{\"type\":\"stream_event\",\"event\":{\"type\":\"message_stop\"}}\n{\"type\":\"result\",\"result\":\"Final output text\"}"
+    ],
+    "result": "Final output text"
   }
 ]

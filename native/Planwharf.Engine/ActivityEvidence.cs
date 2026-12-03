@@ -329,9 +329,9 @@ public static class ActivityEvidence
                 if (toolName is not null && cmdTools.Contains(toolName))
                 {
                     var parameters = (step["tool_info"] as JsonObject)?["parameters"] as JsonObject ?? step["parameters"] as JsonObject;
-                    var command = parameters?["CommandLine"]?.GetValue<string>() ??
-                                  parameters?["command"]?.GetValue<string>() ??
-                                  parameters?["cmd"]?.GetValue<string>();
+                    var command = parameters?["CommandLine"].Str() ??
+                                  parameters?["command"].Str() ??
+                                  parameters?["cmd"].Str();
                     if (command is not null) entry["command"] = Field(command, LIMITS.CommandBytes);
                 }
 
@@ -373,7 +373,7 @@ public static class ActivityEvidence
                 };
 
                 if ((toolName == "Bash" || toolName == "PowerShell") &&
-                    (tool["input"] as JsonObject)?["command"]?.GetValue<string>() is string cmd)
+                    (tool["input"] as JsonObject)?["command"].Str() is string cmd)
                 {
                     entry["command"] = Field(cmd, LIMITS.CommandBytes);
                 }

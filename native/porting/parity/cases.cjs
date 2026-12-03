@@ -884,7 +884,11 @@ module.exports = {
     ['workerReport', ['{"item":{"type":"agent_message","text":"Agent response text"}}']],
     ['workerReport', ['invalid json text']],
     ['activityEvents', ['{"type":"thread.started"}\n{"item":{"type":"command_execution","command":"dotnet test"}}']],
-    ['activityEvents', ['{"event":"init"}\n{"step_update":{"step_type":"tool","tool_name":"read_file","parameters":{"path":"foo.txt"}}}']]
+    ['activityEvents', ['{"event":"init"}\n{"step_update":{"step_type":"tool","tool_name":"read_file","parameters":{"path":"foo.txt"}}}']],
+    // Claude stream lines carry "event" as an object, and other fields can be numbers: the C# engine threw reading
+    // them as text on the owner's computer (3 December 2026).
+    ['activityEvents', ['{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"hi"}}}\n{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}}\n{"item":{"type":"command_execution","command":"dotnet test","exit_code":1}}']],
+    ['workerReport', ['{"type":"stream_event","event":{"type":"message_stop"}}\n{"type":"result","result":"Final output text"}']]
   ],
   'activity-sessions': [
     ['assignmentSession', [{ projectId: 'p1', row: { id: 'p1' }, part: { projectId: 'p1', subTaskId: 's1' }, execution: {} }]],

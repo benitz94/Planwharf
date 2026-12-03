@@ -54,47 +54,47 @@ public static class ActivitySessions
 
     public static JsonObject? AssignmentSession(JsonObject options)
     {
-        var projectId = options["projectId"]?.GetValue<string>();
+        var projectId = options["projectId"].Str();
         var row = options["row"] as JsonObject ?? new JsonObject();
         var part = options["part"] as JsonObject ?? new JsonObject();
         var execution = options["execution"] as JsonObject ?? new JsonObject();
-        var tail = options["tail"]?.GetValue<string>() ?? "";
-        bool historical = options["historical"]?.GetValue<bool>() == true;
-        int index = options["index"]?.GetValue<int>() ?? 0;
+        var tail = options["tail"].Str() ?? "";
+        bool historical = options["historical"].Bool() == true;
+        int index = options["index"].Int() ?? 0;
 
         if (string.IsNullOrEmpty(projectId)) return null;
-        var partProjectId = part["projectId"]?.GetValue<string>();
+        var partProjectId = part["projectId"].Str();
         if (!string.IsNullOrEmpty(partProjectId) && partProjectId != projectId) return null;
 
-        var megaTaskId = part["megaTaskId"]?.GetValue<string>() ?? row["megaTaskId"]?.GetValue<string>();
+        var megaTaskId = part["megaTaskId"].Str() ?? row["megaTaskId"].Str();
         var megaTasks = (execution["megaTasks"] as JsonArray)?.OfType<JsonObject>().ToList() ?? new List<JsonObject>();
-        var mega = megaTasks.FirstOrDefault(m => m["id"]?.GetValue<string>() == megaTaskId && m["projectId"]?.GetValue<string>() == projectId);
+        var mega = megaTasks.FirstOrDefault(m => m["id"].Str() == megaTaskId && m["projectId"].Str() == projectId);
         if (!string.IsNullOrEmpty(megaTaskId) && mega == null) return null;
 
-        var subTaskId = part["subTaskId"]?.GetValue<string>();
+        var subTaskId = part["subTaskId"].Str();
         var subTasks = (execution["subTasks"] as JsonArray)?.OfType<JsonObject>().ToList() ?? new List<JsonObject>();
-        var sub = subTasks.FirstOrDefault(s => s["id"]?.GetValue<string>() == subTaskId && s["megaTaskId"]?.GetValue<string>() == megaTaskId);
+        var sub = subTasks.FirstOrDefault(s => s["id"].Str() == subTaskId && s["megaTaskId"].Str() == megaTaskId);
         if (!string.IsNullOrEmpty(subTaskId) && sub == null) return null;
 
-        var attemptId = part["attemptId"]?.GetValue<string>();
+        var attemptId = part["attemptId"].Str();
         var results = (execution["results"] as JsonArray)?.OfType<JsonObject>().ToList() ?? new List<JsonObject>();
         var candidate = (mega != null && sub != null && !string.IsNullOrEmpty(attemptId))
-            ? results.FirstOrDefault(r => r["attemptId"]?.GetValue<string>() == attemptId &&
-                                         r["megaTaskId"]?.GetValue<string>() == mega["id"]?.GetValue<string>() &&
-                                         r["subTaskId"]?.GetValue<string>() == sub["id"]?.GetValue<string>())
+            ? results.FirstOrDefault(r => r["attemptId"].Str() == attemptId &&
+                                         r["megaTaskId"].Str() == mega["id"].Str() &&
+                                         r["subTaskId"].Str() == sub["id"].Str())
             : null;
 
-        var partProv = part["providerId"]?.GetValue<string>() ?? part["provider"]?.GetValue<string>();
-        var partCli = part["cli"]?.GetValue<string>();
-        var partModelId = part["modelId"]?.GetValue<string>();
+        var partProv = part["providerId"].Str() ?? part["provider"].Str();
+        var partCli = part["cli"].Str();
+        var partModelId = part["modelId"].Str();
 
         JsonObject? result = null;
         if (candidate != null)
         {
-            var candProj = candidate["projectId"]?.GetValue<string>();
-            var candProv = candidate["provider"]?.GetValue<string>();
-            var candCli = candidate["cli"]?.GetValue<string>();
-            var candAssigned = candidate["assignedModelId"]?.GetValue<string>();
+            var candProj = candidate["projectId"].Str();
+            var candProv = candidate["provider"].Str();
+            var candCli = candidate["cli"].Str();
+            var candAssigned = candidate["assignedModelId"].Str();
 
             bool matchProj = string.IsNullOrEmpty(candProj) || candProj == projectId;
             bool matchProv = string.IsNullOrEmpty(partProv) || partProv == candProv;
@@ -105,15 +105,15 @@ public static class ActivitySessions
                 result = candidate;
         }
 
-        var provider = partProv ?? result?["provider"]?.GetValue<string>();
-        var model = partCli ?? result?["cli"]?.GetValue<string>();
-        var adapter = part["adapter"]?.GetValue<string>() ?? (provider is "codex" or "grok" or "antigravity" or "claude" ? provider : null);
+        var provider = partProv ?? result?["provider"].Str();
+        var model = partCli ?? result?["cli"].Str();
+        var adapter = part["adapter"].Str() ?? (provider is "codex" or "grok" or "antigravity" or "claude" ? provider : null);
 
         bool validated = false;
         if (result != null && !string.IsNullOrEmpty(provider) && !string.IsNullOrEmpty(model) &&
-            result["provider"]?.GetValue<string>() == provider &&
-            result["cli"]?.GetValue<string>() == model &&
-            result["evidenceKind"]?.GetValue<string>() != "TECHNICAL" &&
+            result["provider"].Str() == provider &&
+            result["cli"].Str() == model &&
+            result["evidenceKind"].Str() != "TECHNICAL" &&
             sub != null)
         {
             var identity = new JsonObject
@@ -121,13 +121,13 @@ public static class ActivitySessions
                 ["resultId"] = "R-" + attemptId,
                 ["attemptId"] = attemptId,
                 ["megaTaskId"] = megaTaskId,
-                ["subTaskId"] = sub["id"]?.GetValue<string>()
+                ["subTaskId"] = sub["id"].Str()
             };
-            var exitCode = result["exitCode"] is JsonNode ecNode ? ecNode.GetValue<int>() : 0;
-            validated = WorkerResult.ValidateResult(result, identity) && (result["status"]?.GetValue<string>() != "COMPLETE" || exitCode == 0);
+            var exitCode = result["exitCode"] is JsonNode ecNode ? ecNode.Int() ?? 0 : 0;
+            validated = WorkerResult.ValidateResult(result, identity) && (result["status"].Str() != "COMPLETE" || exitCode == 0);
         }
 
-        var role = sub != null ? ModelRoles.AssignmentRole(sub) : (part["role"]?.GetValue<string>() is "worker" or "reviewer" ? part["role"]?.GetValue<string>() : null);
+        var role = sub != null ? ModelRoles.AssignmentRole(sub) : (part["role"].Str() is "worker" or "reviewer" ? part["role"].Str() : null);
         var eventsCtx = new JsonObject
         {
             ["provider"] = provider ?? "unknown",
@@ -138,20 +138,20 @@ public static class ActivitySessions
         var allEvents = Activity.ActivityEventsList(tail, eventsCtx);
         var events = allEvents.Count > EventLimit ? allEvents.Skip(allEvents.Count - EventLimit).ToList() : allEvents.ToList();
 
-        bool alive = !historical && part["observedAlive"]?.GetValue<bool>() == true;
+        bool alive = !historical && part["observedAlive"].Bool() == true;
         var pidNode = part["pid"];
-        int pid = (pidNode is JsonNode pNode && pNode.GetValue<int>() is int pInt) ? pInt : 0;
-        string processState = historical ? "recorded" : (alive ? "running" : (part["observedAlive"]?.GetValue<bool>() == false && pid > 0 ? "ended" : "unknown"));
+        int pid = (pidNode is JsonNode pNode && pNode.Int() is int pInt) ? pInt : 0;
+        string processState = historical ? "recorded" : (alive ? "running" : (part["observedAlive"].Bool() == false && pid > 0 ? "ended" : "unknown"));
 
-        string status = part["stoppedByUser"]?.GetValue<bool>() == true ? "stopped" :
+        string status = part["stoppedByUser"].Bool() == true ? "stopped" :
                         alive ? (role == "reviewer" ? "reviewing" : "running") :
-                        (validated && result?["status"]?.GetValue<string>() == "COMPLETE") ? "completed" :
-                        (validated && result?["status"]?.GetValue<string>() == "FAILED") ? "failed" :
-                        (validated && result?["status"]?.GetValue<string>() == "BLOCKED") ? "waiting" :
-                        row["status"]?.GetValue<string>() == "checkpointed" ? "checkpointed" :
-                        sub?["status"]?.GetValue<string>() == "PENDING" ? "pending" :
-                        sub?["status"]?.GetValue<string>() == "BLOCKED" ? "waiting" :
-                        (result?["status"]?.GetValue<string>() == "FAILED" || sub?["status"]?.GetValue<string>() == "FAILED" || row["status"]?.GetValue<string>() == "failed") ? "failed" : "unknown";
+                        (validated && result?["status"].Str() == "COMPLETE") ? "completed" :
+                        (validated && result?["status"].Str() == "FAILED") ? "failed" :
+                        (validated && result?["status"].Str() == "BLOCKED") ? "waiting" :
+                        row["status"].Str() == "checkpointed" ? "checkpointed" :
+                        sub?["status"].Str() == "PENDING" ? "pending" :
+                        sub?["status"].Str() == "BLOCKED" ? "waiting" :
+                        (result?["status"].Str() == "FAILED" || sub?["status"].Str() == "FAILED" || row["status"].Str() == "failed") ? "failed" : "unknown";
 
         var warnings = new List<string>();
         if (string.IsNullOrEmpty(provider) || string.IsNullOrEmpty(model)) warnings.Add("Exact provider/model identity was not retained for this assignment.");
@@ -170,33 +170,33 @@ public static class ActivitySessions
             ["adapter"] = adapter ?? "unknown"
         });
 
-        var latestConfirmed = events.LastOrDefault(e => e["provenance"]?.GetValue<string>() == "observed");
-        var reportedOutcomes = events.Where(e => e["provenance"]?.GetValue<string>() == "reported" &&
-            e["classification"]?.GetValue<string>() is "test" or "build" or "warning").TakeLast(5).ToList();
+        var latestConfirmed = events.LastOrDefault(e => e["provenance"].Str() == "observed");
+        var reportedOutcomes = events.Where(e => e["provenance"].Str() == "reported" &&
+            e["classification"].Str() is "test" or "build" or "warning").TakeLast(5).ToList();
 
         var sessionObj = new JsonObject
         {
             ["id"] = idComposite,
             ["projectId"] = Text(projectId),
-            ["jobId"] = Text(mega?["taskId"]?.GetValue<string>() ?? row["jobId"]?.GetValue<string>()),
+            ["jobId"] = Text(mega?["taskId"].Str() ?? row["jobId"].Str()),
             ["megaTaskId"] = Text(megaTaskId),
-            ["subTaskId"] = Text(part["subTaskId"]?.GetValue<string>()),
+            ["subTaskId"] = Text(part["subTaskId"].Str()),
             ["attemptId"] = Text(attemptId),
-            ["recordedSessionId"] = Text(part["sessionId"]?.GetValue<string>() ?? row["sessionId"]?.GetValue<string>() ?? row["authorizedSessionId"]?.GetValue<string>()),
+            ["recordedSessionId"] = Text(part["sessionId"].Str() ?? row["sessionId"].Str() ?? row["authorizedSessionId"].Str()),
             ["role"] = role,
             ["provider"] = Text(provider),
             ["adapter"] = Text(adapter),
             ["model"] = Text(model),
-            ["modelId"] = Text(part["modelId"]?.GetValue<string>() ?? result?["assignedModelId"]?.GetValue<string>()),
-            ["startedAt"] = Timestamp(part["startedAt"]?.GetValue<string>() ?? result?["startedAt"]?.GetValue<string>()),
-            ["completedAt"] = (validated && sub?["resultId"]?.GetValue<string>() == result?["resultId"]?.GetValue<string>()) ? Timestamp(sub?["completedAt"]?.GetValue<string>()) : null,
-            ["reportedResultAt"] = Timestamp(result?["createdAt"]?.GetValue<string>()),
+            ["modelId"] = Text(part["modelId"].Str() ?? result?["assignedModelId"].Str()),
+            ["startedAt"] = Timestamp(part["startedAt"].Str() ?? result?["startedAt"].Str()),
+            ["completedAt"] = (validated && sub?["resultId"].Str() == result?["resultId"].Str()) ? Timestamp(sub?["completedAt"].Str()) : null,
+            ["reportedResultAt"] = Timestamp(result?["createdAt"].Str()),
             ["processState"] = processState,
             ["state"] = status,
             ["historical"] = historical,
-            ["validatedResultStatus"] = validated ? result?["status"]?.GetValue<string>() : null,
-            ["recordedResultStatus"] = Text(result?["status"]?.GetValue<string>()),
-            ["exitCode"] = result?["exitCode"] is JsonNode exitNode ? exitNode.GetValue<int>() : null,
+            ["validatedResultStatus"] = validated ? result?["status"].Str() : null,
+            ["recordedResultStatus"] = Text(result?["status"].Str()),
+            ["exitCode"] = result?["exitCode"] is JsonNode exitNode ? exitNode.Int() : null,
             ["capabilities"] = Activity.ActivityCapabilities(new JsonObject { ["adapter"] = adapter ?? "unknown" }),
             ["latestActivity"] = events.Count > 0 ? (JsonNode)events[^1].DeepClone() : null,
             ["latestConfirmedActivity"] = latestConfirmed != null ? (JsonNode)latestConfirmed.DeepClone() : null,
@@ -211,21 +211,21 @@ public static class ActivitySessions
 
     public static IReadOnlyList<JsonObject> ProjectActivitySessions(JsonObject options)
     {
-        var projectId = options["projectId"]?.GetValue<string>() ?? "";
+        var projectId = options["projectId"].Str() ?? "";
         var current = (options["current"] as JsonArray)?.OfType<JsonObject>().Take(SessionLimit).ToList() ?? new List<JsonObject>();
         var sessions = new List<JsonObject>(current);
-        var knownAttempts = sessions.Select(s => s["attemptId"]?.GetValue<string>()).Where(a => !string.IsNullOrEmpty(a)).ToHashSet(StringComparer.Ordinal);
+        var knownAttempts = sessions.Select(s => s["attemptId"].Str()).Where(a => !string.IsNullOrEmpty(a)).ToHashSet(StringComparer.Ordinal);
 
         void Add(JsonObject? s)
         {
             if (s == null || sessions.Count >= SessionLimit) return;
-            var aId = s["attemptId"]?.GetValue<string>();
+            var aId = s["attemptId"].Str();
             if (!string.IsNullOrEmpty(aId) && knownAttempts.Contains(aId)) return;
             sessions.Add(s);
             if (!string.IsNullOrEmpty(aId)) knownAttempts.Add(aId);
         }
 
-        var history = (options["history"] as JsonArray)?.OfType<JsonObject>().Where(r => r["id"]?.GetValue<string>() == projectId).TakeLast(SessionLimit).Reverse().ToList() ?? new List<JsonObject>();
+        var history = (options["history"] as JsonArray)?.OfType<JsonObject>().Where(r => r["id"].Str() == projectId).TakeLast(SessionLimit).Reverse().ToList() ?? new List<JsonObject>();
         var execution = options["execution"] as JsonObject ?? new JsonObject();
 
         foreach (var record in history)
@@ -254,36 +254,36 @@ public static class ActivitySessions
 
     public static JsonObject PagedProjectActivitySessions(JsonObject options)
     {
-        var projectId = options["projectId"]?.GetValue<string>() ?? "";
+        var projectId = options["projectId"].Str() ?? "";
         var row = options["row"] as JsonObject ?? new JsonObject();
         var currentParts = (options["currentParts"] as JsonArray ?? row["dispatch"] as JsonArray)?.OfType<JsonObject>().ToList() ?? new List<JsonObject>();
         var history = (options["history"] as JsonArray)?.OfType<JsonObject>().ToList() ?? new List<JsonObject>();
         var execution = options["execution"] as JsonObject ?? new JsonObject();
 
-        int limit = options["limit"]?.GetValue<int>() ?? SessionLimit;
+        int limit = options["limit"].Int() ?? SessionLimit;
         limit = Math.Min(SessionLimit, Math.Max(1, limit));
-        int offset = options["offset"]?.GetValue<int>() ?? 0;
+        int offset = options["offset"].Int() ?? 0;
         offset = Math.Max(0, offset);
 
         var metadata = new List<(JsonObject part, JsonObject record, bool historical, int index)>();
         var known = new HashSet<string>(StringComparer.Ordinal);
 
-        var megas = (execution["megaTasks"] as JsonArray)?.OfType<JsonObject>().Where(m => m["projectId"]?.GetValue<string>() == projectId).ToDictionary(m => m["id"]?.GetValue<string>() ?? "", m => m, StringComparer.Ordinal) ?? new Dictionary<string, JsonObject>();
-        var subs = (execution["subTasks"] as JsonArray)?.OfType<JsonObject>().ToDictionary(s => s["id"]?.GetValue<string>() ?? "", s => s, StringComparer.Ordinal) ?? new Dictionary<string, JsonObject>();
+        var megas = (execution["megaTasks"] as JsonArray)?.OfType<JsonObject>().Where(m => m["projectId"].Str() == projectId).ToDictionary(m => m["id"].Str() ?? "", m => m, StringComparer.Ordinal) ?? new Dictionary<string, JsonObject>();
+        var subs = (execution["subTasks"] as JsonArray)?.OfType<JsonObject>().ToDictionary(s => s["id"].Str() ?? "", s => s, StringComparer.Ordinal) ?? new Dictionary<string, JsonObject>();
 
         void Add(JsonObject part, JsonObject record, bool historical, int index)
         {
             if (string.IsNullOrEmpty(projectId)) return;
-            var pProj = part["projectId"]?.GetValue<string>();
+            var pProj = part["projectId"].Str();
             if (!string.IsNullOrEmpty(pProj) && pProj != projectId) return;
 
-            var megaTaskId = part["megaTaskId"]?.GetValue<string>() ?? record["megaTaskId"]?.GetValue<string>();
+            var megaTaskId = part["megaTaskId"].Str() ?? record["megaTaskId"].Str();
             if (!string.IsNullOrEmpty(megaTaskId) && !megas.ContainsKey(megaTaskId)) return;
 
-            var subTaskId = part["subTaskId"]?.GetValue<string>();
-            if (!string.IsNullOrEmpty(subTaskId) && subs.TryGetValue(subTaskId, out var sub) && sub["megaTaskId"]?.GetValue<string>() != megaTaskId) return;
+            var subTaskId = part["subTaskId"].Str();
+            if (!string.IsNullOrEmpty(subTaskId) && subs.TryGetValue(subTaskId, out var sub) && sub["megaTaskId"].Str() != megaTaskId) return;
 
-            var attemptId = part["attemptId"]?.GetValue<string>();
+            var attemptId = part["attemptId"].Str();
             var key = !string.IsNullOrEmpty(attemptId) ? $"{megaTaskId ?? "null"}:{subTaskId ?? "null"}:{attemptId}" : "legacy-" + index;
             if (known.Contains(key)) return;
             known.Add(key);
@@ -291,14 +291,14 @@ public static class ActivitySessions
         }
 
         int idx = 0;
-        var rowProj = row["projectId"]?.GetValue<string>();
-        var rowId = row["id"]?.GetValue<string>();
+        var rowProj = row["projectId"].Str();
+        var rowId = row["id"].Str();
         if ((string.IsNullOrEmpty(rowProj) || rowProj == projectId) && (string.IsNullOrEmpty(rowId) || rowId == projectId))
         {
             foreach (var part in currentParts) Add(part, row, false, idx++);
         }
 
-        foreach (var record in history.Where(r => r["id"]?.GetValue<string>() == projectId).Reverse())
+        foreach (var record in history.Where(r => r["id"].Str() == projectId).Reverse())
         {
             if (record["dispatch"] is JsonArray dArr)
             {
@@ -308,7 +308,7 @@ public static class ActivitySessions
 
         if (execution["results"] is JsonArray resArr)
         {
-            foreach (var result in resArr.OfType<JsonObject>().Where(r => megas.ContainsKey(r["megaTaskId"]?.GetValue<string>() ?? "") && (string.IsNullOrEmpty(r["projectId"]?.GetValue<string>()) || r["projectId"]?.GetValue<string>() == projectId)).Reverse())
+            foreach (var result in resArr.OfType<JsonObject>().Where(r => megas.ContainsKey(r["megaTaskId"].Str() ?? "") && (string.IsNullOrEmpty(r["projectId"].Str()) || r["projectId"].Str() == projectId)).Reverse())
             {
                 var copy = (JsonObject)result.DeepClone();
                 copy["modelId"] = result["assignedModelId"]?.DeepClone();
@@ -321,7 +321,7 @@ public static class ActivitySessions
         var sessions = new JsonArray();
         foreach (var item in pagedSlice)
         {
-            var logPath = item.part["logPath"]?.GetValue<string>();
+            var logPath = item.part["logPath"].Str();
             var sessionOpt = new JsonObject
             {
                 ["projectId"] = projectId,

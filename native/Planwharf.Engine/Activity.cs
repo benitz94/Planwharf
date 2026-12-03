@@ -63,12 +63,12 @@ public static class Activity
             try { inputObj = JsonNode.Parse(s) as JsonObject; } catch { }
         }
 
-        var pathVal = inputObj?["AbsolutePath"]?.GetValue<string>() ??
-                      inputObj?["TargetFile"]?.GetValue<string>() ??
-                      inputObj?["file_path"]?.GetValue<string>() ??
-                      inputObj?["path"]?.GetValue<string>() ??
-                      inputObj?["file"]?.GetValue<string>() ??
-                      inputObj?["filename"]?.GetValue<string>();
+        var pathVal = inputObj?["AbsolutePath"].Str() ??
+                      inputObj?["TargetFile"].Str() ??
+                      inputObj?["file_path"].Str() ??
+                      inputObj?["path"].Str() ??
+                      inputObj?["file"].Str() ??
+                      inputObj?["filename"].Str();
 
         var target = FileName(pathVal);
         var n = name ?? "";
@@ -78,7 +78,7 @@ public static class Activity
 
         if (Regex.IsMatch(n, @"^(?:Write|Edit|MultiEdit|NotebookEdit)$|write_to_file|write_file|replace_file|edit_file|apply_patch|replace_string|multi_replace", RegexOptions.IgnoreCase | RegexOptions.ECMAScript))
         {
-            var patch = inputObj?["patch"]?.GetValue<string>() ?? inputObj?["input"]?.GetValue<string>() ?? inputObj?["CodeContent"]?.GetValue<string>() ?? "";
+            var patch = inputObj?["patch"].Str() ?? inputObj?["input"].Str() ?? inputObj?["CodeContent"].Str() ?? "";
             var patchMatch = Regex.Match(patch, @"\*\*\* (?:Update|Add) File:\s*([^\r\n]+)", RegexOptions.ECMAScript);
             var patchTarget = patchMatch.Success ? FileName(patchMatch.Groups[1].Value) : "";
             var chosen = !string.IsNullOrEmpty(target) ? target : patchTarget;
@@ -87,7 +87,7 @@ public static class Activity
 
         if (Regex.IsMatch(n, @"run_command|exec_command|command_execution|shell|terminal|bash", RegexOptions.IgnoreCase | RegexOptions.ECMAScript))
         {
-            var cmd = inputObj?["CommandLine"]?.GetValue<string>() ?? inputObj?["command"]?.GetValue<string>() ?? inputObj?["cmd"]?.GetValue<string>() ?? "";
+            var cmd = inputObj?["CommandLine"].Str() ?? inputObj?["command"].Str() ?? inputObj?["cmd"].Str() ?? "";
             return CommandActivity(cmd);
         }
 
@@ -137,64 +137,64 @@ public static class Activity
     {
         if (row["step_update"] is JsonObject step)
         {
-            var stepType = step["step_type"]?.GetValue<string>();
+            var stepType = step["step_type"].Str();
             if (stepType is "tool" or "tool_call")
             {
-                var toolName = step["tool_name"]?.GetValue<string>() ?? step["tool_info"]?["name"]?.GetValue<string>() ?? "";
+                var toolName = step["tool_name"].Str() ?? step["tool_info"]?["name"].Str() ?? "";
                 var toolParams = step["tool_info"]?["parameters"] ?? step["parameters"];
                 var action = ToolActivity(toolName, toolParams);
-                var state = step["state"]?.GetValue<string>();
+                var state = step["state"].Str();
                 if (state is "ERROR" or "FAILED")
                     return $"Hit an error while {char.ToLowerInvariant(action[0]) + action[1..]}";
                 return state == "DONE" ? $"Finished {char.ToLowerInvariant(action[0]) + action[1..]}" : action;
             }
             if (stepType == "agent_response")
             {
-                var delta = step["text_delta"]?.GetValue<string>();
+                var delta = step["text_delta"].Str();
                 if (!string.IsNullOrEmpty(delta)) return PlainActivity(delta);
-                if (step["state"]?.GetValue<string>() == "ACTIVE") return "Preparing a response about the assigned task.";
+                if (step["state"].Str() == "ACTIVE") return "Preparing a response about the assigned task.";
                 return "";
             }
         }
 
         if (row["item"] is JsonObject item)
         {
-            var itemType = item["type"]?.GetValue<string>();
+            var itemType = item["type"].Str();
             if (itemType == "command_execution")
             {
-                if (item["exit_code"] is JsonNode ecNode && ecNode.GetValue<int>() != 0)
+                if (item["exit_code"] is JsonNode ecNode && ecNode.Int() != 0)
                     return "Hit an error while running a project command.";
-                var action = CommandActivity(item["command"]?.GetValue<string>());
-                return row["type"]?.GetValue<string>() == "item.completed" ? $"Finished {char.ToLowerInvariant(action[0]) + action[1..]}" : action;
+                var action = CommandActivity(item["command"].Str());
+                return row["type"].Str() == "item.completed" ? $"Finished {char.ToLowerInvariant(action[0]) + action[1..]}" : action;
             }
             if (itemType == "file_change")
             {
-                var changes = (item["changes"] as JsonArray)?.OfType<JsonObject>().Select(c => FileName(c["path"]?.GetValue<string>())).Where(p => !string.IsNullOrEmpty(p)).ToList();
+                var changes = (item["changes"] as JsonArray)?.OfType<JsonObject>().Select(c => FileName(c["path"].Str())).Where(p => !string.IsNullOrEmpty(p)).ToList();
                 return $"Writing project files{(changes != null && changes.Count > 0 ? ": " + string.Join(", ", changes) : "")}.";
             }
             if (itemType == "agent_message")
-                return PlainActivity(item["text"]?.GetValue<string>());
+                return PlainActivity(item["text"].Str());
         }
 
         var block = row["content_block"] as JsonObject ?? (row["event"] as JsonObject)?["content_block"] as JsonObject;
-        if (block?["type"]?.GetValue<string>() == "tool_use")
-            return ToolActivity(block["name"]?.GetValue<string>(), block["input"]);
+        if (block?["type"].Str() == "tool_use")
+            return ToolActivity(block["name"].Str(), block["input"]);
 
-        if (row["type"]?.GetValue<string>() == "assistant" && (row["message"] as JsonObject)?["content"] is JsonArray contentArr)
+        if (row["type"].Str() == "assistant" && (row["message"] as JsonObject)?["content"] is JsonArray contentArr)
         {
-            var tool = contentArr.OfType<JsonObject>().FirstOrDefault(p => p["type"]?.GetValue<string>() == "tool_use");
-            if (tool != null) return ToolActivity(tool["name"]?.GetValue<string>(), tool["input"]);
-            var texts = contentArr.OfType<JsonObject>().Where(p => p["type"]?.GetValue<string>() == "text").Select(p => PlainActivity(p["text"]?.GetValue<string>())).Where(s => !string.IsNullOrEmpty(s));
+            var tool = contentArr.OfType<JsonObject>().FirstOrDefault(p => p["type"].Str() == "tool_use");
+            if (tool != null) return ToolActivity(tool["name"].Str(), tool["input"]);
+            var texts = contentArr.OfType<JsonObject>().Where(p => p["type"].Str() == "text").Select(p => PlainActivity(p["text"].Str())).Where(s => !string.IsNullOrEmpty(s));
             return string.Join(" ", texts);
         }
 
-        if (row["event"]?.GetValue<string>() == "result" && row["result"] is JsonObject resObj)
-            return resObj["status"]?.GetValue<string>() == "SUCCESS" ? "Worker finished and returned its report." : "Worker reported an unsuccessful result.";
+        if (row["event"].Str() == "result" && row["result"] is JsonObject resObj)
+            return resObj["status"].Str() == "SUCCESS" ? "Worker finished and returned its report." : "Worker reported an unsuccessful result.";
 
-        if (row["type"]?.GetValue<string>() == "result")
-            return row["is_error"]?.GetValue<bool>() == true ? "Worker reported an error." : "Worker returned its final response.";
+        if (row["type"].Str() == "result")
+            return row["is_error"].Bool() == true ? "Worker reported an error." : "Worker returned its final response.";
 
-        if (row["event"]?.GetValue<string>() == "init" || row["type"]?.GetValue<string>() == "thread.started")
+        if (row["event"].Str() == "init" || row["type"].Str() == "thread.started")
             return "Worker connected. Starting the assigned task.";
 
         return "";
@@ -202,9 +202,9 @@ public static class Activity
 
     public static JsonObject ActivityCapabilities(JsonObject? context = null)
     {
-        var adapter = context?["adapter"]?.GetValue<string>() ?? context?["provider"]?.GetValue<string>();
+        var adapter = context?["adapter"].Str() ?? context?["provider"].Str();
         bool api = adapter == "api";
-        bool isLead = context?["lead"]?.GetValue<bool>() == true;
+        bool isLead = context?["lead"].Bool() == true;
         bool structured = adapter is "antigravity" or "claude" || api || (isLead && adapter is "codex" or "grok");
 
         string expectedFormat = structured
@@ -235,9 +235,9 @@ public static class Activity
 
     private static JsonObject BaseEvent(JsonObject context, string protocol, string message, string provenance)
     {
-        var prov = context["providerId"]?.GetValue<string>() ?? context["provider"]?.GetValue<string>() ?? "unknown";
-        var adap = context["adapter"]?.GetValue<string>() ?? context["provider"]?.GetValue<string>() ?? "unknown";
-        var mod = context["model"]?.GetValue<string>() ?? "";
+        var prov = context["providerId"].Str() ?? context["provider"].Str() ?? "unknown";
+        var adap = context["adapter"].Str() ?? context["provider"].Str() ?? "unknown";
+        var mod = context["model"].Str() ?? "";
 
         return new JsonObject
         {
@@ -314,46 +314,46 @@ public static class Activity
             var block = row["content_block"] ?? (row["event"] as JsonObject)?["content_block"];
 
             string protocol = step != null ? "antigravity-step" :
-                              item != null || row["type"]?.GetValue<string>() == "thread.started" || Regex.IsMatch(row["type"]?.GetValue<string>() ?? "", @"^turn\.") ? "item-events" :
-                              block != null || row["type"]?.GetValue<string>() is "assistant" or "result" ? "message-events" :
-                              row["event"]?.GetValue<string>() is "result" or "init" ? "antigravity-result" : "unknown";
+                              item != null || row["type"].Str() == "thread.started" || Regex.IsMatch(row["type"].Str() ?? "", @"^turn\.") ? "item-events" :
+                              block != null || row["type"].Str() is "assistant" or "result" ? "message-events" :
+                              row["event"].Str() is "result" or "init" ? "antigravity-result" : "unknown";
 
             var msg = EventActivity(row);
-            if (row["type"]?.GetValue<string>() is "turn.failed" or "error") msg = "Worker reported an error.";
+            if (row["type"].Str() is "turn.failed" or "error") msg = "Worker reported an error.";
             if (string.IsNullOrEmpty(msg))
             {
-                events.Add(UnknownEvent(ctx, protocol, row["type"]?.GetValue<string>() ?? row["event"]?.GetValue<string>() ?? ""));
+                events.Add(UnknownEvent(ctx, protocol, row["type"].Str() ?? row["event"].Str() ?? ""));
                 continue;
             }
 
-            bool reported = step?["step_type"]?.GetValue<string>() == "agent_response" ||
-                            item?["type"]?.GetValue<string>() == "agent_message" ||
-                            row["type"]?.GetValue<string>() == "result" ||
-                            row["event"]?.GetValue<string>() == "result" ||
-                            (row["type"]?.GetValue<string>() == "assistant" &&
-                             !((row["message"] as JsonObject)?["content"] as JsonArray ?? new JsonArray()).OfType<JsonObject>().Any(p => p["type"]?.GetValue<string>() == "tool_use"));
+            bool reported = step?["step_type"].Str() == "agent_response" ||
+                            item?["type"].Str() == "agent_message" ||
+                            row["type"].Str() == "result" ||
+                            row["event"].Str() == "result" ||
+                            (row["type"].Str() == "assistant" &&
+                             !((row["message"] as JsonObject)?["content"] as JsonArray ?? new JsonArray()).OfType<JsonObject>().Any(p => p["type"].Str() == "tool_use"));
 
             var result = BaseEvent(ctx, protocol, msg, reported ? "reported" : "observed");
             var technical = (JsonObject)result["technical"]!;
-            technical["eventType"] = ActivityEvents.Sanitize(row["type"]?.GetValue<string>() ?? row["event"]?.GetValue<string>() ?? "", 80);
+            technical["eventType"] = ActivityEvents.Sanitize(row["type"].Str() ?? row["event"].Str() ?? "", 80);
 
-            var tool = step?["tool_name"]?.GetValue<string>() ??
-                       step?["tool_info"]?["name"]?.GetValue<string>() ??
-                       (block as JsonObject)?["name"]?.GetValue<string>() ??
-                       ((row["message"] as JsonObject)?["content"] as JsonArray)?.OfType<JsonObject>().FirstOrDefault(p => p["type"]?.GetValue<string>() == "tool_use")?["name"]?.GetValue<string>();
+            var tool = step?["tool_name"].Str() ??
+                       step?["tool_info"]?["name"].Str() ??
+                       (block as JsonObject)?["name"].Str() ??
+                       ((row["message"] as JsonObject)?["content"] as JsonArray)?.OfType<JsonObject>().FirstOrDefault(p => p["type"].Str() == "tool_use")?["name"].Str();
 
             if (!string.IsNullOrEmpty(tool)) technical["tool"] = ActivityEvents.Sanitize(tool, 80);
-            if (item?["exit_code"] is JsonNode ecNode) technical["exitCode"] = ecNode.GetValue<int>();
+            if (item?["exit_code"] is JsonNode ecNode) technical["exitCode"] = ecNode.DeepClone();
 
-            result["state"] = (step?["state"]?.GetValue<string>() is "ERROR" or "FAILED") ||
-                              row["type"]?.GetValue<string>() is "turn.failed" or "error" ||
-                              row["is_error"]?.GetValue<bool>() == true ||
-                              (item?["exit_code"] is JsonNode ec && ec.GetValue<int>() != 0) ? "failed" :
-                              (step?["state"]?.GetValue<string>() == "DONE" ||
-                               row["type"]?.GetValue<string>() is "item.completed" or "result" ||
-                               row["event"]?.GetValue<string>() == "result") ? "finished" : "observed";
+            result["state"] = (step?["state"].Str() is "ERROR" or "FAILED") ||
+                              row["type"].Str() is "turn.failed" or "error" ||
+                              row["is_error"].Bool() == true ||
+                              (item?["exit_code"] is JsonNode ec && ec.Int() != 0) ? "failed" :
+                              (step?["state"].Str() == "DONE" ||
+                               row["type"].Str() is "item.completed" or "result" ||
+                               row["event"].Str() == "result") ? "finished" : "observed";
 
-            if (row["event"]?.GetValue<string>() == "result" && (row["result"] as JsonObject)?["status"]?.GetValue<string>() is string rStatus && rStatus != "SUCCESS")
+            if (row["event"].Str() == "result" && (row["result"] as JsonObject)?["status"].Str() is string rStatus && rStatus != "SUCCESS")
                 result["state"] = "failed";
 
             events.Add(result);
@@ -367,7 +367,7 @@ public static class Activity
         var messages = new List<string>();
         foreach (var ev in ActivityEventsList(tail))
         {
-            var friendly = ev["friendly"]?.GetValue<string>();
+            var friendly = ev["friendly"].Str();
             if (!string.IsNullOrEmpty(friendly) && (messages.Count == 0 || messages[^1] != friendly))
                 messages.Add(friendly);
         }
@@ -395,13 +395,13 @@ public static class Activity
                 var row = JsonNode.Parse(line) as JsonObject;
                 if (row == null) continue;
                 string? text = null;
-                if (row["event"]?.GetValue<string>() == "result")
-                    text = (row["result"] as JsonObject)?["response"]?.GetValue<string>();
-                else if ((row["item"] as JsonObject)?["type"]?.GetValue<string>() == "agent_message")
-                    text = (row["item"] as JsonObject)?["text"]?.GetValue<string>();
-                else if (row["type"]?.GetValue<string>() == "assistant" && (row["message"] as JsonObject)?["content"] is JsonArray contentArr)
-                    text = string.Join("\n", contentArr.OfType<JsonObject>().Where(p => p["type"]?.GetValue<string>() == "text").Select(p => p["text"]?.GetValue<string>()));
-                else if (row["type"]?.GetValue<string>() == "result" && row["result"] is JsonValue rv && rv.TryGetValue<string>(out var s))
+                if (row["event"].Str() == "result")
+                    text = (row["result"] as JsonObject)?["response"].Str();
+                else if ((row["item"] as JsonObject)?["type"].Str() == "agent_message")
+                    text = (row["item"] as JsonObject)?["text"].Str();
+                else if (row["type"].Str() == "assistant" && (row["message"] as JsonObject)?["content"] is JsonArray contentArr)
+                    text = string.Join("\n", contentArr.OfType<JsonObject>().Where(p => p["type"].Str() == "text").Select(p => p["text"].Str()));
+                else if (row["type"].Str() == "result" && row["result"] is JsonValue rv && rv.TryGetValue<string>(out var s))
                     text = s;
 
                 if (!string.IsNullOrWhiteSpace(text)) report = text;
