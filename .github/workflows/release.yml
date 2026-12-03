@@ -206,4 +206,15 @@ jobs:
       - name: Publish the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release edit "${{ needs.release.outputs.tag }}" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+        run: |
+          set -euo pipefail
+          tag="${{ needs.release.outputs.tag }}"
+          # The owner's computer runs Windows. A release without the Windows app must not become the latest one:
+          # the app would offer it and then say "This release has no Planwharf app for this computer" (v0.2.227).
+          # It is published as a prerelease instead, which the native updater skips.
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -qx "Planwharf-native-win-x64-$tag.zip"; then
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          else
+            echo "::warning::$tag has no Windows app; published as a prerelease, not as the latest release."
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease
+          fi
