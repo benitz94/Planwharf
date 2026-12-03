@@ -53,11 +53,20 @@ public static partial class EngineRoutes
         catch (Exception error)
         {
             // The reply stays the generic one, as server.cjs; the diary keeps what really failed.
-            Planwharf.Engine.Diary.Log($"route {request.Method} {request.Path} failed: {error.GetType().Name}: {error.Message} | {error.StackTrace?.Split('\n').FirstOrDefault()?.Trim()}");
+            // The whole trace of Planwharf's own frames: the first line alone (System.Text.Json) did not say where.
+            var frames = (error.ToString().Split('\n'))
+                .Select(line => line.Trim())
+                .Where(line => line.StartsWith("at Planwharf.", StringComparison.Ordinal) || line.StartsWith("---> ", StringComparison.Ordinal))
+                .Take(12);
+            var trace = string.Join(" | ", frames);
+            // The same failure repeats every two seconds: its trace is written once, then a short line.
+            var first = FailuresSeen.TryAdd(error.GetType().Name + error.Message + trace, 0);
+            Planwharf.Engine.Diary.Log($"route {request.Method} {request.Path} failed: {error.GetType().Name}: {error.Message}" + (first ? " | " + trace : " (same trace as before)"));
             return Error(500, "Failed to read or save file. No revision was added.");
         }
     }
 
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> FailuresSeen = new();
     internal static IReadOnlyDictionary<string, RouteHandler> Table => Routes;
 
     static readonly Dictionary<string, RouteHandler> Routes = Build();
