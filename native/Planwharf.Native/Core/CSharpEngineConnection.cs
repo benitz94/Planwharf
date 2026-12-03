@@ -1539,7 +1539,9 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
             Note("monitor");
             Task tail;
             lock (_queueGate) tail = _queueTail;
-            await tail.WaitAsync(ShutdownTimeout).ConfigureAwait(false);
+            // The last write may have failed (its caller already got the error): it has still ended, so the writer
+            // is drained. Only a write that has not ended keeps the lock.
+            if (await Task.WhenAny(tail, Task.Delay(ShutdownTimeout)).ConfigureAwait(false) != tail) throw new TimeoutException();
             Note("drain");
             if (_orchestrator is not null)
             {
@@ -1571,16 +1573,27 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
     bool ReleaseIfOwner()
     {
         if (_lockFile is null || _ownerId is null) return true;
-        try
+        // On Windows another program (an antivirus scan, a file viewer) can hold the lock file for a moment, so a read
+        // fails or a deleted file still shows until it lets go (Windows CI). Try again for about two seconds before
+        // keeping the lock.
+        for (var attempt = 0; attempt < 40; attempt++)
         {
-            var raw = File.ReadAllText(_lockFile);
-            if (JsonNode.Parse(raw) is not JsonObject record) return false;
-            if (record["ownerId"]?.GetValue<string>() != _ownerId) return false;
-            File.Delete(_lockFile);
-            return !File.Exists(_lockFile);
+            try
+            {
+                var raw = File.ReadAllText(_lockFile);
+                if (JsonNode.Parse(raw) is not JsonObject record) return false;
+                if (record["ownerId"] is not JsonValue owner || !owner.TryGetValue<string>(out var id) || id != _ownerId) return false;
+                File.Delete(_lockFile);
+                if (!File.Exists(_lockFile)) return true;
+            }
+            catch (FileNotFoundException) { return true; }
+            catch (DirectoryNotFoundException) { return true; }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (System.Text.Json.JsonException) { return false; }
+            Thread.Sleep(50);
         }
-        catch (FileNotFoundException) { return true; }
-        catch { return false; }
+        return false;
     }
 
     void Note(string step)
