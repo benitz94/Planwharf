@@ -158,15 +158,22 @@ public static partial class EngineRoutes
         throw new RouteFailure(400, "Invalid data.");
     }
 
+    static int _snapshotsLogged;
     static async Task<EngineReply> OrchestratorSnapshot(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken ct)
     {
         var team = query.Get("team");
         if (string.IsNullOrEmpty(team)) team = null;
         var readOnly = query.Get("readOnly") == "1";
         var quickRead = readOnly && services.ModelsChecking;
+        // The diary follows the first snapshots: the owner's first C# start never answered one (3 December 2026).
+        var diary = Interlocked.Increment(ref _snapshotsLogged) <= 3;
+        void Step(string text) { if (diary) Planwharf.Engine.Diary.Log("snapshot: " + text); }
+        Step("waiting for the start" + (readOnly ? " (read only)" : ""));
         await services.WaitStartupAsync(!quickRead, waitLegacy: true, ct).ConfigureAwait(false);
+        Step("start finished; checking accounts");
         if (!quickRead)
             await services.SyncAccountsAsync(ct).ConfigureAwait(false);
+        Step(readOnly ? "accounts checked; reading" : "accounts checked; waiting for the writer");
         var orchestra = services.Orchestrator;
         Task<OrchestratorStateSnapshot> Take() => team is null
             ? (readOnly ? orchestra.SnapshotAsync(cancellationToken: ct) : orchestra.TickAsync(cancellationToken: ct))

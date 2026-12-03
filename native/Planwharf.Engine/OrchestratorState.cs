@@ -1811,9 +1811,11 @@ public sealed class OrchestratorState
             if (!process.WaitForExit(4000))
             {
                 try { process.Kill(entireProcessTree: true); } catch { }
+                Diary.Log($"git {string.Join(' ', args)}: no answer in 4 s, stopped");
                 return "";
             }
             if (process.ExitCode != 0) return "";
+            if (!Diary.Settled("git " + string.Join(' ', args), stdoutTask, stderrTask)) return "";
             var output = stdoutTask.GetAwaiter().GetResult();
             _ = stderrTask.IsCompleted;
             return args.Length > 0 && args[0] == "status" ? output.TrimEnd('\r', '\n') : output.Trim();
@@ -2732,17 +2734,25 @@ public sealed class OrchestratorState
             StringOrNull(a["answer"]), StringOrNull(a["at"]), (JsonObject)a.DeepClone())).ToArray() ?? [];
     }
 
+    int _ticksLogged;
     public async Task<OrchestratorStateSnapshot> TickAsync(string? projectId = null, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        // The diary follows the first ticks step by step: the owner's first C# start never finished one (3 December 2026).
+        var diary = Interlocked.Increment(ref _ticksLogged) <= 3;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        void Step(string text) { if (diary || clock.ElapsedMilliseconds > 5000) Diary.Log($"tick: {text} ({clock.ElapsedMilliseconds} ms)"); }
+        Step("start");
         var gateAcquired = await WaitGateIfNeededAsync(cancellationToken).ConfigureAwait(false);
         using var _ = PushGateScope(gateAcquired);
         cancellationToken.ThrowIfCancellationRequested();
 
         if (_collaborators.RestoreUnavailableModels is not null) _collaborators.RestoreUnavailableModels();
         else RestoreUnavailableModels();
+        Step("reading quota");
         if (_collaborators.RefreshPlans is not null)
             await _collaborators.RefreshPlans(false, cancellationToken).ConfigureAwait(false);
+        Step("quota read");
         cancellationToken.ThrowIfCancellationRequested();
         var plan = _collaborators.ReadPlan is null ? new NotebookPlan([])
             : await _collaborators.ReadPlan(cancellationToken).ConfigureAwait(false);
@@ -2758,10 +2768,12 @@ public sealed class OrchestratorState
                 var context = new OrchestratorTickProject(item, EntryRow(item.Id),
                     _startupProjects!.TryGetValue(item.Id, out var initial) && initial.Contains(item.Tasks?.FirstOrDefault(t => t.Status == "running")?.Id ?? ""),
                     _sessionId, cancellationToken);
+                Step("project " + item.Id);
                 if (_collaborators.Decide is not null) _collaborators.Decide(context);
                 else DecideProject(context);
             }
         }
+        Step("projects done");
         cancellationToken.ThrowIfCancellationRequested();
         if (_collaborators.RefreshPhaseTwoResearch is not null)
             _collaborators.RefreshPhaseTwoResearch(plan, !IsShuttingDown, projectId);
@@ -2777,7 +2789,9 @@ public sealed class OrchestratorState
         }
         cancellationToken.ThrowIfCancellationRequested();
         Persist();
-        return Snapshot(plan, projectId);
+        var snapshot = Snapshot(plan, projectId);
+        Step("done");
+        return snapshot;
     }
 
     private bool IsShuttingDown => _collaborators.IsShuttingDown?.Invoke() == true;

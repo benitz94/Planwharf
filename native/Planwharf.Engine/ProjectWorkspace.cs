@@ -325,8 +325,7 @@ public static class ProjectWorkspace
             WaitQuiet(stdoutTask, stderrTask);
             return false;
         }
-        process.WaitForExit();
-        WaitQuiet(stdoutTask, stderrTask);
+        if (!Diary.Settled("git worktree list", stdoutTask, stderrTask)) return false;
         var stdout = stdoutTask.Result;
         var stderr = stderrTask.Result;
         if (stdout.Overflow || stderr.Overflow || process.ExitCode != 0) return false;
