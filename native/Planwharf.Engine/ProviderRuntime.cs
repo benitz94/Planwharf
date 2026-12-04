@@ -1,6 +1,8 @@
 // Port of engine/provider-runtime.cjs.
 using System.Collections;
 using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -52,7 +54,13 @@ public static class ProviderRuntime
         IDictionary<string, string>? inherited = null,
         string? platform = null)
     {
-        var env = ProviderEnvironment(adapter, inherited, platform);
+        return WithAccount(ProviderEnvironment(adapter, inherited, platform), adapter, model);
+    }
+
+    // A second account has its own settings folder. Login variables from this process belong to the first account
+    // and would make the folder's sign-in be ignored.
+    public static Dictionary<string, string> WithAccount(Dictionary<string, string> env, string adapter, JsonObject? model)
+    {
         var folder = model?["settingsFolder"]?.ToString();
         if (string.IsNullOrEmpty(folder) || folder.IndexOfAny(['\r', '\n', '\0']) >= 0)
             return env;
@@ -129,16 +137,60 @@ public static class ProviderRuntime
         if (env.ContainsKey("CODEX_CA_CERTIFICATE") || env.ContainsKey("SSL_CERT_FILE"))
             return env;
 
-        if (_codexCertificateBundle == null)
+        // Windows native certificate discovery can fail in restricted desktop sessions. Supply the trusted roots of
+        // this computer through Codex's supported CA setting; never disable verification or replace a configured
+        // bundle. The bundle used to be written empty, so Codex trusted nothing and every lead reply failed with
+        // "workspace routing discovery failed" (owner, 4 December 2026).
+        lock (CertificateLock)
         {
-            var certDir = Path.Combine(Path.GetTempPath(), "pw-codex-ca-" + Guid.NewGuid().ToString("N")[..8]);
-            Directory.CreateDirectory(certDir);
-            var file = Path.Combine(certDir, "trusted-roots.pem");
-            File.WriteAllText(file, "# Codex CA Bundle\n");
-            _codexCertificateBundle = file;
+            if (_codexCertificateBundle == null)
+            {
+                var roots = TrustedRootsPem();
+                if (roots.Count == 0)
+                    throw new InvalidOperationException(Strings.T("No trusted certificates available for Codex HTTPS. Configure CODEX_CA_CERTIFICATE."));
+                var certDir = Path.Combine(Path.GetTempPath(), "pw-codex-ca-" + Guid.NewGuid().ToString("N")[..8]);
+                Directory.CreateDirectory(certDir);
+                var file = Path.Combine(certDir, "trusted-roots.pem");
+                File.WriteAllText(file, string.Join("\n", roots) + "\n");
+                _codexCertificateBundle = file;
+                AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+                {
+                    try { File.Delete(file); Directory.Delete(certDir); }
+                    catch { /* A public CA bundle can remain if the process is forcibly terminated. */ }
+                };
+            }
         }
         env["CODEX_CA_CERTIFICATE"] = _codexCertificateBundle;
         return env;
+    }
+
+    private static readonly object CertificateLock = new();
+
+    // The root certificates this computer trusts, as PEM blocks, once each.
+    public static List<string> TrustedRootsPem()
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var pems = new List<string>();
+        foreach (var location in new[] { StoreLocation.CurrentUser, StoreLocation.LocalMachine })
+        {
+            try
+            {
+                using var store = new X509Store(StoreName.Root, location);
+                store.Open(OpenFlags.ReadOnly | OpenFlags.OpenExistingOnly);
+                foreach (var cert in store.Certificates)
+                {
+                    using (cert)
+                    {
+                        if (seen.Add(cert.Thumbprint)) pems.Add(cert.ExportCertificatePem());
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is CryptographicException or PlatformNotSupportedException or UnauthorizedAccessException)
+            {
+                // A store this account cannot open is skipped; the other one may still hold the roots.
+            }
+        }
+        return pems;
     }
 
     public static string? Executable(string provider)
