@@ -563,6 +563,7 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
         {
             WorkingDirectory = workingDirectory,
             RedirectStandardInput = redirectStdin,
+            StandardInputEncoding = redirectStdin ? new UTF8Encoding(false) : null,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
