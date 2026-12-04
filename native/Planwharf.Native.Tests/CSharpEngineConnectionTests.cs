@@ -1380,14 +1380,26 @@ public sealed class CSharpEngineConnectionTests : IDisposable
         await engine.StartAsync("test", TimeSpan.FromSeconds(5));
         await engine.WaitStartupAsync(waitModels: true, waitLegacy: true);
 
-        File.WriteAllText(engine.PlanFile, "{not json");
+        await WriteWhileTheEngineMayReadAsync(engine.PlanFile, "{not json");
         await engine.MonitorTickAsync();
-        File.WriteAllText(engine.PlanFile, new JsonObject
+        await WriteWhileTheEngineMayReadAsync(engine.PlanFile, new JsonObject
         {
             ["schema"] = 2,
             ["projects"] = new JsonArray(CreateProjectJson("alpha", "Alpha", new JsonArray(), data))
         }.ToJsonString());
         await engine.MonitorTickAsync();
+    }
+
+    // The engine reads plan.json in the background (startup work, the monitor). On Windows a write while it reads fails
+    // "being used by another process" (Windows ARM release, 4 December 2026); the engine's own writes rename a new file
+    // into place, so only a test writing the file directly needs to try again.
+    static async Task WriteWhileTheEngineMayReadAsync(string file, string text)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try { File.WriteAllText(file, text); return; }
+            catch (IOException) when (attempt < 50) { await Task.Delay(20); }
+        }
     }
 
     [Fact]
