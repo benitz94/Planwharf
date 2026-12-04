@@ -43,18 +43,25 @@ public static class ProviderStatus
     public static async Task<IReadOnlyList<StatusPageRecord>> GetProviderStatusAsync(
         Func<string, Task<(bool Ok, string Body)>>? fetchImpl = null)
     {
-        if (fetchImpl == null)
-        {
-            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
-            fetchImpl = async u =>
-            {
-                using var res = await client.GetAsync(u);
-                var content = await res.Content.ReadAsStringAsync();
-                return (res.IsSuccessStatusCode, content);
-            };
-        }
-
-        var tasks = Pages.Select(p => ReadStatusAsync(p.Id, p.Name, p.Url, fetchImpl));
-        return await Task.WhenAll(tasks);
+        if (fetchImpl != null) return await ReadAllAsync(fetchImpl);
+        using var handler = new HttpClientHandler();
+        return await GetProviderStatusAsync(handler);
     }
+
+    // The client lives until every page is read. It used to be disposed at the end of the block that made it,
+    // before any request, so every page read failed with ObjectDisposedException (owner, 4 December 2026).
+    public static async Task<IReadOnlyList<StatusPageRecord>> GetProviderStatusAsync(HttpMessageHandler handler)
+    {
+        using var client = new HttpClient(handler, disposeHandler: false) { Timeout = TimeSpan.FromSeconds(8) };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("Planwharf");
+        return await ReadAllAsync(async u =>
+        {
+            using var res = await client.GetAsync(u);
+            var content = await res.Content.ReadAsStringAsync();
+            return (res.IsSuccessStatusCode, content);
+        });
+    }
+
+    private static async Task<IReadOnlyList<StatusPageRecord>> ReadAllAsync(Func<string, Task<(bool Ok, string Body)>> fetchImpl) =>
+        await Task.WhenAll(Pages.Select(p => ReadStatusAsync(p.Id, p.Name, p.Url, fetchImpl)));
 }

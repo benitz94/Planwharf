@@ -47,4 +47,28 @@ public class ProviderStatusTests
         Assert.All(statuses, s => Assert.False(s.Up));
         Assert.All(statuses, s => Assert.Equal("Could not reach the status page.", s.Note));
     }
+
+    // The real client must still be open when the pages are read: it was disposed first, and every company
+    // showed "Could not reach the status page" (owner, 4 December 2026).
+    [Fact]
+    public async Task The_real_client_reads_every_page()
+    {
+        var handler = new PageHandler();
+        var statuses = await ProviderStatus.GetProviderStatusAsync(handler);
+        Assert.All(statuses, s => Assert.Equal("Operational.", s.Note));
+        Assert.Equal(4, handler.Asked.Count);
+        Assert.All(handler.UserAgents, agent => Assert.Equal("Planwharf", agent));
+    }
+
+    private sealed class PageHandler : HttpMessageHandler
+    {
+        public readonly System.Collections.Concurrent.ConcurrentBag<string> Asked = new();
+        public readonly System.Collections.Concurrent.ConcurrentBag<string> UserAgents = new();
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Asked.Add(request.RequestUri!.ToString());
+            UserAgents.Add(request.Headers.UserAgent.ToString());
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent("All Systems Operational") });
+        }
+    }
 }
