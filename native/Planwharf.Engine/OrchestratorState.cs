@@ -3360,39 +3360,48 @@ public sealed class OrchestratorState
 
     private async Task<InspectRepositoryResult> InspectRepositoryCoreAsync(string projectId, RepositoryInspectOptions? options, CancellationToken cancellationToken)
     {
-        var gateAcquired = await WaitGateIfNeededAsync(cancellationToken).ConfigureAwait(false);
-        using var _ = PushGateScope(gateAcquired);
-        cancellationToken.ThrowIfCancellationRequested();
-        if (string.IsNullOrWhiteSpace(projectId))
-            return new InspectRepositoryResult(false, Reason: "project not found");
+        // The repository read goes to the network (git, GitHub) and can take ten seconds or more. It runs outside the
+        // state gate, as in Node, where other requests go on while it waits: holding the gate here made the Decisions
+        // panel wait 10 s behind a 12 s repository read (owner's diary, 4 December 2026).
         NotebookPlan? fullPlan = null;
-        NotebookProject? notebookProject = null;
-        if (_collaborators.ReadPlan is not null)
+        string? folder;
         {
-            fullPlan = await _collaborators.ReadPlan(cancellationToken).ConfigureAwait(false);
-            notebookProject = fullPlan.Projects.FirstOrDefault(p => p.Id == projectId);
-            if (notebookProject is null)
+            var gateAcquired = await WaitGateIfNeededAsync(cancellationToken).ConfigureAwait(false);
+            using var _ = PushGateScope(gateAcquired);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (string.IsNullOrWhiteSpace(projectId))
                 return new InspectRepositoryResult(false, Reason: "project not found");
+            NotebookProject? notebookProject = null;
+            if (_collaborators.ReadPlan is not null)
+            {
+                fullPlan = await _collaborators.ReadPlan(cancellationToken).ConfigureAwait(false);
+                notebookProject = fullPlan.Projects.FirstOrDefault(p => p.Id == projectId);
+                if (notebookProject is null)
+                    return new InspectRepositoryResult(false, Reason: "project not found");
+            }
+            else if (_store["projects"] is not JsonObject projects || projects[projectId] is null)
+            {
+                return new InspectRepositoryResult(false, Reason: "project not found");
+            }
+            var current = EntryRow(projectId);
+            folder = notebookProject is not null
+                ? notebookProject.Folder
+                : StringOrNull(current["folder"]) ?? StringOrNull(current["facts"]?["folder"]);
         }
-        else if (_store["projects"] is not JsonObject projects || projects[projectId] is null)
-        {
-            return new InspectRepositoryResult(false, Reason: "project not found");
-        }
-        var row = EntryRow(projectId);
-        var folder = notebookProject is not null
-            ? notebookProject.Folder
-            : StringOrNull(row["folder"]) ?? StringOrNull(row["facts"]?["folder"]);
         var repository = _collaborators.InspectRepository is not null
             ? await _collaborators.InspectRepository(folder ?? "", options, cancellationToken).ConfigureAwait(false)
             : await InspectRepositoryDefaultAsync(folder, cancellationToken).ConfigureAwait(false);
-        row["repository"] = RepositoryToJson(repository);
-        if (!string.IsNullOrEmpty(folder))
+        var facts = !string.IsNullOrEmpty(folder) ? DefaultInspectJson(folder) : null;
         {
-            row["facts"] = DefaultInspectJson(folder);
+            var gateAcquired = await WaitGateIfNeededAsync(cancellationToken).ConfigureAwait(false);
+            using var _ = PushGateScope(gateAcquired);
+            var row = EntryRow(projectId);
+            row["repository"] = RepositoryToJson(repository);
+            if (facts is not null) row["facts"] = facts;
+            Persist();
+            var snapshot = fullPlan is null ? null : Snapshot(fullPlan, projectId);
+            return new InspectRepositoryResult(true, repository, snapshot, null);
         }
-        Persist();
-        var snapshot = fullPlan is null ? null : Snapshot(fullPlan, projectId);
-        return new InspectRepositoryResult(true, repository, snapshot, null);
     }
 
     private void ReconcileLegacyWatchingRow(NotebookProject item, JsonObject row)

@@ -32,8 +32,10 @@ public static class ProviderStatus
             bool incident = IncidentRegex.IsMatch(text) && !OperationalRegex.IsMatch(text);
             return new StatusPageRecord(id, name, url, !incident, incident ? "An incident is open." : "Operational.");
         }
-        catch
+        catch (Exception error)
         {
+            // The C# engine could not reach any status page on the owner's computer while Node could: say why.
+            Diary.Log($"status: {id} {url}: {error.GetType().Name}: {error.GetBaseException().Message}");
             return new StatusPageRecord(id, name, url, false, "Could not reach the status page.");
         }
     }

@@ -740,6 +740,47 @@ public sealed class OrchestratorTests
     }
 
     [Fact]
+    public async Task A_slow_repository_read_does_not_hold_other_requests()
+    {
+        // Owner's diary, 4 December 2026: the Decisions panel waited 10 s behind a 12 s repository read.
+        var dir = Path.Combine(ScenarioParityTests.RealRootForTests(Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar)), "planwharf-repo-slow-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            var plan = new NotebookPlan([new NotebookProject("alpha", "Alpha", dir, Github: "https://github.com/org/alpha")]);
+            var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var orchestra = Orchestrator.Create(new OrchestratorOptions
+            {
+                Dir = dir,
+                Phase2 = true,
+                SessionId = "slow-session",
+                Now = () => "2026-01-01T00:00:00.000Z",
+                ReadPlan = _ => Task.FromResult(plan),
+                Attempts = AttemptEngine.Create(Path.Combine(dir, "attempts")),
+                Models = FixtureModels(),
+                InspectFolder = _ => new JsonObject { ["git"] = false, ["dirty"] = new JsonArray(), ["fileCount"] = 0, ["names"] = new JsonArray() },
+                ReadRepository = async (_, _, _) =>
+                {
+                    reading.TrySetResult();
+                    await release.Task;
+                    return new RepositoryInfo(DateTimeOffset.UtcNow.ToString("O"), dir, "https://github.com/org/alpha", null, null, null, null);
+                }
+            });
+            var inspect = orchestra.InspectRepositoryAsync("alpha");
+            await reading.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var inbox = orchestra.DecisionsInboxAsync();
+            var snapshot = orchestra.SnapshotAsync();
+            Assert.Same(inbox, await Task.WhenAny(inbox, Task.Delay(TimeSpan.FromSeconds(5))));
+            Assert.Same(snapshot, await Task.WhenAny(snapshot, Task.Delay(TimeSpan.FromSeconds(5))));
+            release.SetResult();
+            Assert.True((await inspect).Ok);
+            Assert.Equal("https://github.com/org/alpha", Text(orchestra.EntryRow("alpha")["repository"]!["github"]));
+        }
+        finally { release.TrySetResult(); try { Directory.Delete(dir, true); } catch (IOException) { } }
+    }
+
+    [Fact]
     public async Task A_repository_refresh_waiting_for_the_state_does_not_block_a_tick_for_ever()
     {
         // The owner's first C# start (3 December 2026): the tick held the state gate and waited for the repository
