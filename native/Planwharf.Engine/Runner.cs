@@ -1539,7 +1539,12 @@ public static class Runner
             UseShellExecute = false,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
-            RedirectStandardInput = !string.IsNullOrEmpty(spec.Stdin)
+            RedirectStandardInput = !string.IsNullOrEmpty(spec.Stdin),
+            // The AI programs read and write UTF-8 (Node pipes are UTF-8). On Windows .NET otherwise uses the console
+            // code page, and an accented prompt reached Codex as invalid UTF-8 (owner, 4 December 2026).
+            StandardInputEncoding = string.IsNullOrEmpty(spec.Stdin) ? null : new UTF8Encoding(false),
+            StandardOutputEncoding = new UTF8Encoding(false),
+            StandardErrorEncoding = new UTF8Encoding(false)
         };
         foreach (var arg in spec.Args) psi.ArgumentList.Add(arg);
         var env = ProviderAdapters.ProviderEnvironment(spec.Provider);
@@ -1847,7 +1852,12 @@ public static class Runner
             UseShellExecute = false,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
-            RedirectStandardInput = !string.IsNullOrEmpty(spec.Stdin)
+            RedirectStandardInput = !string.IsNullOrEmpty(spec.Stdin),
+            // The AI programs read and write UTF-8 (Node pipes are UTF-8). On Windows .NET otherwise uses the console
+            // code page, and an accented prompt reached Codex as invalid UTF-8 (owner, 4 December 2026).
+            StandardInputEncoding = string.IsNullOrEmpty(spec.Stdin) ? null : new UTF8Encoding(false),
+            StandardOutputEncoding = new UTF8Encoding(false),
+            StandardErrorEncoding = new UTF8Encoding(false)
         };
         foreach (var arg in spec.Args) psi.ArgumentList.Add(arg);
         var env = ProviderAdapters.ProviderEnvironment(spec.Provider);
