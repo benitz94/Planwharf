@@ -1297,7 +1297,12 @@ public sealed partial class Orchestrator
                     continue;
                 }
                 var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                work = RefreshOneRepositoryAsync(item, ready.Task, cancellationToken);
+                // The tick starts refreshes while it holds the state gate. Without this the refresh would carry the
+                // tick's "inside the gate" mark (an AsyncLocal) and later write the row while the tick reads it
+                // ("Collection was modified", Linux ARM CI). Started without the tick's context, it waits for the gate.
+                var flow = ExecutionContext.SuppressFlow();
+                try { work = RefreshOneRepositoryAsync(item, ready.Task, cancellationToken); }
+                finally { flow.Undo(); }
                 _repositoryPending[item.Id] = work;
                 _repositoryOwners[item.Id] = (ready.Task, cancellationToken);
                 ready.SetResult();
