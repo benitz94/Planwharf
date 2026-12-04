@@ -56,6 +56,10 @@ public class ProviderRuntimeTests
         var env = ProviderRuntime.ProviderEnvironment("codex", inherited, "win32");
         Assert.True(env.ContainsKey("CODEX_CA_CERTIFICATE"));
         Assert.NotEmpty(env["CODEX_CA_CERTIFICATE"]);
+        // The bundle holds this computer's trusted roots: an empty one made Codex trust nothing (owner, 4 December 2026).
+        var pem = File.ReadAllText(env["CODEX_CA_CERTIFICATE"]);
+        Assert.Contains("-----BEGIN CERTIFICATE-----", pem);
+        Assert.Equal(ProviderRuntime.TrustedRootsPem().Count, System.Text.RegularExpressions.Regex.Matches(pem, "BEGIN CERTIFICATE").Count);
         Assert.Contains("C:\\Normal\\bin", env["PATH"]);
     }
 

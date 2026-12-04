@@ -1547,7 +1547,8 @@ public static class Runner
             StandardErrorEncoding = new UTF8Encoding(false)
         };
         foreach (var arg in spec.Args) psi.ArgumentList.Add(arg);
-        var env = ProviderAdapters.ProviderEnvironment(spec.Provider);
+        // Like engine/runner.cjs: a model of a second account runs with that account's settings folder.
+        var env = ProviderRuntime.WithAccount(ProviderAdapters.ProviderEnvironment(spec.Provider), string.IsNullOrEmpty(spec.Adapter) ? spec.Provider : spec.Adapter, info["model"] as JsonObject);
         foreach (var (k, v) in env)
         {
             if (v != null) psi.Environment[k] = v;
@@ -1860,7 +1861,7 @@ public static class Runner
             StandardErrorEncoding = new UTF8Encoding(false)
         };
         foreach (var arg in spec.Args) psi.ArgumentList.Add(arg);
-        var env = ProviderAdapters.ProviderEnvironment(spec.Provider);
+        var env = ProviderRuntime.WithAccount(ProviderAdapters.ProviderEnvironment(spec.Provider), string.IsNullOrEmpty(spec.Adapter) ? spec.Provider : spec.Adapter, opts.Model);
         foreach (var (k, v) in env)
         {
             if (v != null) psi.Environment[k] = v;

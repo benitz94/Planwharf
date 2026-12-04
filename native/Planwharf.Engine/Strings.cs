@@ -126,6 +126,7 @@ public static class Strings
         "Refresh models and verify access to this exact provider/model ID.",
         "Install or configure this adapter executable.",
         "Check connectivity and certificates before retrying.",
+        "No trusted certificates available for Codex HTTPS. Configure CODEX_CA_CERTIFICATE.",
         "Review the retained local output and retry after checking the provider CLI.",
         "Planwharf provider integration report\n\nCategory: {0}\nProvider: {1}\nAdapter: {2}\nExact model: {3}\nExit code: {4}\n\nCLI version: [fill in locally]\nExpected behavior: [describe]\nObserved behavior: [describe without credentials or personal project data]\n\nRaw logs and prompts are intentionally excluded.",
         "unavailable",
