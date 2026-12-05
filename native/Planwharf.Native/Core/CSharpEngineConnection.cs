@@ -330,6 +330,7 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
             KeepWorkPlan = () => ServerSettings.ReadKeepWorkPlan(PlanFile),
             WorkPlan = new PlanFile(null),
             PrepareTask = PrepareTaskAsync,
+            ApplyStart = ApplyStartAsync,
             FetchPlans = FetchPlansOverride ?? FetchPlansAsync,
             Attempts = attempts,
             Sentinel = sentinel,
@@ -937,6 +938,23 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
                 await SaveNotebookAsync(current, ct).ConfigureAwait(false);
             }
             return NotebookFrom(current);
+        }, ct);
+
+    // The autonomous start: the same work as the start route, from the goal of the project.
+    async ValueTask<JsonObject> ApplyStartAsync(string projectId, JsonObject options, CancellationToken ct)
+        => await InWriteQueueAsync(async () =>
+        {
+            try
+            {
+                var current = await NotebookFile.ReadPlanAsync(PlanFile, AppRoot, ct).ConfigureAwait(false) as JsonObject
+                    ?? throw new InvalidOperationException(Strings.T("The plan file is invalid."));
+                var (_, body) = await EngineRoutes.ExecuteStartAsync(this, current, projectId, options, ct).ConfigureAwait(false);
+                return body;
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                return new JsonObject { ["ok"] = false, ["reason"] = error.Message };
+            }
         }, ct);
 
     async ValueTask<JsonObject> PrepareTaskAsync(OrchestratorLeadQuestions.TaskPreparationRequest request, CancellationToken ct)

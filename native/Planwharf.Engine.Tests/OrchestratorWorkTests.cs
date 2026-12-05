@@ -123,6 +123,46 @@ public sealed class OrchestratorWorkTests
         finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
     }
 
+    // A job started from the chat gets a crew from the project's team. The C# engine passed none, and every new
+    // job stopped with "No eligible workers for the proposed MegaTask" (owner, 5 December 2026).
+    [Fact]
+    public async Task A_running_job_gets_a_crew_from_the_team()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "planwharf-work-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            JsonObject Model(string id, string provider) => new()
+            {
+                ["id"] = id, ["provider"] = provider, ["cli"] = id, ["label"] = id, ["plan"] = provider,
+                ["enabled"] = true, ["available"] = true, ["cost"] = 1, ["limit"] = 100, ["remaining"] = 100,
+                ["workerEligible"] = true, ["capabilities"] = new JsonObject { ["canCode"] = true, ["canUseTools"] = true },
+                ["roles"] = new JsonObject { ["worker"] = true, ["verifier"] = true }
+            };
+            var root = Orchestrator.Create(new OrchestratorOptions
+            {
+                Dir = dir, Phase2 = true, Attempts = AttemptEngine.Create(Path.Combine(dir, "attempts")),
+                Models = new JsonArray(Model("gpt-6-luna", "codex"), Model("claude-fable-5-2", "claude")),
+                ReadPlan = _ => Task.FromResult(new NotebookPlan([new NotebookProject("a", "A", dir,
+                    Revisions: [new NotebookRevision("Build a page", Id: "1")],
+                    Tasks: [new NotebookTask("job", "Create index.html", Detail: "Create index.html", Status: "running", ExecutionVersion: 2, Source: "chat")])])),
+                Now = () => "2026-01-01T00:00:00.000Z", IsProcessAlive = _ => false,
+                KillWorker = _ => false, SpawnWorker = _ => new JsonObject(),
+                InspectFolder = _ => new JsonObject { ["git"] = false, ["dirty"] = new JsonArray(), ["fileCount"] = 0, ["names"] = new JsonArray() }
+            });
+            await root.TickAsync("a");
+            var row = root.EntryRow("a");
+            Assert.True(Text(row["status"]) != "blocked_no_worker", Text(row["doing"]));
+            var mega = root.Bridge.Find("a", "job");
+            Assert.NotNull(mega);
+            var subs = (root.Store["execution"]?["subTasks"] as JsonArray ?? []).OfType<JsonObject>()
+                .Where(sub => Text(sub["megaTaskId"]) == Text(mega!["id"])).ToList();
+            Assert.Equal(2, subs.Count);
+            Assert.Equal(["claude-fable-5-2", "gpt-6-luna"], subs.Select(sub => Text(sub["assignedModelId"])).OrderBy(id => id));
+        }
+        finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
+    }
+
     static string Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : "";
 
     [Fact]

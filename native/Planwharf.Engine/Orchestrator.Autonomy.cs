@@ -132,17 +132,19 @@ public sealed partial class Orchestrator
         {
             settings["started"] = true;
             Persist();
-            if (_options.PrepareTask is null)
+            if (_options.ApplyStart is null)
             {
                 AutonomyStop(projectId, settings, "START_UNAVAILABLE");
                 return;
             }
+            // The work starts from the goal, as applyStart does in server.cjs. This sentence is context for
+            // the start, not the work: it used to become the task itself (owner, 5 December 2026).
             var grillContext = "Autonomous mode: no user interview. Decide open questions yourself and report your assumptions.";
             JsonObject? started;
             try
             {
-                started = await _options.PrepareTask(new OrchestratorLeadQuestions.TaskPreparationRequest(
-                    projectId, grillContext, () => AutonomyActive(projectId)), cancellationToken).ConfigureAwait(false);
+                started = await _options.ApplyStart(projectId, new JsonObject { ["timing"] = "discretion", ["grillContext"] = grillContext },
+                    cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
