@@ -92,6 +92,10 @@ public sealed class ExecutionOptions
     public required Func<string, string?, JsonObject> RowFor { get; init; }
     public required Func<string, JsonObject> Inspect { get; init; }
     public required Func<IReadOnlyList<JsonObject>> Models { get; init; }
+    // The models of one project's team, as roster() inside the project's team scope in orchestrator.js. A model
+    // is enabled only where the team gives it a role, so the shared team turned every crew model away
+    // ("model not eligible", owner, 5 December 2026).
+    public Func<string, IReadOnlyList<JsonObject>>? ProjectModels { get; init; }
     public required Func<string> Now { get; init; }
     public required Action Persist { get; init; }
     public required Func<string?> LeadId { get; init; }
@@ -186,7 +190,9 @@ public sealed partial class ExecutionBridge
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(data.ToJsonString(Execution.Json))));
     }
 
-    JsonObject? Model(string id) => Options.Models().FirstOrDefault(m => Execution.Text(m["id"]) == id);
+    JsonObject? Model(string id, string projectId) => ModelsIn(projectId).FirstOrDefault(m => Execution.Text(m["id"]) == id);
+    IReadOnlyList<JsonObject> ModelsIn(string projectId) =>
+        projectId.Length > 0 && Options.ProjectModels is not null ? Options.ProjectModels(projectId) : Options.Models();
     static JsonArray CopyStrings(JsonArray? source) => new((source ?? []).Select(n => n?.DeepClone()).ToArray());
     static JsonArray StringArray(IEnumerable<string> source) => new(source.Select(s => (JsonNode?)JsonValue.Create(s)).ToArray());
     bool IsResearch(JsonObject job, IReadOnlyList<JsonObject> parts) => Execution.Text(job["kind"]) == "research" ||
@@ -239,7 +245,7 @@ public sealed partial class ExecutionBridge
         var subs = new List<JsonObject>();
         for (var index = 0; index < parts.Count; index++)
         {
-            var part = parts[index]; var model = Model(Execution.Text(part["modelId"]));
+            var part = parts[index]; var model = Model(Execution.Text(part["modelId"]), projectId);
             var dependencies = part["dependsOn"] is JsonArray positions
                 ? positions.Select(p => { var n = p?.GetValue<int>() ?? -1; return n >= 0 && n < ids.Length ? ids[n] : ""; }).ToArray()
                 : part["dependencies"] is JsonArray explicitIds ? explicitIds.Select(Execution.Text).ToArray()
@@ -278,7 +284,7 @@ public sealed partial class ExecutionBridge
         foreach (var sub in SubTasks(mega))
         {
             var assigned = Execution.Text(sub["assignedModelId"]);
-            var worker = Model(assigned);
+            var worker = Model(assigned, Execution.Text(mega["projectId"]));
             var candidate = Options.ResolveWorker is null ? worker : Options.ResolveWorker(worker, sub);
             if (candidate is null || !Execution.Truthy(candidate["enabled"]) || candidate["available"]?.ToJsonString() == "false" ||
                 (Options.WorkerEligible is not null && !Options.WorkerEligible(candidate, sub)))
@@ -718,7 +724,7 @@ public sealed partial class ExecutionBridge
         var subs = new List<JsonObject>();
         for (var index = 0; index < parts.Count; index++)
         {
-            var part = parts[index]; var modelId = Execution.Text(part["modelId"]); var model = Model(modelId);
+            var part = parts[index]; var modelId = Execution.Text(part["modelId"]); var model = Model(modelId, projectId);
             if (model is null) throw new InvalidOperationException("Model not present: " + modelId);
             var dependencies = new List<string>();
             foreach (var parent in (part["dependsOn"] as JsonArray ?? []))
@@ -743,7 +749,7 @@ public sealed partial class ExecutionBridge
             if (Data.SubTasks[i] is JsonObject row && Execution.Text(row["megaTaskId"]) == megaTaskId) Data.SubTasks.RemoveAt(i);
         foreach (var sub in subs) Data.SubTasks.Add((JsonNode)sub);
         mega["blockers"] = StringArray(ProposalBlockers(mega));
-        Event(projectId, "MEGATASK_PROPOSED", Execution.SplitSummary(subs, id => Execution.Text(Model(id)?["label"]) is { Length: > 0 } label ? label : id, why),
+        Event(projectId, "MEGATASK_PROPOSED", Execution.SplitSummary(subs, id => Execution.Text(Model(id, projectId)?["label"]) is { Length: > 0 } label ? label : id, why),
             new JsonObject { ["megaTaskId"] = megaTaskId });
         Options.Persist();
         return Paint(mega);
@@ -759,7 +765,7 @@ public sealed partial class ExecutionBridge
         var chosen = new List<JsonObject>();
         for (var i = 0; i < modelIds.Count; i++)
         {
-            var model = Model(modelIds[i]);
+            var model = Model(modelIds[i], projectId);
             if (model is null || !Execution.Truthy(model["enabled"]) || model["available"]?.ToJsonString() == "false" ||
                 (Options.WorkerEligible is not null && !Options.WorkerEligible(model, subs[i])))
                 throw new InvalidOperationException($"Model {modelIds[i]} cannot take slice {i + 1}.");
@@ -1024,7 +1030,7 @@ public sealed partial class ExecutionBridge
     {
         var projectId = Execution.Text(mega["projectId"]); var megaId = Execution.Text(mega["id"]);
         var row = Options.RowFor(projectId, megaId); var assigned = Execution.Text(sub["assignedModelId"]);
-        var requested = Model(assigned);
+        var requested = Model(assigned, projectId);
         if (requested is not null && (!Execution.Truthy(requested["enabled"]) || requested["available"]?.ToJsonString() == "false")) requested = null;
         if (requested is not null && (!JsonNode.DeepEquals(requested["provider"], sub["proposedProvider"]) ||
             !JsonNode.DeepEquals(requested["cli"], sub["proposedCli"])))
@@ -1057,7 +1063,7 @@ public sealed partial class ExecutionBridge
         { sub["status"] = "BLOCKED"; mega["nextAction"] = "Source-protected research is not supported by this adapter."; return; }
         var claim = Options.ClaimAttempt(new JsonObject { ["taskId"] = sub["id"]?.DeepClone(),
             ["projectId"] = Execution.Truthy(mega["detached"]) ? "research:" + megaId : projectId,
-            ["modelId"] = worker["id"]?.DeepClone(), ["candidates"] = new JsonArray(Options.Models().Select(m => (JsonNode?)m.DeepClone()).ToArray()),
+            ["modelId"] = worker["id"]?.DeepClone(), ["candidates"] = new JsonArray(ModelsIn(projectId).Select(m => (JsonNode?)m.DeepClone()).ToArray()),
             ["megaTaskId"] = megaId, ["subTaskId"] = sub["id"]?.DeepClone(), ["research"] = Execution.Truthy(mega["detached"]) });
         if (!Execution.Truthy(claim["ok"]))
         { sub["status"] = "BLOCKED"; mega["nextAction"] = claim["reason"]?.DeepClone(); return; }
@@ -1365,7 +1371,7 @@ public sealed partial class ExecutionBridge
             {
                 var sub = SubTasks(mega).FirstOrDefault(s => Execution.Text(s["id"]) == pair.Key && Execution.Text(s["status"]) != "COMPLETE");
                 var modelId = Execution.Text(pair.Value);
-                if (sub is null || !Options.Models().Any(model => Execution.Text(model["id"]) == modelId && Execution.Truthy(model["enabled"]) && model["available"]?.ToJsonString() != "false" && (Options.WorkerEligible is null || Options.WorkerEligible(model, sub))))
+                if (sub is null || !ModelsIn(Execution.Text(mega["projectId"])).Any(model => Execution.Text(model["id"]) == modelId && Execution.Truthy(model["enabled"]) && model["available"]?.ToJsonString() != "false" && (Options.WorkerEligible is null || Options.WorkerEligible(model, sub))))
                     throw new InvalidOperationException("Invalid remaining SubTask or exact worker model.");
             }
         }
@@ -1380,7 +1386,7 @@ public sealed partial class ExecutionBridge
                 {
                     var assignedId = Execution.Text(assignments[subId]);
                     sub["assignedModelId"] = assignedId;
-                    var worker = Model(assignedId);
+                    var worker = Model(assignedId, Execution.Text(mega["projectId"]));
                     sub["proposedProvider"] = worker?["provider"]?.DeepClone();
                     sub["proposedCli"] = worker?["cli"]?.DeepClone();
                 }
@@ -1425,7 +1431,7 @@ public sealed partial class ExecutionBridge
             var sub = SubTasks(mega).FirstOrDefault(s => Execution.Text(s["id"]) == pair.Key && Execution.Text(s["status"]) != "COMPLETE");
             if (sub is null) throw new InvalidOperationException($"Step {pair.Key} is not a remaining step of this work.");
             var modelId = Execution.Text(pair.Value);
-            var model = Options.Models().FirstOrDefault(m => Execution.Text(m["id"]) == modelId && Execution.Truthy(m["enabled"]) && m["available"]?.ToJsonString() != "false");
+            var model = ModelsIn(projectId).FirstOrDefault(m => Execution.Text(m["id"]) == modelId && Execution.Truthy(m["enabled"]) && m["available"]?.ToJsonString() != "false");
             if (model is null || (Options.WorkerEligible is not null && !Options.WorkerEligible(model, sub)))
                 throw new InvalidOperationException($"Model {modelId} cannot take \"{Execution.Text(sub["title"])}\": it must be enabled, have this role in Team and have quota.");
             changes.Add((sub, model));
@@ -1554,7 +1560,7 @@ public sealed partial class ExecutionBridge
         var specModelId = Execution.Text(spec["modelId"]);
         if (specModelId.Length > 0)
         {
-            var candidate = Options.Models().FirstOrDefault(m => Execution.Text(m["id"]) == specModelId);
+            var candidate = ModelsIn(projectId).FirstOrDefault(m => Execution.Text(m["id"]) == specModelId);
             if (candidate is not null && (Options.WorkerEligible is null || Options.WorkerEligible(candidate, new JsonObject { ["type"] = "IMPLEMENTATION" })))
                 worker = candidate;
         }
@@ -1564,7 +1570,7 @@ public sealed partial class ExecutionBridge
         }
         if (worker is null)
         {
-            worker = Options.Models().FirstOrDefault(m => Execution.Truthy(m["roles"]?["worker"]) && (Options.WorkerEligible is null || Options.WorkerEligible(m, new JsonObject { ["type"] = "IMPLEMENTATION" })));
+            worker = ModelsIn(projectId).FirstOrDefault(m => Execution.Truthy(m["roles"]?["worker"]) && (Options.WorkerEligible is null || Options.WorkerEligible(m, new JsonObject { ["type"] = "IMPLEMENTATION" })));
         }
 
         var assignedModelId = Execution.Text(worker?["id"] ?? (JsonNode?)(specModelId.Length > 0 ? JsonValue.Create(specModelId) : JsonValue.Create("unassigned")));
@@ -1677,7 +1683,7 @@ public sealed partial class ExecutionBridge
                 var allSubs = SubTasks(mega);
                 var steps = allSubs.Select(sub =>
                 {
-                    var modelObj = Options.Models().FirstOrDefault(m => Execution.Text(m["id"]) == Execution.Text(sub["assignedModelId"]));
+                    var modelObj = ModelsIn(projectId).FirstOrDefault(m => Execution.Text(m["id"]) == Execution.Text(sub["assignedModelId"]));
                     var modelLabel = Execution.Text(modelObj?["label"] ?? sub["assignedModelId"]);
                     if (modelLabel.Length == 0) modelLabel = "unassigned";
                     var isDone = Execution.Text(sub["status"]) == "COMPLETE";
