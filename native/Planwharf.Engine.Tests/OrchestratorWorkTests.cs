@@ -163,6 +163,52 @@ public sealed class OrchestratorWorkTests
         finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
     }
 
+    // A model with a role only on the project's team launches. The bridge read the shared team, where it has no
+    // role, and every step stopped as "model not eligible" (owner, 5 December 2026).
+    [Fact]
+    public async Task A_crew_model_from_the_project_team_launches()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "planwharf-work-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            JsonObject Model(string id, string provider) => new()
+            {
+                ["id"] = id, ["provider"] = provider, ["cli"] = id, ["label"] = id, ["plan"] = provider,
+                ["enabled"] = true, ["available"] = true, ["cost"] = 1, ["limit"] = 100, ["remaining"] = 100,
+                ["workerEligible"] = true, ["capabilities"] = new JsonObject { ["canCode"] = true, ["canUseTools"] = true },
+                ["roles"] = new JsonObject { ["orchestrator"] = false, ["worker"] = false, ["verifier"] = false, ["reviewer"] = false, ["supervisor"] = false }
+            };
+            var spawned = new List<JsonObject>();
+            var root = Orchestrator.Create(new OrchestratorOptions
+            {
+                Dir = dir, Phase2 = true, Attempts = AttemptEngine.Create(Path.Combine(dir, "attempts")),
+                Models = new JsonArray(Model("gpt-6-luna", "codex"), Model("claude-fable-5-2", "claude")),
+                ReadPlan = _ => Task.FromResult(new NotebookPlan([new NotebookProject("a", "A", dir,
+                    Revisions: [new NotebookRevision("Build a page", Id: "1")],
+                    Tasks: [new NotebookTask("job", "Create index.html", Detail: "Create index.html", Status: "running", ExecutionVersion: 2, Source: "chat")])])),
+                Now = () => "2026-01-01T00:00:00.000Z", IsProcessAlive = _ => false,
+                KillWorker = _ => false, SpawnWorker = info => { spawned.Add(info); return new JsonObject { ["pid"] = 4242 }; },
+                InspectFolder = _ => new JsonObject { ["git"] = false, ["dirty"] = new JsonArray(), ["fileCount"] = 0, ["names"] = new JsonArray() }
+            });
+            await root.SetRoleForAllAsync("worker", true, "a");
+            await root.SetRoleForAllAsync("verifier", true, "a");
+            Assert.DoesNotContain(root.RosterRows(), model => model["enabled"]?.GetValue<bool>() == true);
+            await root.TickAsync("a");
+            var mega = root.Bridge.Find("a", "job");
+            Assert.True(mega is not null, Text(root.EntryRow("a")["doing"]));
+            var approved = await root.ApproveAsync("a", Text(mega!["id"]));
+            Assert.True(approved.Ok, approved.Reason);
+            await root.TickAsync("a");
+            var subs = (root.Store["execution"]?["subTasks"] as JsonArray ?? []).OfType<JsonObject>()
+                .Where(sub => Text(sub["megaTaskId"]) == Text(mega["id"])).ToList();
+            Assert.DoesNotContain(subs, sub => Text(sub["status"]) == "BLOCKED");
+            Assert.DoesNotContain("model not eligible", Text(root.Bridge.Find("a", "job")?["nextAction"]));
+            Assert.NotEmpty(spawned);
+        }
+        finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
+    }
+
     static string Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : "";
 
     [Fact]

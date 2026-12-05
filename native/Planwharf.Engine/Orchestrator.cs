@@ -343,6 +343,7 @@ public sealed partial class Orchestrator
             RowFor = RowFor,
             Inspect = folder => Inspect(folder),
             Models = () => RosterRows(),
+            ProjectModels = projectId => RosterRows(projectId),
             Now = _now,
             Persist = Persist,
             // leadId: () => leadModel()?.id || null
@@ -932,7 +933,7 @@ public sealed partial class Orchestrator
     {
         var mode = StepSavingMode(ProjectOfSub(sub), sub, false);
         var job = JobOf(sub, mode);
-        var list = Roster().OfType<JsonObject>().ToList();
+        var list = Roster(ProjectOfSub(sub)).OfType<JsonObject>().ToList();
         var megaTaskId = Text(sub["megaTaskId"]);
         if (ModelRoles.AssignmentRole(sub) == "verifier" && !string.IsNullOrEmpty(megaTaskId))
         {
