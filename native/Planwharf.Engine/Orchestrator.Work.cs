@@ -413,4 +413,35 @@ public sealed partial class Orchestrator
         catch (Exception error) when (error is InvalidOperationException or ArgumentException or IOException)
         { return new(false, error.Message); }
     }, cancellationToken);
+
+    // The crew of a new job, as decide() in orchestrator.js builds it: the steps the lead proposed, else the
+    // workers picked from this project's team for the job. The C# engine passed no crew at all, so every job
+    // stopped with "No eligible workers for the proposed MegaTask" whatever the team (owner, 5 December 2026).
+    IReadOnlyList<JsonObject> DispatchPartsFor(NotebookProject item, NotebookTask task)
+    {
+        var job = CoreTaskJson(task);
+        if (!job.ContainsKey("timing") && task.Timing is not null) job["timing"] = task.Timing;
+        if (!job.ContainsKey("source") && !string.IsNullOrEmpty(task.Source)) job["source"] = task.Source;
+        var goldId = Text(job["goldModel"]?["id"]) is { Length: > 0 } stored ? stored : task.GoldModel?.Id ?? "";
+        if (job["proposedSubTasks"] is JsonArray { Count: > 0 } proposed)
+            return [.. proposed.OfType<JsonObject>().Select(sub =>
+            {
+                var part = (JsonObject)sub.DeepClone();
+                part["modelId"] = goldId.Length > 0 && ModelRoles.AssignmentRole(sub) == "worker" ? goldId : sub["assignedModelId"]?.DeepClone();
+                part["slice"] = sub["title"]?.DeepClone();
+                return part;
+            })];
+        var facts = EntryRow(item.Id)["facts"] as JsonObject;
+        var roster = new JsonArray(RosterRows(item.Id).Select(model => (JsonNode?)model.DeepClone()).ToArray());
+        var options = new JsonObject
+        {
+            ["job"] = job.DeepClone(),
+            ["usage"] = Store["usage"]?.DeepClone() ?? new JsonObject(),
+            ["facts"] = facts?.DeepClone(),
+            ["plans"] = PlansLive.DeepClone(),
+            ["savingMode"] = SavingModeOf(item.Id)
+        };
+        var workers = OrchestratorTeamModels.PickWorkers(roster, options, IsLow);
+        return [.. OrchestratorTeamModels.DispatchPlan(workers, job, facts).OfType<JsonObject>()];
+    }
 }

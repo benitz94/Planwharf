@@ -45,6 +45,43 @@ public sealed class OrchestratorAutonomyTests
         finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
     }
 
+    // The autonomous start starts the work from the goal, like applyStart in server.cjs. It used to prepare
+    // a chat task whose text was the instruction "Autonomous mode: no user interview..." (owner, 5 December 2026).
+    [Fact]
+    public async Task The_autonomous_start_starts_the_work_from_the_goal()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "planwharf-autonomy-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var starts = new List<(string Project, JsonObject Options)>();
+            var prepared = 0;
+            var root = Orchestrator.Create(new OrchestratorOptions
+            {
+                Dir = dir,
+                SessionId = "auto-session",
+                Attempts = AttemptEngine.Create(Path.Combine(dir, "attempts")),
+                ReadPlan = _ => Task.FromResult(new NotebookPlan([
+                    new NotebookProject("a", "A", dir, Revisions: [new NotebookRevision("Create index.html")])])),
+                Now = () => "2026-01-01T00:00:00.000Z",
+                IsProcessAlive = _ => false,
+                KillWorker = _ => false,
+                SpawnWorker = _ => new JsonObject(),
+                ApplyStart = (projectId, options, _) => { starts.Add((projectId, options)); return ValueTask.FromResult(new JsonObject { ["ok"] = true }); },
+                PrepareTask = (_, _) => { prepared++; return ValueTask.FromResult(new JsonObject { ["ok"] = true }); }
+            });
+            root.Store["mode"] = "auto";
+            Assert.True((await root.SetAutonomyAsync("a", true))["ok"]!.GetValue<bool>());
+            await root.AutonomyTickAsync();
+            var (project, options) = Assert.Single(starts);
+            Assert.Equal("a", project);
+            Assert.Equal("discretion", Text(options["timing"]));
+            Assert.StartsWith("Autonomous mode", Text(options["grillContext"]));
+            Assert.Equal(0, prepared);
+        }
+        finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
+    }
+
     [Fact]
     public async Task Decision_auto_flags_are_project_scoped()
     {

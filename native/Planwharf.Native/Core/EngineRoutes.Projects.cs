@@ -640,90 +640,98 @@ public static partial class EngineRoutes
             if (!string.Equals(version, NotebookVersion(current), StringComparison.Ordinal))
                 throw new RouteFailure(409, StalePlanMessage);
 
-            var prepared = await services.Orchestrator.StartAutoTaskAsync(projectId, startOptions, cancellationToken: ct).ConfigureAwait(false);
-            if (!prepared.Ok)
-                throw new RouteFailure(400, string.IsNullOrEmpty(prepared.Reason) ? "Invalid data." : prepared.Reason!);
-
-            var details = prepared.Details as JsonObject ?? new JsonObject();
-            var project = FindExactProjectOrNull(current, projectId)
-                ?? throw new RouteFailure(400, "project not found");
-
-            var updated = project;
-            try
-            {
-                if (details["clearJob"]?.GetValue<bool>() == true)
-                    updated = ClearRunningTask(updated);
-
-                if (details["questions"] is JsonArray questions && questions.Count > 0)
-                {
-                    var ctx = new JsonObject
-                    {
-                        ["questions"] = questions.DeepClone(),
-                        ["replace"] = details["replace"]?.GetValue<bool>() == true
-                    };
-                    var grilled = Text(details["kind"]) == "docs"
-                        ? Plan.StartGrillDocs(
-                            updated,
-                            new JsonArray(services.Orchestrator.DocsFor(StringOrNull(updated["project"] as JsonObject, "folder")).Select(d => (JsonNode?)d).ToArray()),
-                            services.Now(),
-                            ctx)
-                        : Plan.StartGrill(updated, services.Now(), ctx);
-                    if (!ReferenceEquals(grilled, updated)) updated = grilled;
-                }
-
-                if (details["job"] is JsonObject rawJob)
-                {
-                    var job = NormalizeStartJob(rawJob, updated);
-                    updated = Plan.CreateTask(updated, job);
-                    var created = updated["tasks"]!.AsArray()[^1]!.AsObject();
-                    if (Text(job["source"]) == "chat") created["source"] = "chat";
-                    if (IsString(job["goldModel"], out var goldModel) && goldModel.Length > 0) created["goldModel"] = goldModel;
-                    if (services.Orchestrator.Options.Phase2)
-                    {
-                        created["executionVersion"] = 2;
-                        created["id"] = "task-" + Guid.NewGuid().ToString("D");
-                    }
-                }
-            }
-            catch (Exception error) when (error is InvalidOperationException or ArgumentException)
-            {
-                throw new RouteFailure(400, error.Message);
-            }
-
-            var phase = Text(details["phase"]);
-            if (ReferenceEquals(updated, project))
-            {
-                if (phase.Length == 0) phase = "grill";
-                var snapshot = await services.Orchestrator.TickAsync(cancellationToken: ct).ConfigureAwait(false);
-                var unchanged = new JsonObject
-                {
-                    ["ok"] = true,
-                    ["plan"] = current.DeepClone(),
-                    ["version"] = NotebookVersion(current),
-                    ["snapshot"] = BuildOrderedSnapshot(snapshot, services),
-                    ["phase"] = phase
-                };
-                return (phase == "plan" ? 201 : 200, unchanged);
-            }
-
-            var next = ReplaceOrReturnProject(current, project, updated);
-            if (!Plan.Validate(next)) throw new RouteFailure(400, InvalidUpdatedNotebookMessage);
-            await SaveNotebookAsync(services, next, ct).ConfigureAwait(false);
-
-            if (phase.Length == 0) phase = details["job"] is JsonObject ? "plan" : "grill";
-            var tickSnapshot = await services.Orchestrator.TickAsync(cancellationToken: ct).ConfigureAwait(false);
-            var body = new JsonObject
-            {
-                ["ok"] = true,
-                ["plan"] = next.DeepClone(),
-                ["version"] = NotebookVersion(next),
-                ["snapshot"] = BuildOrderedSnapshot(tickSnapshot, services),
-                ["phase"] = phase
-            };
-            return (phase == "plan" ? 201 : 200, body);
+            return await ExecuteStartAsync(services, current, projectId, startOptions, ct).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
 
         return Ok(reply, status);
+    }
+
+    // Start the work of a project: the start route and the autonomous start (the lead names the work itself)
+    // both come here, as both call executeStart in server.cjs. Runs inside the write queue.
+    internal static async Task<(int Status, JsonObject Body)> ExecuteStartAsync(IEngineServices services, JsonObject current,
+        string projectId, JsonObject startOptions, CancellationToken ct)
+    {
+        var prepared = await services.Orchestrator.StartAutoTaskAsync(projectId, startOptions, cancellationToken: ct).ConfigureAwait(false);
+        if (!prepared.Ok)
+            throw new RouteFailure(400, string.IsNullOrEmpty(prepared.Reason) ? "Invalid data." : prepared.Reason!);
+
+        var details = prepared.Details as JsonObject ?? new JsonObject();
+        var project = FindExactProjectOrNull(current, projectId)
+            ?? throw new RouteFailure(400, "project not found");
+
+        var updated = project;
+        try
+        {
+            if (details["clearJob"]?.GetValue<bool>() == true)
+                updated = ClearRunningTask(updated);
+
+            if (details["questions"] is JsonArray questions && questions.Count > 0)
+            {
+                var ctx = new JsonObject
+                {
+                    ["questions"] = questions.DeepClone(),
+                    ["replace"] = details["replace"]?.GetValue<bool>() == true
+                };
+                var grilled = Text(details["kind"]) == "docs"
+                    ? Plan.StartGrillDocs(
+                        updated,
+                        new JsonArray(services.Orchestrator.DocsFor(StringOrNull(updated["project"] as JsonObject, "folder")).Select(d => (JsonNode?)d).ToArray()),
+                        services.Now(),
+                        ctx)
+                    : Plan.StartGrill(updated, services.Now(), ctx);
+                if (!ReferenceEquals(grilled, updated)) updated = grilled;
+            }
+
+            if (details["job"] is JsonObject rawJob)
+            {
+                var job = NormalizeStartJob(rawJob, updated);
+                updated = Plan.CreateTask(updated, job);
+                var created = updated["tasks"]!.AsArray()[^1]!.AsObject();
+                if (Text(job["source"]) == "chat") created["source"] = "chat";
+                if (IsString(job["goldModel"], out var goldModel) && goldModel.Length > 0) created["goldModel"] = goldModel;
+                if (services.Orchestrator.Options.Phase2)
+                {
+                    created["executionVersion"] = 2;
+                    created["id"] = "task-" + Guid.NewGuid().ToString("D");
+                }
+            }
+        }
+        catch (Exception error) when (error is InvalidOperationException or ArgumentException)
+        {
+            throw new RouteFailure(400, error.Message);
+        }
+
+        var phase = Text(details["phase"]);
+        if (ReferenceEquals(updated, project))
+        {
+            if (phase.Length == 0) phase = "grill";
+            var snapshot = await services.Orchestrator.TickAsync(cancellationToken: ct).ConfigureAwait(false);
+            var unchanged = new JsonObject
+            {
+                ["ok"] = true,
+                ["plan"] = current.DeepClone(),
+                ["version"] = NotebookVersion(current),
+                ["snapshot"] = BuildOrderedSnapshot(snapshot, services),
+                ["phase"] = phase
+            };
+            return (phase == "plan" ? 201 : 200, unchanged);
+        }
+
+        var next = ReplaceOrReturnProject(current, project, updated);
+        if (!Plan.Validate(next)) throw new RouteFailure(400, InvalidUpdatedNotebookMessage);
+        await SaveNotebookAsync(services, next, ct).ConfigureAwait(false);
+
+        if (phase.Length == 0) phase = details["job"] is JsonObject ? "plan" : "grill";
+        var tickSnapshot = await services.Orchestrator.TickAsync(cancellationToken: ct).ConfigureAwait(false);
+        var body = new JsonObject
+        {
+            ["ok"] = true,
+            ["plan"] = next.DeepClone(),
+            ["version"] = NotebookVersion(next),
+            ["snapshot"] = BuildOrderedSnapshot(tickSnapshot, services),
+            ["phase"] = phase
+        };
+        return (phase == "plan" ? 201 : 200, body);
     }
 
     static JsonObject NormalizeStartJob(JsonObject rawJob, JsonObject project)

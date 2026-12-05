@@ -149,6 +149,8 @@ public sealed record OrchestratorOptions
     public int PlansTtlMs { get; init; } = 45000;
     // Notebook task preparation (autonomy and chat), and the work plan file setting.
     public Func<OrchestratorLeadQuestions.TaskPreparationRequest, CancellationToken, ValueTask<JsonObject>>? PrepareTask { get; init; }
+    // Starts the work of a project from its goal, like applyStart in server.cjs: { ok, reason }.
+    public Func<string, JsonObject, CancellationToken, ValueTask<JsonObject>>? ApplyStart { get; init; }
     public Func<bool>? KeepWorkPlan { get; init; }
     public PlanFile? WorkPlan { get; init; }
     public Func<Func<Task>, Task>? RunExclusive { get; init; }
@@ -326,6 +328,7 @@ public sealed partial class Orchestrator
             AttemptAdapter: options.AttemptAdapter,
             CompleteTasks: options.CompleteTasks,
             EnforceSessionBoundary: options.EnforceSessionBoundary,
+            DispatchParts: DispatchPartsFor,
             Phase2: options.Phase2));
 
         // The bridge shares the durable rows of the store: `store.researches` match, else the project row.
