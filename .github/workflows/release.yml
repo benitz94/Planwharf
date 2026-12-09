@@ -188,12 +188,8 @@ jobs:
           name="Planwharf-native-${{ matrix.rid }}-$tag"
           out="$RUNNER_TEMP/$name"
           dotnet publish native/Planwharf.Native -c Release -r ${{ matrix.rid }} --self-contained true -p:PublishSingleFile=true -p:Version="${tag#v}" -o "$out" --nologo
+          # The C# engine is the only engine since job 56: no Node.js and no Node engine files in the zip.
           node native/prepare-app.cjs "$out/app"
-          mkdir -p "$out/node"
-          node_bin="$(node -p 'process.execPath')"
-          cp "$node_bin" "$out/node/"
-          node_root="$(dirname "$(dirname "$node_bin")")"
-          [ -f "$node_root/LICENSE" ] && cp "$node_root/LICENSE" "$out/node/LICENSE" || true
           cd "$RUNNER_TEMP"
           if [ "${{ runner.os }}" = "Windows" ]; then 7z a -tzip "$name.zip" "$name" > /dev/null; else zip -qry "$name.zip" "$name"; fi
           gh release upload "$tag" "$name.zip" --repo "$GITHUB_REPOSITORY" --clobber

@@ -172,6 +172,20 @@ public class AppLayoutTests
         }
         finally { root.Delete(true); }
     }
+
+    // Since job 56 a release carries no Node files: the app folder holds the data the C# engine reads.
+    [Fact]
+    public void Finds_the_bundled_app_files_without_node()
+    {
+        var root = Directory.CreateTempSubdirectory("pw-native-layout-");
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root.FullName, "app"));
+            File.WriteAllText(Path.Combine(root.FullName, "app", "models.json"), "{}");
+            Assert.Equal(Path.Combine(root.FullName, "app"), ServerHost.FindAppFolder(root.FullName));
+        }
+        finally { root.Delete(true); }
+    }
 }
 
 public class DataFolderTests

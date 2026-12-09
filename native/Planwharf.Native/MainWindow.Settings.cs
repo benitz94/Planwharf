@@ -219,9 +219,8 @@ public sealed partial class MainWindow
         PhoneSection();
         UpdatesSection();
 
-        // Advanced ones in a section closed by default: engine choice, MCP, hooks, memory, browser, permissions, model switch
+        // Advanced ones in a section closed by default: MCP, hooks, memory, browser, permissions, model switch
         var adv = new StackPanel { Spacing = 8 };
-        EngineSection(adv);
 
         if (row != null)
         {
@@ -355,97 +354,6 @@ public sealed partial class MainWindow
         quit.Click += async (_, _) => { if (await Confirm(Strings.T("Quit Planwharf now? Unfinished work is saved."), Strings.T("Yes, quit now"))) Close(); };
         side.Children.Add(quit);
         side.Children.Add(Explain(Strings.Format("Planwharf {0}, native app.", version)));
-    }
-
-    // Engine: Node (default) / C# (test). Saves the next start only; never restyles or reconnects.
-    void EngineSection(StackPanel adv)
-    {
-        var saved = Prefs.Engine;
-        var active = App.ActiveEngine;
-        adv.Children.Add(SettingsHead(EngineChoice.LabelEngine()));
-        adv.Children.Add(Explain(EngineChoice.CombinedLabel()));
-        adv.Children.Add(Explain(EngineChoice.ActiveRunningLine(active)));
-        if (EngineChoice.SavedDiffersFromActive(saved, active))
-        {
-            adv.Children.Add(Explain(EngineChoice.SavedNextStartLine(saved)));
-            // The choice is used only after a restart: say so here, where it was made, and offer it.
-            adv.Children.Add(Explain(EngineChoice.RestartMessage()));
-            var restart = Small(Strings.T("Restart Planwharf now"));
-            restart.Click += async (_, _) =>
-            {
-                if (!await Confirm(Strings.T("Restart Planwharf now? Unfinished work is saved."), Strings.T("Yes, restart"))) return;
-                var program = Environment.ProcessPath;
-                // The new Planwharf starts once this one has closed and let go of the data folder.
-                if (!string.IsNullOrEmpty(program))
-                    AppDomain.CurrentDomain.ProcessExit += (_, _) =>
-                    {
-                        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(program) { UseShellExecute = false }); } catch { }
-                    };
-                Close();
-            };
-            adv.Children.Add(restart);
-        }
-
-        var choices = new WrapPanel();
-        foreach (var (value, label) in new[] { (EngineChoice.Node, EngineChoice.LabelNode()), (EngineChoice.CSharp, EngineChoice.LabelCSharp()) })
-        {
-            var chip = Look.Chip(label, null, Palette.Accent, Palette.AccentSoft, EngineChoice.Normalize(saved) == value);
-            Avalonia.Automation.AutomationProperties.SetName(chip, EngineChoice.CombinedLabel() + " " + label);
-            chip.Click += async (_, _) => await ChooseEngineAsync(value);
-            choices.Children.Add(chip);
-        }
-        adv.Children.Add(choices);
-
-        if (EngineChoice.ShowTestWarning(saved, active))
-            adv.Children.Add(Explain(EngineChoice.TestWarning()));
-    }
-
-    async Task ChooseEngineAsync(string wanted)
-    {
-        wanted = EngineChoice.Normalize(wanted);
-        if (wanted == Prefs.Engine)
-        {
-            // Already the saved next-start choice: keep the chips in sync, do not claim a restart.
-            sideSig = null; Render();
-            return;
-        }
-
-        // Recheck every project immediately before saving, so a stale snapshot cannot slip through.
-        JsonNode? fresh = snapshot;
-        if (api != null)
-        {
-            try { fresh = await api.SnapshotAsync(readOnly: true, projectId); snapshot = fresh; }
-            catch (Exception error)
-            {
-                hint.Text = error.Message; hint.Foreground = Palette.Danger;
-                sideSig = null; Render();
-                return;
-            }
-        }
-
-        var chatInFlight = pendingByProject.Count > 0;
-        var otherBackground = busy || gitBusy.Count > 0;
-        var check = EngineChoice.CanChange(wanted, fresh, chatInFlight, otherBackground);
-        if (!check.Ok)
-        {
-            hint.Text = check.Message ?? EngineChoice.WorkRunningMessage();
-            hint.Foreground = Palette.Warn;
-            sideSig = null; Render();
-            return;
-        }
-
-        if (!Prefs.Save(engine: wanted))
-        {
-            hint.Text = EngineChoice.SaveFailedMessage();
-            hint.Foreground = Palette.Danger;
-            sideSig = null; Render();
-            return;
-        }
-
-        // Saved for the next start only. Do not restyle, reconnect, or claim the running engine changed.
-        hint.Text = EngineChoice.RestartMessage();
-        hint.Foreground = Palette.Accent;
-        sideSig = null; Render();
     }
 
     void UpdatesSection()
