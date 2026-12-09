@@ -75,7 +75,7 @@ public sealed partial class MainWindow
             // The folder tile says the state at a glance, as in the chat page.
             // While the crew works, the tile shows the lead's compass turning, as in the chat page.
             var tile = row.working ? Look.Tile("lead", Palette.Accent, Palette.AccentSoft, 30, 17, 9).With(t => Look.Spin(t.Child is Panel p ? p.Children[0] : t))
-                : Look.Tile("folder", done ? Palette.Accent : attention ? Palette.Warn : Palette.Muted, done ? Palette.AccentSoft : attention ? Palette.WarnSoft : Palette.Surface2, 30, 17, 9);
+                : Look.Tile("folder", done ? Palette.Good : attention ? Palette.Warn : Palette.Muted, done ? Palette.GoodSoft : attention ? Palette.WarnSoft : Palette.Surface2, 30, 17, 9);
             tile.Margin = new Thickness(0, 0, 8, 0);
             DockPanel.SetDock(tile, Dock.Left);
             var line = new DockPanel { Children = { tile } };
@@ -439,7 +439,7 @@ public sealed partial class MainWindow
     {
         var (icon, color, soft) = e.Kind switch
         {
-            "good" => ("check", Palette.Accent, Palette.AccentSoft),
+            "good" => ("check", Palette.Good, Palette.GoodSoft),
             "bad" => ("alert", Palette.Danger, Palette.DangerSoft),
             "start" => ("play", Palette.Build, Palette.BuildSoft),
             "plan" => ("pencil", Palette.Lead, Palette.LeadSoft),
@@ -484,8 +484,8 @@ public sealed partial class MainWindow
         var team = TeamViews.Team(snapshot!);
         var hasProject = (snapshot?["projects"] as JsonArray)?.Count > 0;
         Control Step(int n, bool done, string text) => new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = {
-            new Border { Width = 24, Height = 24, CornerRadius = new CornerRadius(12), Background = done ? Palette.AccentSoft : Palette.Surface2,
-                Child = done ? Look.Icon("check", 13, Palette.Accent).With(i => i.HorizontalAlignment = HorizontalAlignment.Center)
+            new Border { Width = 24, Height = 24, CornerRadius = new CornerRadius(12), Background = done ? Palette.GoodSoft : Palette.Surface2,
+                Child = done ? Look.Icon("check", 13, Palette.Good).With(i => i.HorizontalAlignment = HorizontalAlignment.Center)
                     : new TextBlock { Text = n.ToString(), Foreground = Palette.Muted, FontSize = 14, FontWeight = FontWeight.Bold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } },
             new TextBlock { Text = text, Foreground = done ? Palette.Muted : Palette.Text, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center } } };
         var leads = TeamViews.Leads(team);

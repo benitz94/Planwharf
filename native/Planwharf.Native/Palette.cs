@@ -20,6 +20,8 @@ public static class Palette
     public static IBrush AccentText { get; private set; } = null!;   // --accent-text
     public static IBrush AccentSoft { get; private set; } = null!;   // --accent-soft
     public static IBrush UserBubble => Accent;
+    public static IBrush Good { get; private set; } = null!;         // done, passed, operational
+    public static IBrush GoodSoft { get; private set; } = null!;
     public static IBrush Warn { get; private set; } = null!;
     public static IBrush WarnSoft { get; private set; } = null!;
     public static IBrush Danger { get; private set; } = null!;       // --bad
@@ -44,11 +46,11 @@ public static class Palette
         ("lavender", Strings.T("Lavender"), "#dccfff"), ("sky", Strings.T("Sky"), "#bcdcff"), ("turquoise", Strings.T("Turquoise"), "#99f6e4"), ("mint", Strings.T("Mint"), "#b4f0d2"), ("lime", Strings.T("Lime"), "#d9f99d"),
     ];
 
-    // The main colour of Planwharf (buttons, the open project, chips, links): green unless the user picks
-    // another. Each has a bright shade for the dark theme and a deep one for the light theme.
+    // The main colour of Planwharf (buttons, the open project, chips, links): purple, as the factory view,
+    // unless the user picks another. Each has a bright shade for the dark theme and a deep one for the light theme.
     public static (string Key, string Label, string Dark, string Light)[] Accents =>
     [
-        ("green", Strings.T("Green"), "#5fcf98", "#1f7a52"), ("blue", Strings.T("Blue"), "#7fa9f5", "#2563c9"), ("purple", Strings.T("Purple"), "#a993ff", "#6d4fd8"),
+        ("green", Strings.T("Green"), "#5fcf98", "#1f7a52"), ("blue", Strings.T("Blue"), "#7fa9f5", "#2563c9"), ("purple", Strings.T("Purple"), "#b197fc", "#6d4fd8"),
         ("teal", Strings.T("Teal"), "#5fcbd6", "#0b8794"), ("orange", Strings.T("Orange"), "#f2a560", "#c2600f"), ("pink", Strings.T("Pink"), "#f08bbd", "#c0367a"),
         ("red", Strings.T("Red"), "#f08a8a", "#b42525"), ("gold", Strings.T("Gold"), "#e8c55a", "#946c00"),
     ];
@@ -62,24 +64,28 @@ public static class Palette
         IBrush B(string hex) => Brush.Parse(hex);
         if (dark)
         {
-            Background = B("#141715"); Panel = Card = B("#1d211e"); Surface2 = B("#262b27"); Line = B("#313732");
-            Text = B(InkColour(ink)); Muted = B("#b5bcb6");
-            Accent = B("#5fcf98"); AccentHover = B("#72dba8"); AccentText = B("#0c1a12"); AccentSoft = B("#1b3a2a");
-            Warn = B("#e8b455"); WarnSoft = B("#3a2f1a"); Danger = B("#f08a8a"); DangerSoft = B("#3d2222"); DangerHover = B("#4a2828");
-            Lead = B("#a993ff"); LeadSoft = B("#2a2445"); Build = B("#7fa9f5"); BuildSoft = B("#1d2a42");
+            // A deep violet night, the factory's colours: purple for what runs, orange for what waits for
+            // the owner, green for what is done.
+            Background = B("#14121c"); Panel = B("#181622"); Card = B("#1d1a28"); Surface2 = B("#262236"); Line = B("#2c2840");
+            Text = B(InkColour(ink)); Muted = B("#a9a3be");
+            Accent = B("#b197fc"); AccentHover = B("#c4b0ff"); AccentText = B("#1a1030"); AccentSoft = B("#2a2140");
+            Good = B("#69db7c"); GoodSoft = B("#14301f");
+            Warn = B("#f5a623"); WarnSoft = B("#2e2312"); Danger = B("#f08a8a"); DangerSoft = B("#3d2222"); DangerHover = B("#4a2828");
+            Lead = B("#c0aef0"); LeadSoft = B("#2a2445"); Build = B("#7fa9f5"); BuildSoft = B("#1d2a42");
             Verify = B("#f2a560"); VerifySoft = B("#3b2a1a"); Review = B("#5fcbd6"); ReviewSoft = B("#163437"); Watch = B("#f08bbd"); WatchSoft = B("#3c1f2e");
         }
         else
         {
-            Background = B("#f5f7f4"); Panel = Card = B("#ffffff"); Surface2 = B("#eef1ec"); Line = B("#e1e6e0");
-            Text = B("#141a16"); Muted = B("#4a534c");
-            Accent = B("#1f7a52"); AccentHover = B("#26905f"); AccentText = B("#ffffff"); AccentSoft = B("#e2f3e9");
+            Background = B("#f6f5fa"); Panel = Card = B("#ffffff"); Surface2 = B("#efedf5"); Line = B("#e2dfeb");
+            Text = B("#1d1a28"); Muted = B("#544e66");
+            Accent = B("#6d4fd8"); AccentHover = B("#7d61e0"); AccentText = B("#ffffff"); AccentSoft = B("#eee9fd");
+            Good = B("#2b7a3d"); GoodSoft = B("#e3f5e7");
             Warn = B("#9a5b00"); WarnSoft = B("#fdf0d8"); Danger = B("#b42525"); DangerSoft = B("#fbe4e4"); DangerHover = B("#f7d5d5");
-            Lead = B("#6d4fd8"); LeadSoft = B("#eee9fd"); Build = B("#2563c9"); BuildSoft = B("#e4edfc");
+            Lead = B("#5b3fc4"); LeadSoft = B("#eee9fd"); Build = B("#2563c9"); BuildSoft = B("#e4edfc");
             Verify = B("#9c4805"); VerifySoft = B("#fdeedd"); Review = B("#086973"); ReviewSoft = B("#dff3f5"); Watch = B("#c0367a"); WatchSoft = B("#fbe6f0");
         }
         // Another main colour: its shade for this theme, a soft tint of it on the background, and readable text on it.
-        if (Accents.FirstOrDefault(item => item.Key == accent) is { Key: not null and not "green" } chosen)
+        if (Accents.FirstOrDefault(item => item.Key == accent) is { Key: not null and not "purple" } chosen)
         {
             var main = Color.Parse(dark ? chosen.Dark : chosen.Light);
             Accent = new SolidColorBrush(main);
