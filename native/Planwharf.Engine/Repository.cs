@@ -125,7 +125,7 @@ public static class Repository
             await process.WaitForExitAsync(cts.Token);
             if (!Diary.Settled(Path.GetFileName(psi.FileName) + " " + string.Join(' ', psi.ArgumentList), stdoutTask, stderrTask))
                 return new RepoExecResult(false, "", "Output did not close");
-            var stdout = (await stdoutTask).Trim();
+            var stdout = (await stdoutTask).TrimEnd('\r', '\n');
             var stderr = (await stderrTask).Trim();
             return new RepoExecResult(process.ExitCode == 0, stdout, process.ExitCode == 0 ? null : CleanError(stderr));
         }
@@ -212,7 +212,7 @@ public static class Repository
                 if (localObj["readable"]?.GetValue<bool>() == true && ProjectWorkspace.SafeGitWorkspace(folder) != null)
                 {
                     var root = await GitAsync("rev-parse", "--show-toplevel");
-                    var isGit = root.Ok && ProjectWorkspace.LinkedWorkspace(root.Stdout) == folder;
+                    var isGit = root.Ok && ProjectWorkspace.LinkedWorkspace(root.Stdout.Trim()) == folder;
                     localObj["git"] = isGit;
                     if (isGit)
                     {
@@ -222,10 +222,12 @@ public static class Repository
                         var remoteUrl = await GitAsync("remote", "get-url", "origin");
                         var shallowCheck = await GitAsync("rev-parse", "--is-shallow-repository");
 
-                        localObj["gitRoot"] = root.Stdout;
-                        localObj["branch"] = symbolicRef.Ok ? symbolicRef.Stdout : null;
-                        localObj["head"] = revParseHead.Ok ? revParseHead.Stdout : null;
-                        var changes = statusPorcelain.Ok ? statusPorcelain.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) : null;
+                        localObj["gitRoot"] = root.Stdout.Trim();
+                        localObj["branch"] = symbolicRef.Ok ? symbolicRef.Stdout.Trim() : null;
+                        localObj["head"] = revParseHead.Ok ? revParseHead.Stdout.Trim() : null;
+                        var changes = statusPorcelain.Ok
+                            ? statusPorcelain.Stdout.Split('\n').Select(line => line.TrimEnd('\r')).Where(line => line.Length > 0).ToArray()
+                            : null;
                         if (changes != null)
                         {
                             var chArr = new JsonArray();
@@ -238,8 +240,8 @@ public static class Repository
                             localObj["changes"] = null;
                             localObj["uncommitted"] = null;
                         }
-                        localObj["originRepository"] = remoteUrl.Ok ? GithubRepo(remoteUrl.Stdout) : null;
-                        localObj["shallow"] = shallowCheck.Stdout == "true";
+                        localObj["originRepository"] = remoteUrl.Ok ? GithubRepo(remoteUrl.Stdout.Trim()) : null;
+                        localObj["shallow"] = shallowCheck.Stdout.Trim() == "true";
                     }
                 }
             }
@@ -271,7 +273,7 @@ public static class Repository
 
             try
             {
-                using var doc = JsonDocument.Parse(meta.Stdout);
+                using var doc = JsonDocument.Parse(meta.Stdout.Trim());
                 foreach (var prop in doc.RootElement.EnumerateObject())
                     remoteObj[prop.Name] = JsonNode.Parse(prop.Value.GetRawText());
                 remoteObj["accessible"] = true;
@@ -305,12 +307,12 @@ public static class Repository
             }
             remoteObj["branch"] = branch;
 
-            if (!remoteBranch.Ok || !ShaRegex.IsMatch(remoteBranch.Stdout))
+            if (!remoteBranch.Ok || !ShaRegex.IsMatch(remoteBranch.Stdout.Trim()))
             {
                 remoteObj["error"] = remoteBranch.Error ?? "Remote branch has no readable commit.";
                 return result;
             }
-            remoteObj["head"] = remoteBranch.Stdout;
+            remoteObj["head"] = remoteBranch.Stdout.Trim();
 
             var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{repo}/{branch}"))).ToLowerInvariant()[..24];
             var inspectionRef = $"refs/planwharf/inspection/{hash}";
@@ -330,7 +332,7 @@ public static class Repository
                 return result;
             }
 
-            remoteObj["head"] = fetchedHead.Stdout;
+            remoteObj["head"] = fetchedHead.Stdout.Trim();
             remoteObj["ref"] = inspectionRef;
             remoteObj["fetchedAt"] = DateTime.UtcNow.ToString("o");
 
@@ -345,7 +347,7 @@ public static class Repository
             }
 
             var counts = await GitAsync("rev-list", "--left-right", "--count", $"{localHead}...{inspectionRef}");
-            var m = CountsRegex.Match(counts.Stdout);
+            var m = CountsRegex.Match(counts.Stdout.Trim());
             if (!counts.Ok || !m.Success)
             {
                 comparisonObj["error"] = counts.Error ?? "Unreadable commit comparison.";
@@ -360,7 +362,7 @@ public static class Repository
             comparisonObj["localBranch"] = localObj["branch"]?.ToString();
             comparisonObj["remoteBranch"] = branch;
             comparisonObj["localBranchPublished"] = remoteObj["localBranchPublished"]?.GetValue<bool>() == true;
-            comparisonObj["mergeBase"] = baseRes.Stdout;
+            comparisonObj["mergeBase"] = baseRes.Stdout.Trim();
 
             return result;
         }
@@ -452,7 +454,7 @@ public static class Repository
                 if (!head.Ok) throw new Exception(head.Error ?? "Cannot read fetched Gitea commit.");
 
                 remoteObj["branch"] = branch;
-                remoteObj["head"] = head.Stdout;
+                remoteObj["head"] = head.Stdout.Trim();
                 remoteObj["ref"] = inspectionRef;
                 remoteObj["fetchedAt"] = DateTime.UtcNow.ToString("o");
 
@@ -465,7 +467,7 @@ public static class Repository
                 }
 
                 var counts = await git(new[] { "rev-list", "--left-right", "--count", $"{localHead}...{inspectionRef}" });
-                var m = CountsRegex.Match(counts.Stdout);
+                var m = CountsRegex.Match(counts.Stdout.Trim());
                 if (!counts.Ok || !m.Success) throw new Exception(counts.Error ?? "Unreadable commit comparison.");
 
                 var ahead = int.Parse(m.Groups[1].Value);
@@ -476,7 +478,7 @@ public static class Repository
                 comparisonObj["localBranch"] = localObj["branch"]?.ToString();
                 comparisonObj["remoteBranch"] = branch;
                 comparisonObj["localBranchPublished"] = remoteObj["localBranchPublished"]?.GetValue<bool>() == true;
-                comparisonObj["mergeBase"] = baseRes.Stdout;
+                comparisonObj["mergeBase"] = baseRes.Stdout.Trim();
             }
             catch (Exception ex)
             {
