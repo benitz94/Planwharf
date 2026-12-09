@@ -435,7 +435,7 @@ public sealed partial class MainWindow : Window
         var proposal = work.Status == "READY_FOR_APPROVAL";
         var live = Strings.T("Crew at work") + " \u00b7 " + SavingModes.Label(savingMode) + (card.Since.Length > 0 ? " \u00b7 " + card.Since : "");
         var heading = done ? Strings.T("Work finished") : stopped ? Strings.T("Work stopped") : proposal ? Strings.T("The lead proposes this work") : live;
-        var (icon, tone, soft) = done ? ("check", Palette.Accent, Palette.AccentSoft) : stopped ? ("alert", Palette.Warn, Palette.WarnSoft) : proposal ? ("lead", Palette.Lead, Palette.LeadSoft) : ("rocket", Palette.Accent, Palette.AccentSoft);
+        var (icon, tone, soft) = done ? ("check", Palette.Good, Palette.GoodSoft) : stopped ? ("alert", Palette.Warn, Palette.WarnSoft) : proposal ? ("lead", Palette.Lead, Palette.LeadSoft) : ("rocket", Palette.Accent, Palette.AccentSoft);
         var panel = new StackPanel { Spacing = 8, Children = { Look.Head(icon, tone, soft, heading, 17) } };
         if (done)
         {
@@ -606,7 +606,7 @@ public sealed partial class MainWindow : Window
         }
         // As .card.crew: a soft wash of the state's colour at the top.
         var wash = done || stopped || proposal ? soft : null;
-        var box = Look.Card(panel, done ? Palette.Accent : stopped ? Palette.Warn : proposal ? Palette.Lead : Palette.Accent);
+        var box = Look.Card(panel, done ? Palette.Good : stopped ? Palette.Warn : proposal ? Palette.Lead : Palette.Accent);
         if (wash is ISolidColorBrush top)
             box.Background = new LinearGradientBrush { StartPoint = new RelativePoint(0, 0, RelativeUnit.Absolute), EndPoint = new RelativePoint(0, 90, RelativeUnit.Absolute),
                 GradientStops = { new GradientStop(top.Color, 0), new GradientStop(((ISolidColorBrush)Palette.Card).Color, 1) } };
@@ -660,7 +660,7 @@ public sealed partial class MainWindow : Window
             main.Children.Add(fold);
         }
         var good = step.Status == "done"; var bad = step.Status is "blocked" or "failed";
-        var status = Look.Badge((good ? "✓ " : "") + Strings.T(step.Status), good ? Palette.Accent : bad ? Palette.Danger : Palette.Warn, good ? Palette.AccentSoft : bad ? Palette.DangerSoft : Palette.WarnSoft);
+        var status = Look.Badge((good ? "✓ " : "") + Strings.T(step.Status), good ? Palette.Good : bad ? Palette.Danger : Palette.Warn, good ? Palette.GoodSoft : bad ? Palette.DangerSoft : Palette.WarnSoft);
         status.VerticalAlignment = VerticalAlignment.Top; status.Margin = new Thickness(8, 2, 0, 0);
         var tile = Look.Tile(roleIcon, roleColor, roleSoft, 34, 18, 10);
         tile.VerticalAlignment = VerticalAlignment.Top; tile.Margin = new Thickness(0, 0, 10, 0);
@@ -704,7 +704,7 @@ public sealed partial class MainWindow : Window
         }
         panel.Children.Add(buttons);
         if (busy != null) panel.Children.Add(Line(busy, Palette.Muted, 14));
-        else if (said != default) panel.Children.Add(Line(said.Text, said.Ok ? Palette.Accent : Palette.Danger, 14));
+        else if (said != default) panel.Children.Add(Line(said.Text, said.Ok ? Palette.Good : Palette.Danger, 14));
         return panel;
     }
 
@@ -938,8 +938,8 @@ public sealed partial class MainWindow : Window
             {
                 // Not run: GitHub cancelled it (no free machine), it is not a fault in the code.
                 var word = check.State == "green" ? Strings.T("Green") : check.State == "red" ? Strings.T("Red") : check.State == "cancelled" ? Strings.T("Not run") : Strings.T("Running");
-                var color = check.State == "green" ? Palette.Accent : check.State == "red" ? Palette.Danger : Palette.Warn;
-                checks.Children.Add(Look.Badge(check.Name + " · " + word, color, check.State == "red" ? Palette.DangerSoft : Palette.AccentSoft).With(b => b.Margin = new Thickness(0, 0, 4, 4)));
+                var color = check.State == "green" ? Palette.Good : check.State == "red" ? Palette.Danger : Palette.Warn;
+                checks.Children.Add(Look.Badge(check.Name + " · " + word, color, check.State == "red" ? Palette.DangerSoft : check.State == "green" ? Palette.GoodSoft : Palette.WarnSoft).With(b => b.Margin = new Thickness(0, 0, 4, 4)));
             }
             card.Children.Add(checks);
         }
@@ -1339,7 +1339,7 @@ public sealed partial class MainWindow : Window
         if (panel.Steps.Count > 0)
         {
             var steps = Look.Section("progress", Palette.Build, Palette.BuildSoft, Strings.T("Steps"));
-            foreach (var step in panel.Steps) steps.Children.Add(Item(Strings.T(step.Status), step.Title, step.Model, step.Status == "complete" ? Palette.Accent : step.Status is "failed" or "blocked" ? Palette.Danger : null));
+            foreach (var step in panel.Steps) steps.Children.Add(Item(Strings.T(step.Status), step.Title, step.Model, step.Status == "complete" ? Palette.Good : step.Status is "failed" or "blocked" ? Palette.Danger : null));
             side.Children.Add(steps);
         }
         var recent = Look.Section("clock", Palette.Lead, Palette.LeadSoft, Strings.T("Recent activity"));
@@ -1356,7 +1356,7 @@ public sealed partial class MainWindow : Window
         foreach (var company in providerStatus)
         {
             var up = company?["up"]?.GetValue<bool>() == true;
-            companies.Children.Add(Item(up ? "●" : "●", company?["name"]?.GetValue<string>() ?? "", company?["note"]?.GetValue<string>() ?? "", up ? Palette.Accent : Palette.Danger));
+            companies.Children.Add(Item(up ? "●" : "●", company?["name"]?.GetValue<string>() ?? "", company?["note"]?.GetValue<string>() ?? "", up ? Palette.Good : Palette.Danger));
         }
         side.Children.Add(companies);
         var quota = Look.Section("usage", Palette.Accent, Palette.AccentSoft, Strings.T("Quota left"));
