@@ -1701,6 +1701,31 @@ public sealed class CSharpEngineConnectionTests : IDisposable
         Assert.Equal(7, modelArray.Count);
     }
 
+    [Fact]
+    public void Phone_snapshot_keeps_each_step_model_so_telegram_shows_build_and_verify()
+    {
+        static PlainSubTask Sub(string id, string title, string status, string model) => new(id, title, status, null,
+            new JsonObject { ["id"] = id, ["title"] = title, ["status"] = status, ["assignedModelId"] = model });
+        var snap = new OrchestratorStateSnapshot
+        {
+            Models = [new ModelInfo("gpt", "GPT Builder"), new ModelInfo("sonnet", "Claude Sonnet")],
+            Projects = [new ProjectSnapshot
+            {
+                Id = "p1",
+                LeadLabel = "Lead Opus",
+                SubTasks = [Sub("s1", "Build the list", "COMPLETE", "gpt"), Sub("s2", "Verify the work independently", "RUNNING", "sonnet")]
+            }]
+        };
+
+        var json = CSharpEngineConnection.PhoneSnapshot(snap)!;
+        var crew = Phone.CrewOfProject(json["projects"]![0], json["models"])!;
+
+        Assert.Equal("GPT Builder", crew["build"]![0]!["name"]!.GetValue<string>());
+        Assert.Equal("✅", crew["build"]![0]!["state"]!.GetValue<string>());
+        Assert.Equal("Claude Sonnet", crew["verify"]![0]!["name"]!.GetValue<string>());
+        Assert.Equal("⚙️", crew["verify"]![0]!["state"]!.GetValue<string>());
+    }
+
     static JsonObject ReadLock(CSharpEngineConnection engine)
     {
         var file = Path.Combine(engine.AttemptsFolder, "app-instance.json");

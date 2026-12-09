@@ -395,14 +395,28 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
             raw["error"] is null ? null : Text(raw["error"]));
     }
 
+    // The snapshot the phone reads. Each sub-task goes as it is stored, as the screens get it, because the phone's
+    // crew lines read the step's model (assignedModelId) from there; the plain record keeps it only inside "raw".
+    internal static JsonObject? PhoneSnapshot(OrchestratorStateSnapshot snap)
+    {
+        if (JsonSerializer.SerializeToNode(snap, CamelJson) is not JsonObject json) return null;
+        if (json["projects"] is JsonArray rows)
+        {
+            for (var i = 0; i < rows.Count && i < snap.Projects.Count; i++)
+            {
+                if (rows[i] is not JsonObject row) continue;
+                row["subTasks"] = new JsonArray(snap.Projects[i].SubTasks
+                    .Select(sub => sub.Raw?.DeepClone() ?? JsonSerializer.SerializeToNode(sub, CamelJson))
+                    .ToArray());
+            }
+        }
+        return json;
+    }
+
     PhoneNotifier CreatePhoneNotifier() => new(new PhoneNotifierOptions
     {
         StoreDir = AttemptsFolder,
-        GetSnapshot = async () =>
-        {
-            var snap = await Orchestrator.SnapshotAsync().ConfigureAwait(false);
-            return JsonSerializer.SerializeToNode(snap, CamelJson) as JsonObject;
-        },
+        GetSnapshot = async () => PhoneSnapshot(await Orchestrator.SnapshotAsync().ConfigureAwait(false)),
         OnStopProject = projectId => InWriteQueueAsync(async () =>
         {
             await Orchestrator.StopAsync(projectId).ConfigureAwait(false);
