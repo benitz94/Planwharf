@@ -2,7 +2,7 @@ name: Native app
 
 # Builds and tests the native app (Avalonia, .NET 8) on Windows, macOS and Linux.
 # Each run keeps a ready-to-run folder per system as a downloadable artifact: the program,
-# Planwharf's app files in "app" and Node.js in "node". No release is published from here.
+# the app files the C# engine reads in "app" (no Node.js since job 56). No release is published from here.
 on:
   workflow_dispatch:
   pull_request:
@@ -58,11 +58,6 @@ jobs:
           version="$(git describe --tags --match 'v[0-9]*' --abbrev=0 2>/dev/null || echo v0.0.0)"
           dotnet publish native/Planwharf.Native -c Release -r ${{ matrix.rid }} --self-contained true -p:PublishSingleFile=true -p:Version="${version#v}" -o "$out" --nologo
           node native/prepare-app.cjs "$out/app"
-          mkdir -p "$out/node"
-          node_bin="$(node -p 'process.execPath')"
-          cp "$node_bin" "$out/node/"
-          node_root="$(dirname "$(dirname "$node_bin")")"
-          for f in LICENSE "$node_root/LICENSE"; do [ -f "$f" ] && cp "$f" "$out/node/LICENSE" && break; done || true
           echo "folder=$out" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v4
         with:

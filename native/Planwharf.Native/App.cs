@@ -12,7 +12,7 @@ public sealed class App : Application
 
     // The engine that this process actually started. The saved Prefs.Engine is the next-start choice
     // and can differ until the owner restarts.
-    public static string ActiveEngine { get; private set; } = EngineChoice.Node;
+    public static string ActiveEngine { get; private set; } = EngineChoice.CSharp;
 
     public override void Initialize()
     {
@@ -46,9 +46,8 @@ public sealed class App : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            // One connection for the whole process, chosen once after Prefs.Load.
-            // Node keeps today's ServerHost behaviour via NodeEngineConnection.
-            // C# is the in-process connection. A start failure stays visible and does not fall back to Node.
+            // One connection for the whole process: the C# engine, in this process. Node is no longer
+            // shipped (job 56); a start failure stays visible.
             EngineFactory.CSharpConnectionFactory ??= folder => new CSharpEngineConnection(folder);
             IEngineConnection? connection = null;
             var window = new MainWindow(Version);
@@ -75,11 +74,9 @@ public sealed class App : Application
         IEngineConnection? connection = null;
         try
         {
-            // Read once at startup. Preference stays as saved even if start fails.
-            var preference = Prefs.Engine;
-            connection = EngineFactory.Create(preference);
+            connection = EngineFactory.Create(EngineFactory.CSharp);
             remember(connection);
-            ActiveEngine = EngineChoice.Normalize(preference);
+            ActiveEngine = EngineChoice.CSharp;
             var starting = connection.StartAsync(Version, TimeSpan.FromSeconds(60));
             // A start that never ends must not leave the window on "Starting Planwharf" with nothing to read.
             if (await Task.WhenAny(starting, Task.Delay(TimeSpan.FromSeconds(90))) != starting)
@@ -89,7 +86,7 @@ public sealed class App : Application
         }
         catch (Exception error)
         {
-            // Show the error, keep the saved preference, and do not fall back to Node.
+            // Show the error; there is no other engine to fall back to.
             window.ShowError(error.Message);
         }
     }
