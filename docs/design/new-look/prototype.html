@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Planwharf nuovo aspetto</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:#f4f3f8;--ink:#1d1a28;--muted:#5d5870;--line:#dcd8e8;--pick:#7c5cff}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0c0b11;--ink:#ece8f7;--muted:#a49fb8;--line:#2c2840}}
+:root[data-theme="dark"]{--bg:#0c0b11;--ink:#ece8f7;--muted:#a49fb8;--line:#2c2840}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif}
+.wrap{max-width:1180px;margin:0 auto;padding:32px 16px 48px}
+h1{font-size:clamp(26px,4vw,38px);margin:0 0 8px;line-height:1.15}
+.lead-p{color:var(--muted);max-width:66ch;margin:0 0 20px}
+.steps{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}
+.steps button{font:inherit;font-size:14px;font-weight:600;border:1px solid var(--line);background:transparent;color:var(--ink);padding:8px 14px;border-radius:99px;cursor:pointer}
+.steps button.on{background:var(--pick);border-color:var(--pick);color:#fff}
+.steps button:focus-visible,.app button:focus-visible,.tile:focus-visible{outline:2px solid #ffd43b;outline-offset:2px}
+
+/* the app window: always dark, like the factory */
+.app{--a-bg:#14121c;--a-panel:#181622;--a-card:#1d1a28;--a-line:#2c2840;--a-line2:#3b3550;--a-ink:#e8e4f5;--a-mut:#9a94b0;--a-dim:#6f6890;--a-pur:#b197fc;--a-pur-bg:#231b33;--a-or:#f59f00;--a-or-bg:#2b2010;--a-gr:#40c057;--a-gr-bg:#10251c;
+background:var(--a-bg);color:var(--a-ink);border-radius:14px;overflow:hidden;box-shadow:0 14px 40px rgba(10,8,30,.35);font-size:13.5px;line-height:1.45}
+:where(.app button){font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+[hidden]{display:none!important}
+.top{display:flex;align-items:center;gap:10px;padding:9px 14px;background:#1d1a28;border-bottom:1px solid var(--a-line);min-height:46px;flex-wrap:wrap}
+.dots{display:flex;gap:6px}.dots i{width:10px;height:10px;border-radius:50%;background:var(--a-line2)}
+.brand{font-weight:700;letter-spacing:.01em}
+.crumb{color:var(--a-mut)}
+.back{color:var(--a-pur);font-weight:600;padding:3px 6px;border-radius:6px}
+.seg{margin-left:auto;display:inline-flex;background:#221d2e;border-radius:9px;padding:3px}
+.seg button{padding:5px 14px;border-radius:7px;font-size:12.5px;font-weight:600;color:var(--a-mut)}
+.seg button.on{background:#3a2f57;color:#efe6ff}
+.screen{display:none;min-height:470px}.screen.on{display:block}
+
+/* home */
+.home{padding:20px}
+.home h2{font-size:18px;margin:0 0 4px}
+.home .sub{color:var(--a-mut);margin:0 0 16px}
+.tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.tile{background:var(--a-card);border:1px solid var(--a-line);border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:8px;text-align:left;cursor:pointer;color:var(--a-ink);font:inherit}
+.tile:hover{border-color:var(--a-line2)}
+.tile b{font-size:15px}
+.tile.wait{border:2px solid var(--a-or);background:#1f1a14}
+.tile .state{font-size:12px;font-weight:600}
+.meter{height:5px;border-radius:9px;background:#2c2840;overflow:hidden}.meter span{display:block;height:100%}
+.tile.new{border-style:dashed;align-items:center;justify-content:center;color:var(--a-mut);min-height:110px}
+.quota{display:flex;gap:18px;flex-wrap:wrap;margin-top:18px;padding-top:14px;border-top:1px solid var(--a-line);color:var(--a-mut);font-size:12.5px}
+.quota b{color:var(--a-ink);font-weight:600}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:middle}
+
+/* chat */
+.chatgrid{display:grid;grid-template-columns:minmax(0,1fr) 250px;min-height:470px}
+.chat{padding:16px;display:flex;flex-direction:column;gap:11px}
+.me{align-self:flex-end;background:#3a2f57;border:1px solid #4b3d70;border-radius:12px;padding:8px 12px;max-width:80%;font-size:14px}
+.p{display:flex;gap:10px;font-size:14px}
+.av{flex:none;width:30px;height:30px;border-radius:50%;display:grid;place-items:center;font-size:11px;font-weight:700;color:#fff}
+.av.s{width:20px;height:20px;font-size:9px}
+.who{font-size:12px;font-weight:600;color:#c0aef0}
+.crew{margin-left:40px;border-left:2px solid var(--a-line);padding:2px 0 2px 12px;display:flex;flex-direction:column;gap:6px}
+.crew .hd{font-size:10.5px;letter-spacing:.06em;font-weight:600;color:var(--a-mut);display:flex;gap:8px;align-items:center}
+.crew .hd button{color:var(--a-dim);font-size:11px;letter-spacing:0}
+.c{display:flex;gap:8px;font-size:12.5px;color:#c9c3dc}
+.crew.closed .c{display:none}
+.dec{border:1.5px solid var(--a-or);background:var(--a-or-bg);border-radius:12px;padding:10px 12px;margin-top:6px}
+.dec b{display:block;color:#ffe8b0;margin-bottom:7px}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chip{font-size:12.5px;font-weight:600;padding:4px 11px;border-radius:99px;background:#2c2840;color:var(--a-ink)}
+.chip.main{background:var(--a-or);color:#1b1400}
+.done{color:#8ce99a;font-size:13px;margin-top:6px}
+.input{display:flex;gap:8px;margin-top:auto}
+.input div{flex:1;border:1px solid var(--a-line2);border-radius:12px;padding:9px 12px;color:var(--a-mut)}
+.btn{background:var(--a-pur);color:#1a1030;border-radius:10px;padding:8px 14px;font-weight:600}
+.sheet{border-left:1px solid var(--a-line);background:var(--a-panel);padding:16px 14px;display:flex;flex-direction:column;gap:7px}
+.lab{font-size:10.5px;letter-spacing:.06em;font-weight:600;color:var(--a-mut);margin-top:6px}
+.lab:first-child{margin-top:0}
+.line{font-size:12.5px;padding:6px 9px;border-radius:8px;background:var(--a-card)}
+.line.ok{color:#8ce99a}.line.q{color:#ffd43b;border:1px dashed #6b5320}
+.list{display:flex;flex-direction:column;gap:5px;font-size:12.5px}
+.ghost{margin-top:auto;border:1px solid #4b3d70;border-radius:10px;padding:8px;color:#c0aef0;font-weight:600;text-align:center}
+
+/* factory */
+.fac{display:grid;grid-template-columns:minmax(0,1fr) 240px;min-height:470px}
+.fac svg{width:100%;height:auto;display:block;padding:12px}
+.fside{border-left:1px solid var(--a-line);background:var(--a-panel);padding:16px 14px;display:flex;flex-direction:column;gap:10px}
+.q{background:#221d2e;border:1px solid #4a3a1a;border-radius:9px;padding:9px;font-size:12.5px}
+.q .chips{margin-top:7px}
+.in{margin-top:7px;border:1px solid var(--a-line2);border-radius:7px;padding:5px 8px;color:var(--a-mut)}
+
+.explain{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:22px}
+.explain div{border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.explain b{display:block;margin-bottom:4px}
+.explain p{margin:0;color:var(--muted);font-size:14.5px}
+.explain .n{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--pick);color:#fff;font-size:13px;font-weight:700;margin-right:8px}
+
+@media(max-width:860px){.chatgrid,.fac{grid-template-columns:minmax(0,1fr)}.sheet,.fside{border-left:0;border-top:1px solid var(--a-line)}.explain{grid-template-columns:1fr}.tiles{grid-template-columns:1fr 1fr}}
+@media(max-width:520px){.tiles{grid-template-columns:1fr}.seg{margin-left:0}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>Planwharf, il nuovo aspetto</h1>
+<p class="lead-p">Solo le scelte finali, tutte insieme. È una prova cliccabile: clicca il progetto arancione per entrare, poi usa "Parla" e "Fabbrica" in alto a destra. "‹ Progetti" ti riporta alla pagina iniziale.</p>
+
+<div class="steps" role="tablist" aria-label="Schermate">
+<button data-go="home" class="on">1 · Pagina iniziale</button>
+<button data-go="chat">2 · Chat con il lead</button>
+<button data-go="fac">3 · Fabbrica</button>
+</div>
+
+<div class="app">
+<div class="top">
+<div class="dots"><i></i><i></i><i></i></div>
+<span class="brand">Planwharf</span>
+<span id="crumb" class="crumb">· Tutti i progetti</span>
+<button id="back" class="back" data-go="home" hidden>‹ Progetti</button>
+<span id="pname" hidden style="font-weight:600">prova-csharp-2</span>
+<div class="seg" id="seg" hidden><button data-go="chat">Parla</button><button data-go="fac">Fabbrica · 3</button></div>
+</div>
+
+<!-- 1 home -->
+<section class="screen home on" id="home">
+<h2>Buongiorno Benito</h2>
+<p class="sub">1 progetto aspetta una tua decisione · 1 sta lavorando</p>
+<div class="tiles">
+<button class="tile wait" data-go="chat"><b>prova-csharp-2</b><span class="state" style="color:#ffc078">● Aspetta te · 1 domanda</span><span style="color:var(--a-mut);font-size:12.5px">3 lavori in fabbrica · 1 in chat</span><div class="meter"><span style="width:45%;background:var(--a-or)"></span></div></button>
+<button class="tile"><b>Dashboard sonno</b><span class="state" style="color:#c0aef0">● Lavora · Luna</span><span style="color:var(--a-mut);font-size:12.5px">Grafico settimanale</span><div class="meter"><span style="width:70%;background:var(--a-pur)"></span></div></button>
+<button class="tile"><b>RaceEngineer</b><span class="state" style="color:var(--a-mut)">○ Fermo</span><span style="color:var(--a-mut);font-size:12.5px">Ultimo lavoro: 3 giorni fa</span><div class="meter"><span style="width:100%;background:#3b3550"></span></div></button>
+<button class="tile"><b>Webapp condizionatore</b><span class="state" style="color:var(--a-mut)">○ Fermo</span><span style="color:var(--a-mut);font-size:12.5px">PR #8 unita</span><div class="meter"><span style="width:100%;background:#3b3550"></span></div></button>
+<button class="tile"><b>AI Companion 3D</b><span class="state" style="color:var(--a-mut)">○ Fermo</span><span style="color:var(--a-mut);font-size:12.5px">Ultimo lavoro: 1 settimana fa</span><div class="meter"><span style="width:100%;background:#3b3550"></span></div></button>
+<button class="tile new">+ Nuovo progetto</button>
+</div>
+<div class="quota"><span>Quote di oggi:</span><span><span class="dot" style="background:#10a37f"></span><b>ChatGPT</b> 96%</span><span><span class="dot" style="background:#d97757"></span><b>Claude</b> 79%</span><span><span class="dot" style="background:#4c8bf5"></span><b>Gemini</b> 30%</span><span><span class="dot" style="background:#9a94b0"></span><b>Grok</b> —</span></div>
+</section>
+
+<!-- 2 chat -->
+<section class="screen" id="chat">
+<div class="chatgrid">
+<div class="chat">
+<div class="me">Crea index.html con "Ciao" e la data di oggi.</div>
+<div class="p"><span class="av" style="background:#7c5cff">L</span><div><div class="who">Lead · Fable</div>Ok, lo affido a Luna. Haiku controlla. Ti scrivo se serve una tua decisione.</div></div>
+<div class="crew" id="crew">
+<div class="hd">SCAMBI DELLA SQUADRA · 4 <button id="crewbtn" aria-expanded="true">chiudi ▴</button></div>
+<div class="c"><span class="av s" style="background:#7c5cff">L</span><span><b style="color:#c0aef0">Lead → Luna</b> Crea index.html con "Ciao" e la data.</span></div>
+<div class="c"><span class="av s" style="background:#10a37f">Lu</span><span><b style="color:#63e6be">Luna · ChatGPT</b> Sto facendo la pagina…</span></div>
+<div class="c"><span class="av s" style="background:#10a37f">Lu</span><span><b style="color:#63e6be">Luna → Lead</b> La data la metto in italiano o numerica?</span></div>
+<div class="c"><span class="av s" style="background:#d97757">H</span><span><b style="color:#ffa8a8">Haiku · Claude</b> Controllato: funziona. Manca il titolo della pagina.</span></div>
+</div>
+<div class="p"><span class="av" style="background:#7c5cff">L</span><div><div class="who">Lead</div>Luna chiede una cosa che decidi tu:
+<div class="dec" id="dec"><b>Data in italiano o numerica?</b><div class="chips"><button class="chip main" data-a="In italiano">In italiano</button><button class="chip" data-a="Numerica">Numerica</button><button class="chip" data-a="Decide il lead">Decidi tu</button></div></div></div></div>
+<div class="input"><div>Scrivi al lead…</div><span class="btn">Invia</span></div>
+</div>
+<aside class="sheet">
+<div class="lab">OBIETTIVO</div>
+<b style="font-size:15px">Pagina "Ciao" con la data</b>
+<div class="line ok">✓ index.html con "Ciao"</div>
+<div class="line ok">✓ Data di oggi</div>
+<div class="line q" id="fmt">? Formato della data</div>
+<div class="lab">SQUADRA</div>
+<div class="list"><span><span class="dot" style="background:#7c5cff"></span>Lead · Fable</span><span><span class="dot" style="background:#10a37f"></span>Luna costruisce · 2 min</span><span><span class="dot" style="background:#d97757"></span>Haiku controlla</span></div>
+<div class="lab">A CHE PUNTO</div>
+<div class="list"><span style="color:#8ce99a">✓ Obiettivo</span><span style="color:#efe6ff">● Costruisce</span><span style="color:var(--a-mut)">○ Controlla</span><span style="color:var(--a-mut)">○ Fatto</span></div>
+<button class="ghost" data-go="fac">Mettilo in fabbrica</button>
+</aside>
+</div>
+</section>
+
+<!-- 3 factory -->
+<section class="screen" id="fac">
+<div class="fac">
+<svg viewBox="0 0 920 430" role="img" aria-label="La fabbrica: richieste, domande, specifica, costruisce, test, revisioni, approva, pull request, decidi tu">
+<defs>
+<marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#6f6890"/></marker>
+<marker id="arp" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#e599f7"/></marker>
+</defs>
+<g fill="none" stroke="#6f6890" stroke-width="2" marker-end="url(#ar)">
+<path d="M150 118H172"/><path d="M302 118H324"/><path d="M454 118H476"/><path d="M606 118H628"/><path d="M738 118H760"/>
+<path d="M830 200V250"/><path d="M790 316H706"/><path d="M870 306V350"/>
+</g>
+<g fill="none" stroke="#e599f7" stroke-width="2" marker-end="url(#arp)" stroke-dasharray="5 4">
+<path d="M683 146C683 190 560 190 548 150"/>
+<path d="M780 60C700 20 620 30 596 86"/>
+</g>
+<g font-family="Inter,system-ui,sans-serif">
+<text x="615" y="212" fill="#c9a3e6" font-size="12" text-anchor="middle">test falliti: torna al costruttore</text>
+<text x="600" y="30" fill="#c9a3e6" font-size="12">modifiche: lo stesso costruttore corregge</text>
+<text x="237" y="178" fill="#9a94b0" font-size="12" text-anchor="middle">non chiaro? ti chiede</text>
+<text x="838" y="230" fill="#9a94b0" font-size="12">ok</text><text x="878" y="334" fill="#9a94b0" font-size="12">dubbio</text>
+
+<rect x="20" y="88" width="130" height="60" rx="10" fill="#1d1a28" stroke="#3b3550"/>
+<text x="85" y="114" fill="#e8e4f5" font-size="15" font-weight="600" text-anchor="middle">Richieste</text>
+<text x="85" y="133" fill="#9a94b0" font-size="12" text-anchor="middle">issue · lista</text>
+<rect x="172" y="88" width="130" height="60" rx="10" fill="#2b2010" stroke="#f59f00" stroke-width="2.5"/>
+<text x="237" y="114" fill="#ffe8b0" font-size="15" font-weight="600" text-anchor="middle">Domande</text>
+<text x="237" y="133" fill="#d9b36a" font-size="12" text-anchor="middle">grill · Fable</text>
+<rect x="324" y="88" width="130" height="60" rx="10" fill="#1d1a28" stroke="#3b3550"/>
+<text x="389" y="114" fill="#e8e4f5" font-size="15" font-weight="600" text-anchor="middle">Specifica</text>
+<text x="389" y="133" fill="#9a94b0" font-size="12" text-anchor="middle">Opus · con i test</text>
+<rect x="476" y="88" width="130" height="60" rx="10" fill="#231b33" stroke="#b197fc" stroke-width="2.5"/>
+<text x="541" y="114" fill="#efe6ff" font-size="15" font-weight="600" text-anchor="middle">Costruisce</text>
+<text x="541" y="133" fill="#c0aef0" font-size="12" text-anchor="middle">Luna · giro 2</text>
+<rect x="628" y="88" width="110" height="60" rx="10" fill="#1d1a28" stroke="#3b3550"/>
+<text x="683" y="114" fill="#e8e4f5" font-size="15" font-weight="600" text-anchor="middle">Test</text>
+<text x="683" y="133" fill="#9a94b0" font-size="12" text-anchor="middle">script · 0 token</text>
+<rect x="760" y="40" width="145" height="160" rx="12" fill="#17151f" stroke="#3b3550"/>
+<text x="832" y="60" fill="#9a94b0" font-size="11" text-anchor="middle">revisioni, in base al rischio</text>
+<rect x="770" y="68" width="125" height="36" rx="7" fill="#1d1a28" stroke="#3b3550"/><text x="832" y="91" fill="#e8e4f5" font-size="12.5" text-anchor="middle">Codice · Haiku</text>
+<rect x="770" y="110" width="125" height="36" rx="7" fill="#1d1a28" stroke="#3b3550"/><text x="832" y="133" fill="#e8e4f5" font-size="12.5" text-anchor="middle">Interfaccia · Sonnet</text>
+<rect x="770" y="152" width="125" height="36" rx="7" fill="#1d1a28" stroke="#3b3550" stroke-dasharray="4 3"/><text x="832" y="175" fill="#6f6890" font-size="12.5" text-anchor="middle">Sicurezza · non serve</text>
+<rect x="790" y="250" width="115" height="56" rx="10" fill="#1d1a28" stroke="#3b3550"/>
+<text x="847" y="274" fill="#e8e4f5" font-size="15" font-weight="600" text-anchor="middle">Approva</text>
+<text x="847" y="292" fill="#9a94b0" font-size="12" text-anchor="middle">Opus</text>
+<rect x="576" y="290" width="130" height="56" rx="10" fill="#10251c" stroke="#40c057" stroke-width="2.5"/>
+<text x="641" y="314" fill="#d3f9d8" font-size="15" font-weight="600" text-anchor="middle">Pull request</text>
+<text x="641" y="332" fill="#8ce99a" font-size="12" text-anchor="middle">tu unisci</text>
+<rect x="800" y="350" width="105" height="56" rx="10" fill="#1d1a28" stroke="#3b3550"/>
+<text x="852" y="374" fill="#e8e4f5" font-size="15" font-weight="600" text-anchor="middle">Decidi tu</text>
+<text x="852" y="392" fill="#9a94b0" font-size="12" text-anchor="middle">nei casi dubbi</text>
+</g>
+<g font-family="Inter,system-ui,sans-serif" font-size="12" font-weight="600">
+<rect x="167" y="58" width="140" height="22" rx="11" fill="#f59f00"/><text x="237" y="73" fill="#1b1400" text-anchor="middle">Più liste · 2 domande</text>
+<rect x="476" y="58" width="102" height="22" rx="11" fill="#b197fc"/><text x="527" y="73" fill="#1a1030" text-anchor="middle">Ricerca · 6 min</text>
+<rect x="590" y="356" width="102" height="22" rx="11" fill="#40c057"/><text x="641" y="371" fill="#06210f" text-anchor="middle">Tema scuro · #12</text>
+</g>
+</svg>
+<aside class="fside">
+<b style="color:#ffe8b0">Più liste · ti aspetta</b>
+<div class="q">Le liste si possono rinominare?<div class="chips"><span class="chip main">Sì</span><span class="chip">No</span></div></div>
+<div class="q">Quante liste al massimo?<div class="in">Scrivi…</div></div>
+<span style="color:var(--a-mut);font-size:12.5px">3 lavori · massimo 3 insieme · ognuno nella sua cartella.</span>
+<span style="color:var(--a-mut);font-size:12.5px">Clicca un riquadro per vedere cosa sta facendo, i file e il diario.</span>
+</aside>
+</div>
+</section>
+</div>
+
+<div class="explain">
+<div><span class="n">1</span><b style="display:inline">Pagina iniziale</b><p>Si apre con tutti i progetti. Il riquadro arancione aspetta te, quello viola sta lavorando, i grigi sono fermi. In fondo, le quote delle aziende.</p></div>
+<div><span class="n">2</span><b style="display:inline">Chat con il lead</b><p>Parli solo con il capo. Gli scambi della squadra si vedono piccoli e si chiudono. A destra, il foglio con l'obiettivo, chi lavora e a che punto è.</p></div>
+<div><span class="n">3</span><b style="display:inline">Fabbrica</b><p>I lavori più grandi passano per la catena: domande, specifica, costruzione, test, revisioni, pull request. A destra, solo quello che aspetta te.</p></div>
+</div>
+</div>
+
+<script>
+const ids=['home','chat','fac'];
+function go(t){
+  ids.forEach(i=>document.getElementById(i).classList.toggle('on',i===t));
+  document.querySelectorAll('.steps button').forEach(b=>b.classList.toggle('on',b.dataset.go===t));
+  const inP=t!=='home';
+  document.getElementById('crumb').hidden=inP;
+  document.getElementById('back').hidden=!inP;
+  document.getElementById('pname').hidden=!inP;
+  document.getElementById('seg').hidden=!inP;
+  document.querySelectorAll('#seg button').forEach(b=>b.classList.toggle('on',b.dataset.go===t));
+}
+document.addEventListener('click',e=>{
+  const g=e.target.closest('[data-go]');if(g){go(g.dataset.go);return}
+  const a=e.target.closest('[data-a]');
+  if(a){const d=document.getElementById('dec');d.innerHTML='<b>Data in italiano o numerica?</b><div class="done">✓ Hai scelto: '+a.dataset.a+'. Il lead lo dice a Luna.</div>';
+    const f=document.getElementById('fmt');f.className='line ok';f.textContent='✓ Data: '+a.dataset.a.toLowerCase();}
+});
+const cb=document.getElementById('crewbtn');
+cb.addEventListener('click',()=>{const c=document.getElementById('crew');const closed=c.classList.toggle('closed');cb.textContent=closed?'apri ▾':'chiudi ▴';cb.setAttribute('aria-expanded',String(!closed));});
+</script>
+</body>
+</html>
