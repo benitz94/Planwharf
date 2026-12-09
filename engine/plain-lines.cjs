@@ -36,8 +36,9 @@ function firstSentence(text) {
 
 // Up to the first n sentences.
 function sentences(text, count) {
+  if (count <= 0) return '';
   const plain = flat(text);
-  const parts = plain.match(/[^.!?]+[.!?]+(\s|$)|[^.!?]+$/g) || [];
+  const parts = plain.match(/(?:[^.!?]|[.!?](?!\s|$))+[.!?]*(?=\s|$)/g) || [];
   return parts.slice(0, count).join('').trim();
 }
 
@@ -57,17 +58,12 @@ function stepLine(sub) {
   return { line: fallback, from: fallback ? 'fallback' : 'none' };
 }
 
-// What the work did, in one or two sentences: the lead's summary, or else the first sentence of the
-// last finished build step's result, or else the work's title.
+// The whole work: the lead's full summary, or else its title or goal.
 function workSummary(mega, results = [], subTasks = []) {
-  const lead = clip(sentences(mega && mega.leadSummary, 2), SUMMARY_MAX);
+  const lead = flat(mega && mega.leadSummary);
   if (lead) return { summary: lead, from: 'lead' };
-  const verify = new Set(list(subTasks).filter(sub => sub && typeof sub.title === 'string' && sub.title.startsWith(VERIFY_PREFIX)).map(sub => sub.id));
-  const built = list(results).filter(result => result && result.status === 'COMPLETE' && !verify.has(result.subTaskId) && flat(result.summary));
-  const said = built.length ? firstSentence(built.at(-1).summary) : '';
-  if (said) return { summary: clip(said, SUMMARY_MAX), from: 'fallback' };
-  const title = clip(firstSentence(mega && (mega.title || mega.goal)), SUMMARY_MAX);
-  return { summary: title, from: title ? 'fallback' : 'none' };
+  const whole = flat(mega && mega.title) || flat(mega && mega.goal);
+  return { summary: whole, from: whole ? 'fallback' : 'none' };
 }
 
 // Every balanced {...} block that is JSON, as autonomy.cjs reads the lead's replies.
@@ -97,7 +93,7 @@ function readSplitLines(text) {
 // The "summary" in the lead's review reply; '' when there is none.
 function readSummary(text) {
   const parsed = jsonObjects(text).filter(item => item && typeof item.done === 'boolean').at(-1);
-  return parsed && typeof parsed.summary === 'string' ? clip(sentences(parsed.summary, 2), SUMMARY_MAX) : '';
+  return parsed ? flat(parsed.summary) : '';
 }
 
 // What the native app reads with a work row: the summary and one line per step, each with its source.

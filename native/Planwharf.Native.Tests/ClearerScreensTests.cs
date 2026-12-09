@@ -252,7 +252,7 @@ public class ClearerScreensTests
         }
         """)!;
         var view = ProjectViews.Project(snapshot, "p")!;
-        Assert.Equal("Built the page.", view.Work!.PlainSummary);
+        Assert.Equal("Weather page", view.Work!.PlainSummary);
         Assert.Equal("fallback", view.Work.PlainSummaryFrom);
         Assert.Equal("Build the forecast.", view.Work.Steps[0].PlainLine);
         Assert.Equal("Long worker instructions.", view.Work.Steps[0].Instruction);
@@ -463,5 +463,209 @@ public class ClearerScreensTests
             Assert.Single(copy);
             Assert.Equal(60, Assert.IsType<EventItem>(copy[0]).Count);
         });
+    }
+
+    static TextBlock WorkFinishedLeadLine(MainWindow window)
+    {
+        var panel = window.GetVisualDescendants()
+            .OfType<StackPanel>()
+            .First(sp => sp.Children.Count >= 2
+                && sp.Children[1] is TextBlock
+                && sp.Children[0].GetVisualDescendants().OfType<TextBlock>().Any(tb => tb.Text == Strings.T("Work finished")));
+        return (TextBlock)panel.Children[1];
+    }
+
+    static JsonNode ShoppingListSnapshot(string? leadSummary, string? megaTitle, string? megaGoal, string? projectGoal, string stepSummary) =>
+        new JsonObject
+        {
+            ["mode"] = "auto",
+            ["autonomy"] = new JsonObject
+            {
+                ["shop"] = new JsonObject { ["enabled"] = true, ["stopReason"] = "GOAL_REACHED" }
+            },
+            ["models"] = new JsonArray
+            {
+                new JsonObject { ["id"] = "opus", ["label"] = "Opus 5.5" },
+                new JsonObject { ["id"] = "astra", ["label"] = "GPT-6 Astra" }
+            },
+            ["asks"] = new JsonArray(),
+            ["execution"] = new JsonObject { ["timeline"] = new JsonArray() },
+            ["projects"] = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["id"] = "shop",
+                    ["name"] = "Shopping list",
+                    ["label"] = "Done",
+                    ["status"] = "complete",
+                    ["goal"] = projectGoal,
+                    ["megaTaskId"] = "MT-shop",
+                    ["megaTask"] = new JsonObject
+                    {
+                        ["id"] = "MT-shop",
+                        ["title"] = megaTitle,
+                        ["goal"] = megaGoal,
+                        ["leadSummary"] = leadSummary,
+                        ["status"] = "COMPLETE",
+                        ["approvedAt"] = "2026-12-09T19:00:00Z",
+                        ["completedAt"] = "2026-12-09T19:05:00Z"
+                    },
+                    ["subTasks"] = new JsonArray
+                    {
+                        new JsonObject
+                        {
+                            ["id"] = "s1",
+                            ["title"] = "Implement shopping list changes",
+                            ["status"] = "COMPLETE",
+                            ["assignedModelId"] = "opus"
+                        },
+                        new JsonObject
+                        {
+                            ["id"] = "s2",
+                            ["title"] = "Verify the work independently against the job.",
+                            ["status"] = "COMPLETE",
+                            ["assignedModelId"] = "astra"
+                        }
+                    },
+                    ["results"] = new JsonArray
+                    {
+                        new JsonObject { ["subTaskId"] = "s1", ["status"] = "COMPLETE", ["summary"] = stepSummary },
+                        new JsonObject { ["subTaskId"] = "s2", ["status"] = "COMPLETE", ["summary"] = "All tests passed." }
+                    }
+                }
+            }
+        };
+
+    [AvaloniaFact]
+    public void Work_finished_shows_whole_work_summary_for_shopping_list_examples_without_cutting()
+    {
+        // Example 1: last build step contains a colon inside "(private: true)" while leadSummary is absent.
+        // Whole-work summary (mega-task title) must be shown rather than cutting at "(private".
+        const string stepWithColon = "Created package.json (private: true) and added scripts.";
+        const string megaTitle = "Build a shopping-list app with tests/shopping-list.test.mjs.";
+        const string megaGoal = "Create a shopping list app (items: milk, bread) with tests.";
+        var ex1 = ShoppingListSnapshot(leadSummary: null, megaTitle: megaTitle, megaGoal: megaGoal, projectGoal: megaGoal, stepSummary: stepWithColon);
+
+        var ex1View = ProjectViews.Project(ex1, "shop")!;
+        Assert.Equal(megaTitle, ex1View.Work!.PlainSummary);
+        Assert.Equal("fallback", ex1View.Work.PlainSummaryFrom);
+
+        var w1 = new MainWindow("v0.2.24");
+        w1.Show();
+        try
+        {
+            w1.Show(ex1);
+            w1.UpdateLayout();
+            var lead1 = WorkFinishedLeadLine(w1);
+            Assert.Equal(megaTitle, lead1.Text);
+            Assert.Equal(Avalonia.Media.TextWrapping.Wrap, lead1.TextWrapping);
+            Assert.DoesNotContain(Texts(w1), text => text.Contains("Created package.json (private", StringComparison.Ordinal) && !text.Contains("(private: true)", StringComparison.Ordinal));
+        }
+        finally { w1.Close(); }
+
+        // Example 2a: leadSummary contains dotted filenames, a colon, >2 sentences, and >280 chars.
+        const string longLeadSummary =
+            "Extended tests/shopping-list.test.mjs without modifying index.html. " +
+            "Updated package.json (private: true) scripts and verified the shopping-list store handles adding, toggling, and removing items cleanly. " +
+            "All 18 unit tests and end-to-end checks passed with zero changes to existing markup or styles.";
+        Assert.True(longLeadSummary.Length > 280);
+
+        var ex2a = ShoppingListSnapshot(leadSummary: longLeadSummary, megaTitle: megaTitle, megaGoal: megaGoal, projectGoal: megaGoal, stepSummary: stepWithColon);
+        var ex2aView = ProjectViews.Project(ex2a, "shop")!;
+        Assert.Equal(longLeadSummary, ex2aView.Work!.PlainSummary);
+        Assert.Equal("lead", ex2aView.Work.PlainSummaryFrom);
+
+        var w2a = new MainWindow("v0.2.24");
+        w2a.Show();
+        try
+        {
+            w2a.Show(ex2a);
+            w2a.UpdateLayout();
+            var lead2a = WorkFinishedLeadLine(w2a);
+            Assert.Equal(longLeadSummary, lead2a.Text);
+            Assert.Equal(Avalonia.Media.TextWrapping.Wrap, lead2a.TextWrapping);
+            Assert.Contains(longLeadSummary, Texts(w2a));
+        }
+        finally { w2a.Close(); }
+
+        // Example 2b: dotted-filename summary as last build step with leadSummary absent falls back to mega-task title/goal.
+        const string stepWithDots = "Extended tests/shopping-list.test.mjs without modifying index.html.";
+        var ex2b = ShoppingListSnapshot(leadSummary: null, megaTitle: megaTitle, megaGoal: megaGoal, projectGoal: megaGoal, stepSummary: stepWithDots);
+        var ex2bView = ProjectViews.Project(ex2b, "shop")!;
+        Assert.Equal(megaTitle, ex2bView.Work!.PlainSummary);
+        Assert.Equal("fallback", ex2bView.Work.PlainSummaryFrom);
+
+        var w2b = new MainWindow("v0.2.24");
+        w2b.Show();
+        try
+        {
+            w2b.Show(ex2b);
+            w2b.UpdateLayout();
+            var lead2b = WorkFinishedLeadLine(w2b);
+            Assert.Equal(megaTitle, lead2b.Text);
+            Assert.DoesNotContain("Extended tests/shopping-list.", Texts(w2b));
+        }
+        finally { w2b.Close(); }
+
+        // Fallback to row["goal"] when megaTask title and goal are empty, and to "Work completed." when all whole-work text is absent.
+        const string rowGoalWithColonAndDots = "Verify tests/shopping-list.test.mjs (mode: offline) without touching index.html.";
+        var goalFallback = ShoppingListSnapshot(leadSummary: null, megaTitle: "", megaGoal: "", projectGoal: rowGoalWithColonAndDots, stepSummary: stepWithColon);
+        var goalView = ProjectViews.Project(goalFallback, "shop")!;
+        Assert.Equal(rowGoalWithColonAndDots, goalView.Work!.PlainSummary);
+        Assert.Equal("fallback", goalView.Work.PlainSummaryFrom);
+
+        var wGoal = new MainWindow("v0.2.24");
+        wGoal.Show();
+        try
+        {
+            wGoal.Show(goalFallback);
+            wGoal.UpdateLayout();
+            Assert.Equal(rowGoalWithColonAndDots, WorkFinishedLeadLine(wGoal).Text);
+        }
+        finally { wGoal.Close(); }
+
+        var noWholeText = ShoppingListSnapshot(leadSummary: null, megaTitle: "", megaGoal: "", projectGoal: "", stepSummary: stepWithDots);
+        var emptyView = ProjectViews.Project(noWholeText, "shop")!;
+        Assert.Equal("", emptyView.Work!.PlainSummary);
+        Assert.Equal("none", emptyView.Work.PlainSummaryFrom);
+
+        var wEmpty = new MainWindow("v0.2.24");
+        wEmpty.Show();
+        try
+        {
+            wEmpty.Show(noWholeText);
+            wEmpty.UpdateLayout();
+            Assert.Equal(Strings.T("Work completed."), WorkFinishedLeadLine(wEmpty).Text);
+        }
+        finally { wEmpty.Close(); }
+
+        // Updating leadSummary on an already-rendered MainWindow must refresh the Work finished line.
+        var wLive = new MainWindow("v0.2.24");
+        wLive.Show();
+        try
+        {
+            wLive.Show(ex1);
+            wLive.UpdateLayout();
+            Assert.Equal(megaTitle, WorkFinishedLeadLine(wLive).Text);
+
+            wLive.Show(ex2a);
+            wLive.UpdateLayout();
+            Assert.Equal(longLeadSummary, WorkFinishedLeadLine(wLive).Text);
+        }
+        finally { wLive.Close(); }
+
+        // Fallback to megaTask["goal"] when megaTask["title"] is whitespace and project["goal"] is empty.
+        const string megaGoalOnly = "Ship tests/shopping-list.test.mjs (private: true) without modifying index.html.";
+        var megaGoalFallback = ShoppingListSnapshot(leadSummary: null, megaTitle: "   ", megaGoal: megaGoalOnly, projectGoal: "", stepSummary: stepWithColon);
+        var megaGoalView = ProjectViews.Project(megaGoalFallback, "shop")!;
+        Assert.Equal(megaGoalOnly, megaGoalView.Work!.PlainSummary);
+        Assert.Equal("fallback", megaGoalView.Work.PlainSummaryFrom);
+
+        // Whitespace-only engine plain.summary must not block fallback to the whole-work summary.
+        var blankPlain = ShoppingListSnapshot(leadSummary: null, megaTitle: megaTitle, megaGoal: megaGoal, projectGoal: megaGoal, stepSummary: stepWithDots);
+        blankPlain["projects"]![0]!["plain"] = new JsonObject { ["summary"] = "   ", ["summaryFrom"] = "none" };
+        var blankPlainView = ProjectViews.Project(blankPlain, "shop")!;
+        Assert.Equal(megaTitle, blankPlainView.Work!.PlainSummary);
+        Assert.Equal("fallback", blankPlainView.Work.PlainSummaryFrom);
     }
 }

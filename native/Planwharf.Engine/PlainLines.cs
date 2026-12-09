@@ -45,7 +45,7 @@ public static class PlainLines
     {
         var plain = Flat(text);
         if (string.IsNullOrEmpty(plain)) return "";
-        var matches = Regex.Matches(plain, @"[^.!?]+[.!?]+(\s|$)|[^.!?]+$");
+        var matches = Regex.Matches(plain, @"(?:[^.!?]|[.!?](?!\s|$))+[.!?]*(?=\s|$)\s*");
         var list = new List<string>();
         for (var i = 0; i < Math.Min(count, matches.Count); i++) list.Add(matches[i].Value);
         return string.Concat(list).Trim();
@@ -70,26 +70,10 @@ public static class PlainLines
 
     public static (string Summary, string From) WorkSummary(JsonObject? mega, JsonArray? results, JsonArray? subTasks)
     {
-        var lead = Clip(Sentences(Text(mega?["leadSummary"]), 2), SummaryMax);
+        var lead = Flat(Text(mega?["leadSummary"]));
         if (lead.Length > 0) return (lead, "lead");
-
-        var verify = new HashSet<string>((subTasks ?? [])
-            .OfType<JsonObject>()
-            .Where(sub => Text(sub["title"]).StartsWith(VerifyPrefix, StringComparison.Ordinal))
-            .Select(sub => Text(sub["id"]))
-            .Where(id => id.Length > 0));
-
-        var built = (results ?? [])
-            .OfType<JsonObject>()
-            .Where(r => Text(r["status"]) == "COMPLETE"
-                && !verify.Contains(Text(r["subTaskId"]))
-                && Flat(Text(r["summary"])).Length > 0)
-            .ToList();
-
-        var said = built.Count > 0 ? FirstSentence(Text(built[^1]["summary"])) : "";
-        if (said.Length > 0) return (Clip(said, SummaryMax), "fallback");
-
-        var title = Clip(FirstSentence(Text(mega?["title"]).Length > 0 ? Text(mega?["title"]) : Text(mega?["goal"])), SummaryMax);
-        return (title, title.Length > 0 ? "fallback" : "none");
+        var whole = Flat(Text(mega?["title"]));
+        if (whole.Length == 0) whole = Flat(Text(mega?["goal"]));
+        return (whole, whole.Length > 0 ? "fallback" : "none");
     }
 }
