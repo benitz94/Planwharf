@@ -8,6 +8,7 @@ const {
   SUMMARY_ASK,
   flat,
   clip,
+  sentences,
   firstSentence,
   shortLine,
   stepLine,
@@ -69,7 +70,7 @@ test('workSummary returns the lead summary when present', () => {
   });
 });
 
-test('workSummary falls back to last finished build step result or work title', () => {
+test('workSummary falls back to the whole work title instead of step results', () => {
   const mega = { id: 'm1', title: 'Add weather forecasting' };
   const subTasks = [
     { id: 's1', title: 'Build weather page' },
@@ -80,7 +81,7 @@ test('workSummary falls back to last finished build step result or work title', 
     { subTaskId: 's2', status: 'COMPLETE', summary: 'Verified everything independently.' }
   ];
   assert.deepEqual(workSummary(mega, results, subTasks), {
-    summary: 'Added 7-day forecast component and unit tests.',
+    summary: 'Add weather forecasting',
     from: 'fallback'
   });
 
@@ -97,11 +98,44 @@ test('workSummary falls back to last finished build step result or work title', 
   });
 });
 
-test('workSummary caps text to SUMMARY_MAX characters and 2 sentences', () => {
-  const threeSentences = 'First sentence. Second sentence. Third sentence is dropped.';
-  const mega = { id: 'm1', leadSummary: threeSentences };
-  const res = workSummary(mega, [], []);
-  assert.equal(res.summary, 'First sentence. Second sentence.');
+test('whole-work lead summaries survive punctuation, sentence counts and length limits', () => {
+  const summary = 'Extended tests/shopping-list.test.mjs without modifying index.html. '
+    + 'Created package.json (private: true) and added scripts. '
+    + 'The shopping list supports adding groceries, marking purchased items, removing entries, and retaining the list between visits without losing any of the details recorded by the owner.';
+  assert.ok(summary.length > SUMMARY_MAX);
+  const raw = `**${summary}**\n`;
+  assert.deepEqual(workSummary({ leadSummary: raw, title: 'Shopping list' }), { summary, from: 'lead' });
+  assert.equal(readSummary(JSON.stringify({ done: true, summary: raw })), summary);
+  assert.equal(forWork({ leadSummary: raw }).summary, summary);
+});
+
+test('shopping-list step summaries never replace the whole-work fallback', () => {
+  const title = 'Build a shopping list: add groceries, save the list in index.html. Keep package.json private. '
+    + 'Support marking purchases and removing entries while retaining the complete list between visits. '
+    + 'Keep every action available from the main page and provide clear feedback after each action so the owner can follow the entire workflow.';
+  assert.ok(title.length > SUMMARY_MAX);
+  for (const summary of [
+    'Created package.json (private: true) and added scripts.',
+    'Extended tests/shopping-list.test.mjs without modifying index.html.'
+  ]) {
+    const results = [{ subTaskId: 's1', status: 'COMPLETE', summary }];
+    assert.deepEqual(workSummary({ title }, results), { summary: title, from: 'fallback' });
+    assert.deepEqual(workSummary({ goal: title }, results), { summary: title, from: 'fallback' });
+    assert.equal(forWork({ title }, [], results).summary, title);
+  }
+});
+
+test('sentences keeps dotted filenames and decimals inside sentences', () => {
+  const first = 'Extended tests/shopping-list.test.mjs without modifying index.html or package.json at version 1.25.';
+  const second = 'Ready?!';
+  const third = 'Final sentence without punctuation';
+  const text = `${first} ${second} ${third}`;
+  assert.equal(sentences(text, 1), first);
+  assert.equal(sentences(text, 2), `${first} ${second}`);
+  assert.equal(sentences(text, 3), text);
+  assert.equal(sentences('Use index.html', 1), 'Use index.html');
+  assert.equal(sentences(null, 2), '');
+  assert.equal(sentences(text, 0), '');
 });
 
 test('readSplitLines and readSummary parse JSON answers from the lead', () => {

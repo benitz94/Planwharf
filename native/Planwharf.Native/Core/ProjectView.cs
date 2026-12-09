@@ -154,13 +154,18 @@ public static class ProjectViews
                     instruction);
             }).ToList();
             var results = (row["results"] as JsonArray ?? []).OfType<JsonObject>().Where(result => !B(result["modelChange"])).Select(result => S(result["summary"])).Where(text => text.Length > 0).ToList();
-            var plainSummary = S(row["plain"]?["summary"]);
+            var plainSummary = PlainLines.Flat(S(row["plain"]?["summary"]));
             var plainFrom = S(row["plain"]?["summaryFrom"]);
             if (plainSummary.Length == 0)
             {
                 var (summary, from) = PlainLines.WorkSummary(mega, row["results"] as JsonArray, row["subTasks"] as JsonArray);
                 plainSummary = summary;
                 plainFrom = from;
+            }
+            if (plainSummary.Length == 0 && PlainLines.Flat(S(row["goal"])) is { Length: > 0 } goalSummary)
+            {
+                plainSummary = goalSummary;
+                plainFrom = "fallback";
             }
             work = new WorkView(S(mega["title"]), S(mega["status"]).ToUpperInvariant(), steps.Count(step => step.Status == "done"), steps.Count, steps, results)
             {

@@ -247,5 +247,20 @@ test('a restart turns autonomy off instead of resuming it', async () => {
 test('a lead reply with a summary is read, not an error', () => {
   const { parseDecision } = require('./autonomy.cjs');
   assert.deepEqual(parseDecision('{"done":false,"next":"Wire the parts together.","assumptions":[],"summary":"Ported sixteen modules. Tests pass. One part is left."}'),
-    { done: false, next: 'Wire the parts together.', assumptions: [], summary: 'Ported sixteen modules. Tests pass.' });
+    { done: false, next: 'Wire the parts together.', assumptions: [], summary: 'Ported sixteen modules. Tests pass. One part is left.' });
+});
+
+test('decision summaries preserve filenames, colons and full text beyond 280 characters', () => {
+  const summary = 'Extended tests/shopping-list.test.mjs without modifying index.html. '
+    + 'Created package.json (private: true) and added scripts. '
+    + 'The shopping list supports adding groceries, marking purchased items, removing entries, and retaining the list between visits without losing any of the details recorded by the owner.';
+  assert.ok(summary.length > 280);
+  for (const done of [true, false]) {
+    assert.deepEqual(parseDecision(JSON.stringify({ done, summary: `**${summary}**\n` })),
+      { done, next: null, assumptions: [], summary });
+  }
+  for (const summary of [undefined, null, 12, {}, '', '   ', '```hidden```']) {
+    assert.deepEqual(parseDecision(JSON.stringify({ done: true, summary })),
+      { done: true, next: null, assumptions: [] });
+  }
 });

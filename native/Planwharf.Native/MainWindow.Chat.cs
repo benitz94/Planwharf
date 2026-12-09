@@ -251,7 +251,7 @@ public sealed partial class MainWindow
         var sig = string.Join("|", items.Select(item => item is AskItem ask ? ask.At.ToUnixTimeMilliseconds() + ":" + ask.Answer.Length + ask.Elapsed : item.At.ToUnixTimeMilliseconds() + ((EventItem)item).Text))
             + Pending + Str(live?["draft"]).Length + ":" + Str(live?["thinking"]).Length + view.NextGoal + view.Action + view.ChatMode + view.SavingMode + Str(row?["folder"]) + Str(row?["goal"]) + TeamViews.GoalStarted(row)
             + string.Join(",", TeamViews.Missing(snapshot!, view.Id, goalReady))
-            + (view.Work is { } w ? w.Title + w.Status + w.NextAction + w.Waiting + string.Join(",", w.Steps.Select(s => s.ModelId + s.Status)) + w.Results.Count : "")
+            + (view.Work is { } w ? w.Title + w.Status + w.NextAction + w.Waiting + w.PlainSummary + w.PlainSummaryFrom + string.Join(",", w.Steps.Select(s => s.ModelId + s.Status)) + w.Results.Count : "")
             + string.Join(",", team.Models.Select(m => m.Id + m.Build + m.Verify + m.Review + m.QuotaLeft))
             + string.Join("", card.Summary) + string.Join("", card.Usage) + card.Activity + string.Join(",", card.Alerts.Select(a => a.Id)) + card.Repo + card.Since + card.AutoApprove
             + gitBusy.GetValueOrDefault(view.Id) + gitSaid.GetValueOrDefault(view.Id) + snapshot?["projectTools"]?[view.Id]?.ToJsonString() + snapshot?["projectToolSettings"]?[view.Id]?.ToJsonString();

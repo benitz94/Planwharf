@@ -440,9 +440,10 @@ public sealed partial class MainWindow : Window
         if (done)
         {
             // --- Line 1: What was done ---
+            var wholeFallback = WholeWorkFallback(work);
             var leadText = work.PlainSummary.Length > 0 ? work.PlainSummary
-                : work.Title.Length > 0 ? work.Title
-                : work.Results.FirstOrDefault() ?? Strings.T("Work completed.");
+                : wholeFallback.Length > 0 ? wholeFallback
+                : Strings.T("Work completed.");
             panel.Children.Add(Line(leadText, Palette.Text, 15, FontWeight.Normal));
 
             // --- Line 2: Does it work ---
@@ -613,10 +614,18 @@ public sealed partial class MainWindow : Window
         return box;
     }
 
+    static string WholeWorkFallback(WorkView work)
+    {
+        var title = PlainLines.Flat(work.Title);
+        if (title.Length > 0) return title;
+        var megaGoal = PlainLines.Flat(Str(work.Row?["megaTask"]?["goal"]));
+        return megaGoal.Length > 0 ? megaGoal : PlainLines.Flat(Str(work.Row?["goal"]));
+    }
+
     Control CheckingCard(WorkView work, TeamView team)
     {
         var panel = new StackPanel { Spacing = 8, Children = { Look.Head("lead", Palette.Lead, Palette.LeadSoft, Strings.T("Planwharf is checking the result"), 17) } };
-        var said = work.PlainSummary.Length > 0 ? work.PlainSummary : work.Title;
+        var said = work.PlainSummary.Length > 0 ? work.PlainSummary : WholeWorkFallback(work);
         if (said.Length > 0) panel.Children.Add(Line(said, Palette.Text, 15));
         panel.Children.Add(Line(Strings.T("The crew finished its steps. The lead is checking whether the goal is reached; the work is finished only when it says so. Nothing to do for now."), Palette.Muted, 14));
         if (work.OpenDecisions.Count > 0) panel.Children.Add(DecisionBox(work.OpenDecisions));

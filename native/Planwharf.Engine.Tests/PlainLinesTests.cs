@@ -38,6 +38,10 @@ public class PlainLinesTests
         Assert.Equal("Build:", PlainLines.FirstSentence("Build:"));
         Assert.Equal("", PlainLines.FirstSentence(null));
         Assert.Equal("First sentence. Second sentence.", PlainLines.Sentences("First sentence. Second sentence. Third sentence is dropped.", 2));
+        Assert.Equal("Updated tests/shopping-list.test.mjs and index.html to version 1.2. Next!",
+            PlainLines.Sentences("Updated tests/shopping-list.test.mjs and index.html to version 1.2. Next! Final?", 2));
+        Assert.Equal("Created package.json (private: true).", PlainLines.Sentences("Created package.json (private: true). Done.", 1));
+        Assert.Equal("", PlainLines.Sentences("First. Second.", -1));
     }
 
     [Fact]
@@ -66,7 +70,7 @@ public class PlainLinesTests
     }
 
     [Fact]
-    public void WorkSummary_skips_failed_blocked_and_verify_and_falls_back_when_the_lead_writes_none()
+    public void WorkSummary_prefers_lead_then_whole_work_over_step_results()
     {
         Assert.Equal(("Built the forecast page and verified weather data. Tests pass.", "lead"),
             PlainLines.WorkSummary(Obj("""{ "id": "m1", "leadSummary": "Built the forecast page and verified weather data. Tests pass." }"""), [], []));
@@ -74,7 +78,7 @@ public class PlainLinesTests
         var mega = Obj("""{ "id": "m1", "title": "Add weather forecasting" }""");
         var subs = Arr("""[{ "id": "s1", "title": "Build weather page" }, { "id": "s2", "title": "Verify the work independently against the job" }]""");
         var results = Arr("""[{ "subTaskId": "s1", "status": "COMPLETE", "summary": "Added 7-day forecast component and unit tests. All pass." }, { "subTaskId": "s2", "status": "COMPLETE", "summary": "Verified everything independently." }]""");
-        Assert.Equal(("Added 7-day forecast component and unit tests.", "fallback"), PlainLines.WorkSummary(mega, results, subs));
+        Assert.Equal(("Add weather forecasting", "fallback"), PlainLines.WorkSummary(mega, results, subs));
         Assert.Equal(("Add weather forecasting", "fallback"), PlainLines.WorkSummary(mega, [], subs));
         Assert.Equal(("", "none"), PlainLines.WorkSummary(new JsonObject(), [], []));
         Assert.Equal(("", "none"), PlainLines.WorkSummary(null, null, null));
@@ -87,18 +91,24 @@ public class PlainLinesTests
             PlainLines.WorkSummary(Obj("""{ "title": "Weather page" }"""),
                 Arr("""[{ "subTaskId": "s1", "status": "BLOCKED", "summary": "Stuck." }]"""),
                 Arr("""[{ "id": "s1", "title": "Build" }]""")));
-        Assert.Equal(("Built page.", "fallback"),
+        Assert.Equal(("Weather page", "fallback"),
             PlainLines.WorkSummary(Obj("""{ "title": "Weather page" }"""),
                 Arr("""[{ "subTaskId": "s1", "status": "COMPLETE", "summary": "Built page." }, { "subTaskId": "s2", "status": "COMPLETE", "summary": "Verified independently. Extra." }]"""),
                 Arr("""[{ "id": "s1", "title": "Build" }, { "id": "s2", "title": "Verify the work independently against the job" }]""")));
-        Assert.Equal(("Ship the weather page.", "fallback"),
+        Assert.Equal(("Ship the weather page. Extra detail.", "fallback"),
             PlainLines.WorkSummary(Obj("""{ "goal": "Ship the weather page. Extra detail." }"""), [], []));
-        Assert.Equal(("First sentence. Second sentence.", "lead"),
+        Assert.Equal(("First sentence. Second sentence. Third sentence is dropped.", "lead"),
             PlainLines.WorkSummary(Obj("""{ "leadSummary": "First sentence. Second sentence. Third sentence is dropped." }"""), [], []));
         Assert.Equal(("", "none"),
             PlainLines.WorkSummary(Obj("""{ "leadSummary": "   " }"""), [], []));
         Assert.Equal(("Weather page", "fallback"),
             PlainLines.WorkSummary(Obj("""{ "title": "Weather page", "leadSummary": 12 }"""), [], []));
+        Assert.Equal(("Shopping list: add items. Keep them saved.", "fallback"),
+            PlainLines.WorkSummary(new JsonObject { ["title"] = "  ", ["goal"] = "Shopping list: add items. Keep them saved." }, results, subs));
+        var full = "Created package.json (private: true). Extended tests/shopping-list.test.mjs without modifying index.html. "
+            + new string('x', 300) + ". Final sentence.";
+        Assert.Equal((full, "lead"), PlainLines.WorkSummary(new JsonObject { ["leadSummary"] = "  " + full + "  " }, results, subs));
+        Assert.Equal((full, "fallback"), PlainLines.WorkSummary(new JsonObject { ["title"] = full }, results, subs));
     }
 
     [Fact]

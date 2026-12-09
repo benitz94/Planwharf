@@ -6,9 +6,9 @@ const assert = require('node:assert/strict');
 const { Worker } = require('node:worker_threads');
 const {
   LINE_MAX,
-  SUMMARY_MAX,
   flat,
   clip,
+  sentences,
   firstSentence,
   shortLine,
   stepLine,
@@ -39,6 +39,7 @@ test('firstSentence keeps decimals and splits on ! and ?', () => {
   assert.equal(firstSentence('Version 1.2 is ready. Next.'), 'Version 1.2 is ready.');
   assert.equal(firstSentence('Build:'), 'Build:');
   assert.equal(firstSentence('Build: add the page'), 'Build');
+  assert.equal(sentences('First. Second.', -1), '');
 });
 
 test('stepLine ignores blank or non-string lead lines and prefers leadLine over line', () => {
@@ -50,7 +51,7 @@ test('stepLine ignores blank or non-string lead lines and prefers leadLine over 
   assert.deepEqual(stepLine([]), { line: '', from: 'none' });
 });
 
-test('workSummary skips failed, blocked and verify results', () => {
+test('workSummary ignores step results and preserves the whole-work fallback', () => {
   const mega = { title: 'Weather page' };
   const build = { id: 's1', title: 'Build the page' };
   const verify = { id: 's2', title: VERIFY };
@@ -67,14 +68,22 @@ test('workSummary skips failed, blocked and verify results', () => {
       { subTaskId: 's1', status: 'COMPLETE', summary: 'Built page.' },
       { subTaskId: 's2', status: 'COMPLETE', summary: 'Verified independently. Extra.' }
     ], [build, verify]),
-    { summary: 'Built page.', from: 'fallback' }
+    { summary: 'Weather page', from: 'fallback' }
   );
   assert.deepEqual(workSummary(null, [], []), { summary: '', from: 'none' });
   assert.deepEqual(workSummary({ leadSummary: '   ' }, [], []), { summary: '', from: 'none' });
   assert.deepEqual(
     workSummary({ goal: 'Ship the weather page. Extra detail.' }, [], []),
-    { summary: 'Ship the weather page.', from: 'fallback' }
+    { summary: 'Ship the weather page. Extra detail.', from: 'fallback' }
   );
+  for (const title of [undefined, null, '', '   ', 12, {}]) {
+    assert.deepEqual(workSummary({ leadSummary: 12, title, goal: '**Shopping list:** save in `index.html`.' }, 'bad', 'bad'),
+      { summary: 'Shopping list: save in index.html.', from: 'fallback' });
+  }
+  assert.deepEqual(workSummary({ title: '**Shopping list**', goal: 'Other goal' }),
+    { summary: 'Shopping list', from: 'fallback' });
+  assert.deepEqual(workSummary({}, [{ status: 'COMPLETE', summary: 'Step only.' }]),
+    { summary: '', from: 'none' });
 });
 
 test('readSplitLines and readSummary recover from corrupt, extra and last-wins JSON', () => {
@@ -87,6 +96,8 @@ test('readSplitLines and readSummary recover from corrupt, extra and last-wins J
   assert.deepEqual(readSplitLines('{"parts":[{"line":"says \\"hi\\" now"}]}'), ['says "hi" now']);
   assert.equal(readSummary('{"done":true}'), '');
   assert.equal(readSummary('{"done":true,"summary":12}'), '');
+  assert.equal(readSummary('{"done":true,"summary":null}'), '');
+  assert.equal(readSummary('{"done":true,"summary":"  "}'), '');
   assert.equal(readSummary('{"done":true,"summary":"old"} {"done":false,"summary":"new one."}'), 'new one.');
   assert.equal(readSummary('{"done":true,"summary":"x"'), '');
   assert.equal(readSummary(null), '');
@@ -135,5 +146,5 @@ test('plain-lines stays the same when many workers read at once', async () => {
   })));
   await Promise.all(workers.map(worker => worker.terminate()));
   for (const view of got) assert.deepEqual(view, expected);
-  assert.ok(expected.summary.length <= SUMMARY_MAX);
+  assert.equal(expected.summary, mega.leadSummary);
 });

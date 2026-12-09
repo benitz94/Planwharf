@@ -48,7 +48,7 @@ function nextStep({ mode, sessionId, settings, row, alerts = [], now = Date.now(
   return { type: 'nudge', alert };
 }
 
-const { shortLine, clip, sentences, SUMMARY_MAX, SPLIT_LINE_ASK, SUMMARY_ASK } = require('./plain-lines.cjs');
+const { shortLine, flat, SPLIT_LINE_ASK, SUMMARY_ASK } = require('./plain-lines.cjs');
 
 function leadInstructions() {
   return [
@@ -127,7 +127,7 @@ function parseDecision(text) {
   const next = typeof parsed.next === 'string' && parsed.next.trim() ? parsed.next.trim().slice(0, LIMITS.maxObjectiveChars) : null;
   if (!parsed.done && parsed.next != null && !next) return null;
   const assumptions = Array.isArray(parsed.assumptions) ? parsed.assumptions.filter(item => typeof item === 'string').map(item => item.slice(0, 500)).slice(0, 10) : [];
-  const summary = typeof parsed.summary === 'string' && parsed.summary.trim() ? clip(sentences(parsed.summary, 2), SUMMARY_MAX) : '';
+  const summary = flat(parsed.summary);
   return { done: parsed.done, next: parsed.done ? null : next, assumptions, ...(summary ? { summary } : {}) };
 }
 

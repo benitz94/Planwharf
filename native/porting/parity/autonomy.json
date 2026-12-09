@@ -570,7 +570,7 @@
       "done": false,
       "next": "Wire the parts together.",
       "assumptions": [],
-      "summary": "Ported sixteen modules. Tests pass."
+      "summary": "Ported sixteen modules. Tests pass. One part is left."
     }
   },
   {

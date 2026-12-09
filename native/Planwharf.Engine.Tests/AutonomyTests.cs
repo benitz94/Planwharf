@@ -187,6 +187,15 @@ public class AutonomyTests
     }
 
     [Fact]
+    public void Decision_summary_preserves_full_flattened_text()
+    {
+        var summary = "Created package.json (private: true). Extended tests/shopping-list.test.mjs without modifying index.html. "
+            + new string('x', 300) + ". Final sentence.";
+        var decision = Autonomy.ParseDecision(new JsonObject { ["done"] = true, ["summary"] = "  **" + summary + "**\n" }.ToJsonString());
+        Assert.Equal(summary, decision!["summary"]!.GetValue<string>());
+    }
+
+    [Fact]
     public void Push_guard_environment_structure()
     {
         var initial = Autonomy.PushGuardEnvironment(new Dictionary<string, string?>());

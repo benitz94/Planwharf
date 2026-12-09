@@ -560,7 +560,7 @@ public static class Autonomy
         }
 
         var summary = parsed.TryGetPropertyValue("summary", out var sNode) && sNode is JsonValue sv && sv.TryGetValue<string>(out var sStr) && !string.IsNullOrWhiteSpace(sStr)
-            ? PlainLines.Clip(PlainLines.Sentences(sStr, 2), PlainLines.SummaryMax)
+            ? PlainLines.Flat(sStr)
             : "";
 
         var result = new JsonObject
