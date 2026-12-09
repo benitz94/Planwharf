@@ -85,6 +85,40 @@ public sealed class EngineChoiceTests : IDisposable
     }
 
     [Fact]
+    public void The_old_green_default_opens_in_the_new_purple_once_and_a_chosen_green_stays()
+    {
+        File.WriteAllText(Prefs.File, """{"theme":"dark","ink":"white","accent":"green"}""");
+        Prefs.Load();
+        Assert.Equal("purple", Prefs.Accent);
+
+        Assert.True(Prefs.Save(accent: "green"));
+        Assert.Equal(2, JsonNode.Parse(File.ReadAllText(Prefs.File))!["look"]!.GetValue<int>());
+        Prefs.Load();
+        Assert.Equal("green", Prefs.Accent);
+
+        File.WriteAllText(Prefs.File, """{"accent":"blue"}""");
+        Prefs.Load();
+        Assert.Equal("blue", Prefs.Accent);
+    }
+
+    [Avalonia.Headless.XUnit.AvaloniaFact]
+    public void Each_main_colour_gives_its_own_accent_and_done_stays_green()
+    {
+        try
+        {
+            Palette.Apply(true, null, "purple");
+            var purple = Palette.ColorOf(Palette.Accent);
+            Assert.Equal(Avalonia.Media.Color.Parse("#b197fc"), purple);
+            Palette.Apply(true, null, "green");
+            Assert.Equal(Avalonia.Media.Color.Parse("#5fcf98"), Palette.ColorOf(Palette.Accent));
+            Palette.Apply(false, null, "purple");
+            Assert.Equal(Avalonia.Media.Color.Parse("#6d4fd8"), Palette.ColorOf(Palette.Accent));
+            Assert.NotEqual(Palette.ColorOf(Palette.Accent), Palette.ColorOf(Palette.Good));
+        }
+        finally { Palette.Apply(true, null); }
+    }
+
+    [Fact]
     public void Preference_round_trip_keeps_other_preferences_and_unknown_fields()
     {
         File.WriteAllText(Prefs.File, """{"theme":"light","ink":"amber","accent":"blue","alertNotification":false,"alertFlash":true,"alertSound":false,"engine":"node","customField":"keep-me","nested":{"a":1}}""");

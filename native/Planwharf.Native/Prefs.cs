@@ -13,7 +13,7 @@ static class Prefs
 
     public static string Theme { get; private set; } = "dark";
     public static string Ink { get; private set; } = "white";
-    public static string Accent { get; private set; } = "green";
+    public static string Accent { get; private set; } = "purple";
     public static AlertOptions Alerts { get; private set; } = new();
     // "node" or "csharp". Missing, invalid or unreadable values read as Node.
     public static string Engine { get; private set; } = EngineChoice.Node;
@@ -23,7 +23,7 @@ static class Prefs
         // A bad file restores every preference. The app is English only: a saved language is ignored.
         Theme = "dark";
         Ink = "white";
-        Accent = "green";
+        Accent = "purple";
         Alerts = new();
         Engine = EngineChoice.Node;
         try
@@ -33,6 +33,9 @@ static class Prefs
             if (saved?["theme"]?.GetValue<string>() is "light" or "dark") Theme = saved["theme"]!.GetValue<string>();
             if (saved?["ink"]?.GetValue<string>() is { Length: > 0 } ink) Ink = ink;
             if (saved?["accent"]?.GetValue<string>() is { Length: > 0 } accent) Accent = accent;
+            // Files written before the new look (no "look" field) saved green as the old default:
+            // they open in the new purple once. Green stays one click away in Settings.
+            if (saved?["look"] is null && Accent == "green") Accent = "purple";
             // Missing, invalid or unreadable engine becomes Node, without wiping other prefs.
             string? rawEngine = null;
             try { rawEngine = saved?["engine"] is JsonValue ev && ev.TryGetValue<string>(out var text) ? text : null; }
@@ -79,6 +82,7 @@ static class Prefs
             json["theme"] = Theme;
             json["ink"] = Ink;
             json["accent"] = Accent;
+            json["look"] = 2;
             json["alertNotification"] = Alerts.Notification;
             json["alertFlash"] = Alerts.Flash;
             json["alertSound"] = Alerts.Sound;
