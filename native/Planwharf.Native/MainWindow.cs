@@ -679,7 +679,7 @@ public sealed partial class MainWindow : Window
     }
 
     // Commit and push the finished work, or push commits already made. What git said stays in view.
-    Control? GitBox(string projectId, WorkView work, RepoView? repo)
+    Control? GitBox(string projectId, WorkView? work, RepoView? repo)
     {
         var busy = gitBusy.GetValueOrDefault(projectId);
         var said = gitSaid.GetValueOrDefault(projectId);
@@ -689,7 +689,7 @@ public sealed partial class MainWindow : Window
         var panel = new StackPanel { Spacing = 8, Margin = new Thickness(0, 6, 0, 0) };
         // A short first line, then the goal and who did what: the user can change all of it.
         var message = Look.Field(new TextBox { MaxLength = 2000, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 64,
-            Text = commitMessages.TryGetValue(projectId, out var kept) ? kept : CommitMessages.Default(work) });
+            Text = commitMessages.TryGetValue(projectId, out var kept) ? kept : work != null ? CommitMessages.Default(work) : Strings.T("Work by the crew") });
         message.TextChanged += (_, _) => commitMessages[projectId] = message.Text ?? "";
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         Button Git(string label, bool push, bool primary)
@@ -697,7 +697,7 @@ public sealed partial class MainWindow : Window
             var button = Small(label, primary);
             button.Content = Look.Label(label, push ? "rocket" : "check", 14, 5);
             button.IsEnabled = busy == null;
-            button.Click += async (_, _) => await CommitAsync(projectId, work.Id, changed > 0, ahead, changed > 0 ? message.Text?.Trim() ?? "" : "push", push);
+            button.Click += async (_, _) => await CommitAsync(projectId, work?.Id ?? "", changed > 0, ahead, changed > 0 ? message.Text?.Trim() ?? "" : "push", push);
             return button;
         }
         if (changed > 0)
@@ -1012,7 +1012,7 @@ public sealed partial class MainWindow : Window
         var what = changes ? Strings.Format("Commit all changes in the project folder{0}, with the message \u0022{1}\u0022?", (push ? Strings.T(" and push them to GitHub") : ""), message) : Strings.Format(ahead == 1 ? "Push {0} commit to GitHub?" : "Push {0} commits to GitHub?", ahead);
         if (!await new ConfirmDialog(what, push ? Strings.T("Push") : Strings.T("Commit")).ShowDialog<bool>(this)) return;
         gitBusy[projectId] = push ? (changes ? Strings.T("Committing, then pushing to GitHub. If GitHub asks you to sign in, a window opens.") : Strings.T("Pushing to GitHub. If GitHub asks you to sign in, a window opens.")) : Strings.T("Committing\u2026");
-        gitSaid.Remove(projectId); threadSig = null; Render();
+        gitSaid.Remove(projectId); threadSig = sideSig = null; Render();
         (bool, string) said;
         try
         {
@@ -1052,11 +1052,13 @@ public sealed partial class MainWindow : Window
         var progress = sideMode == "progress" && projectId != null ? PanelViews.Progress(snapshot, projectId, view?.Status ?? "") : null;
         var usage = sideMode == "usage" ? PanelViews.Usage(snapshot) : null;
         var raw = projectId != null && repoRaw.TryGetValue(projectId, out var found) ? found : (null, null);
+        var repo = WorkDetails.Repo(raw.Json);
         var files = sideMode == "files" ? PanelViews.Files(raw.Json, folder, raw.Error) : null;
         var pulls = sideMode == "pulls" ? PanelViews.PullRequests(pullPayload) : null;
         sig += progress is { } p ? p.Status + p.Next + p.TimeLeft + string.Join(",", p.Steps) + string.Join(",", p.Recent) : "";
         sig += usage is { } u ? string.Join(",", u.Plans.Select(plan => plan.Label + plan.Note + string.Join("", plan.Windows))) + string.Join(",", u.Lead) + string.Join(",", u.Crew) + string.Join(",", u.Outcomes) : "";
         sig += files is { } f ? f.Message + f.Branch + f.CheckedAt + f.Total + string.Join(",", f.Files) : "";
+        if (sideMode == "files") sig += gitBusy.GetValueOrDefault(projectId ?? "") + gitSaid.GetValueOrDefault(projectId ?? "").ToString() + repo.Ahead + repo.Uncommitted + (view?.Work?.Id ?? "");
         sig += pulls is { } pr ? pullNotice + pullState + pullAuthor + pr.Message + pr.More + pr.Summary.Merged + pr.Summary.Median + pr.Summary.NeededFix + string.Join(",", pr.Summary.FailedChecks.Select(item => item.Name + item.Count)) + string.Join(",", pr.Items.Select(item => item.Number + item.State + item.FixStatus + item.FixText + item.CanFix + item.Conflicts + string.Join("/", item.Checks.Select(check => check.Name + check.State)))) : "";
         sig += sideMode == "decisions" ? (decisionsPayload?.ToJsonString() ?? snapshot?["decisionsInbox"]?.ToJsonString() ?? "") : "";
         if (sig == sideSig) return;
@@ -1067,7 +1069,7 @@ public sealed partial class MainWindow : Window
             case "team": TeamPanel(team, view?.Name ?? "", view?.SavingMode ?? SavingModes.Normal); break;
             case "progress" when progress != null: ProgressSide(progress); break;
             case "usage" when usage != null: UsageSide(usage); break;
-            case "files" when files != null: FilesSide(files, folder); break;
+            case "files" when files != null: FilesSide(files, folder, view?.Work, repo); break;
             case "pulls" when pulls != null: PullsSide(pulls); break;
             case "decisions": DecisionsSide(); break;
             default: SettingsPanel(folder, view?.Name ?? ""); break;
@@ -1411,7 +1413,7 @@ public sealed partial class MainWindow : Window
         side.Children.Add(Explain(Strings.T("Calls \u00B7 time \u00B7 output tokens. A provider that does not report tokens shows \u0022not reported\u0022, never a guess.")));
     }
 
-    void FilesSide(FilesPanel panel, string folder)
+    void FilesSide(FilesPanel panel, string folder, WorkView? work, RepoView repo)
     {
         var again = Look.Button(Strings.T("Check again"), "refresh", Look.Kind.Small);
         again.HorizontalAlignment = HorizontalAlignment.Left;
@@ -1429,6 +1431,7 @@ public sealed partial class MainWindow : Window
         if (panel.Files.Count == 0) section.Children.Add(Line(Strings.T("Nothing changed. The folder matches the last commit."), Palette.Text, 14));
         foreach (var file in panel.Files) section.Children.Add(Item(Strings.T(file.Kind), file.Path, null, file.Kind == "conflict" ? Palette.Danger : file.Kind is "new" or "added" ? Palette.Accent : null));
         if (panel.Total > panel.Files.Count) section.Children.Add(Explain(Strings.Format("Showing {0} of {1}.", panel.Files.Count, panel.Total)));
+        if (projectId != null && GitBox(projectId, work, repo) is { } git) section.Children.Add(git);
         side.Children.Add(section);
         side.Children.Add(Explain(folder + (panel.CheckedAt.Length > 0 ? Strings.T(" \u00B7 checked ") + panel.CheckedAt : "")));
         side.Children.Add(again);

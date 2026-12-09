@@ -56,6 +56,136 @@ public class RepositoryTests
     }
 
     [Fact]
+    public async Task CreateRepositoryInspector_PreservesPorcelainLeadingSpacesAndSkipsEmptyLines()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "pw-repo-status-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(tempDir, ".git"));
+        File.WriteAllText(Path.Combine(tempDir, ".git", "config"), "[core]\n\trepositoryformatversion = 0\n");
+        var canonical = ProjectWorkspace.LinkedWorkspace(tempDir)!;
+        try
+        {
+            var inspector = Repository.CreateRepositoryInspector(execute: (cmd, args, opt) =>
+                Task.FromResult(args.Contains("--show-toplevel")
+                    ? new RepoExecResult(true, canonical, null)
+                    : args.Contains("--porcelain")
+                        ? new RepoExecResult(true, " M docs/a.md\r\n\r\n?? new.txt\r\n", null)
+                        : new RepoExecResult(true, "", null)));
+
+            var result = await inspector(new JsonObject { ["folder"] = canonical }, true);
+
+            Assert.Equal(new[] { " M docs/a.md", "?? new.txt" },
+                result["local"]!["changes"]!.AsArray().Select(line => line!.GetValue<string>()).ToArray());
+            Assert.Equal(2, result["local"]!["uncommitted"]!.GetValue<int>());
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public async Task DefaultExecuteAsync_AndInspector_PreservePorcelainInRealRepository()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "pw-repo-status-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(tempDir, "docs"));
+        async Task<RepoExecResult> GitAsync(params string[] args)
+        {
+            var result = await Repository.DefaultExecuteAsync("git", new[] { "-C", tempDir }.Concat(args).ToArray());
+            Assert.True(result.Ok, result.Error);
+            return result;
+        }
+
+        try
+        {
+            await GitAsync("init", "--initial-branch=main");
+            var trackedFile = Path.Combine(tempDir, "docs", "a.md");
+            File.WriteAllText(trackedFile, "Original\n");
+            await GitAsync("add", "docs/a.md");
+            await GitAsync("-c", "user.name=Planwharf Test", "-c", "user.email=test@example.invalid",
+                "-c", "commit.gpgsign=false", "-c", "core.hooksPath=" + Path.Combine(tempDir, "no-hooks"),
+                "commit", "-m", "Test fixture");
+            File.WriteAllText(trackedFile, "Modified\n");
+            File.WriteAllText(Path.Combine(tempDir, "new.txt"), "Untracked\n");
+
+            var status = await GitAsync("status", "--porcelain");
+            Assert.Equal(" M docs/a.md\n?? new.txt", status.Stdout.Replace("\r\n", "\n"));
+
+            var inspector = Repository.CreateRepositoryInspector();
+            var result = await inspector(new JsonObject { ["folder"] = tempDir }, true);
+            Assert.Equal(new[] { " M docs/a.md", "?? new.txt" },
+                result["local"]!["changes"]!.AsArray().Select(line => line!.GetValue<string>()).ToArray());
+            Assert.Equal(2, result["local"]!["uncommitted"]!.GetValue<int>());
+            Assert.Equal("main", result["local"]!["branch"]!.GetValue<string>());
+        }
+        finally
+        {
+            foreach (var file in Directory.EnumerateFiles(tempDir, "*", SearchOption.AllDirectories))
+                File.SetAttributes(file, FileAttributes.Normal);
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public async Task CreateRepositoryInspector_TrimsScalarOutputsWhilePreservingPorcelainPrefixesAndEmptyStatus()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "pw-repo-scalar-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(tempDir, ".git"));
+        File.WriteAllText(Path.Combine(tempDir, ".git", "config"), "[core]\n\trepositoryformatversion = 0\n");
+        var canonical = ProjectWorkspace.LinkedWorkspace(tempDir)!;
+        var porcelainStdout = "\n M docs/a.md\r\n\r\n D docs/old.md\r\nA  added.txt\r\n?? new.txt\r\n";
+        try
+        {
+            var inspector = Repository.CreateRepositoryInspector(execute: (cmd, args, opt) =>
+            {
+                if (cmd == "gh")
+                {
+                    if (args.Contains("api") && args.Any(a => a.StartsWith("repos/owner/repo/branches/")))
+                        return Task.FromResult(new RepoExecResult(true, " abcdef1234567890abcdef1234567890abcdef12 \r\n", null));
+                    return Task.FromResult(new RepoExecResult(true, "\n {\"private\":false,\"default_branch\":\"main\"} \r\n", null));
+                }
+                if (args.Contains("--show-toplevel"))
+                    return Task.FromResult(new RepoExecResult(true, $" {canonical} \r\n", null));
+                if (args.Contains("symbolic-ref"))
+                    return Task.FromResult(new RepoExecResult(true, " main \n", null));
+                if (args.Contains("--verify"))
+                    return Task.FromResult(new RepoExecResult(true, " abcdef1234567890abcdef1234567890abcdef12 \n", null));
+                if (args.Contains("--porcelain"))
+                    return Task.FromResult(new RepoExecResult(true, porcelainStdout, null));
+                if (args.Contains("get-url"))
+                    return Task.FromResult(new RepoExecResult(true, " https://github.com/owner/repo.git \n", null));
+                if (args.Contains("--is-shallow-repository"))
+                    return Task.FromResult(new RepoExecResult(true, " false \n", null));
+                if (args.Contains("merge-base"))
+                    return Task.FromResult(new RepoExecResult(true, " base123 \n", null));
+                if (args.Contains("rev-list"))
+                    return Task.FromResult(new RepoExecResult(true, " 1\t0 \n", null));
+                return Task.FromResult(new RepoExecResult(true, "", null));
+            });
+
+            var result = await inspector(new JsonObject { ["folder"] = canonical, ["github"] = "https://github.com/owner/repo" }, true);
+
+            Assert.Equal("main", result["local"]!["branch"]!.GetValue<string>());
+            Assert.Equal("owner/repo", result["local"]!["originRepository"]!.GetValue<string>());
+            Assert.False(result["local"]!["shallow"]!.GetValue<bool>());
+            Assert.Equal(new[] { " M docs/a.md", " D docs/old.md", "A  added.txt", "?? new.txt" },
+                result["local"]!["changes"]!.AsArray().Select(line => line!.GetValue<string>()).ToArray());
+            Assert.Equal(4, result["local"]!["uncommitted"]!.GetValue<int>());
+            Assert.Equal("ahead", result["comparison"]!["status"]!.GetValue<string>());
+            Assert.Equal(1, result["comparison"]!["ahead"]!.GetValue<int>());
+            Assert.Equal("base123", result["comparison"]!["mergeBase"]!.GetValue<string>());
+
+            porcelainStdout = "\r\n\r\n";
+            var clean = await inspector(new JsonObject { ["folder"] = canonical, ["github"] = "https://github.com/owner/repo" }, true);
+            Assert.Empty(clean["local"]!["changes"]!.AsArray());
+            Assert.Equal(0, clean["local"]!["uncommitted"]!.GetValue<int>());
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
     public async Task CreateRepositoryInspector_CachesResultsUntilTtlExpires()
     {
         int executeCalls = 0;

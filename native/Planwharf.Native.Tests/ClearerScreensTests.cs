@@ -1,6 +1,8 @@
 using System.Text.Json.Nodes;
 using Avalonia.Controls;
+using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Planwharf.Engine;
 using Planwharf.Native.Core;
@@ -305,6 +307,165 @@ public class ClearerScreensTests
     static Button? ButtonNamed(Control root, string label) =>
         root.GetVisualDescendants().OfType<Button>()
             .FirstOrDefault(button => button.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text == label));
+
+    [AvaloniaFact]
+    public void Files_panel_shows_commit_controls_after_changed_files_with_or_without_work()
+    {
+        foreach (var hasWork in new[] { true, false })
+        {
+            var window = new MainWindow("v0.2.24");
+            window.Show();
+            try
+            {
+                var state = SampleState.Finished();
+                state["projects"]![0]!["folder"] = "/sample/weather";
+                if (!hasWork)
+                {
+                    state["projects"]![0]!["megaTask"] = null;
+                    state["projects"]![0]!["megaTaskId"] = null;
+                }
+                Assert.Equal(hasWork, ProjectViews.Project(state, "weather")!.Work != null);
+                window.Show(state);
+                window.ShowRepo("weather", hasWork ? "MT-1" : "", JsonNode.Parse("""{ "local": { "exists": true, "git": true, "branch": "main", "uncommitted": 2, "changes": [" M docs/a.md", "?? new.txt"] } }""")!);
+                window.OpenSide("files");
+                window.UpdateLayout();
+
+                var section = window.GetVisualDescendants().OfType<StackPanel>().Single(panel =>
+                    panel.Children.Any(child => child.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text == "docs/a.md") && !child.GetVisualDescendants().OfType<TextBox>().Any(box => box.AcceptsReturn)) &&
+                    panel.Children.Any(child => child.GetVisualDescendants().OfType<TextBox>().Any(box => box.AcceptsReturn)));
+                var fileIndex = section.Children.ToList().FindIndex(child => child.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text == "new.txt"));
+                var gitIndex = section.Children.ToList().FindIndex(child => child.GetVisualDescendants().OfType<TextBox>().Any(box => box.AcceptsReturn));
+                Assert.True(fileIndex >= 0 && gitIndex > fileIndex);
+                var git = section.Children[gitIndex];
+                var message = Assert.Single(git.GetVisualDescendants().OfType<TextBox>());
+                if (!hasWork) Assert.Equal(Strings.T("Work by the crew"), message.Text);
+                Assert.NotNull(ButtonNamed(git, "Commit"));
+                Assert.NotNull(ButtonNamed(git, "Commit and push"));
+            }
+            finally { window.Close(); }
+        }
+    }
+
+    [AvaloniaFact]
+    public void Files_panel_offers_push_when_clean_and_ahead()
+    {
+        var window = new MainWindow("v0.2.24");
+        window.Show();
+        try
+        {
+            var state = SampleState.Finished();
+            state["projects"]![0]!["folder"] = "/sample/weather";
+            window.Show(state);
+            window.ShowRepo("weather", "MT-1", JsonNode.Parse("""{ "local": { "exists": true, "git": true, "branch": "main", "uncommitted": 0, "changes": [] }, "comparison": { "ahead": 1 } }""")!);
+            window.OpenSide("files");
+            window.UpdateLayout();
+            Assert.NotNull(ButtonNamed(window, "Push 1 commit to GitHub"));
+            Assert.Contains("Nothing changed. The folder matches the last commit.", Texts(window));
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task Files_panel_renders_inspector_porcelain_and_updates_commit_box_across_state_changes()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "pw-ui-files-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(tempDir, ".git"));
+        File.WriteAllText(Path.Combine(tempDir, ".git", "config"), "[core]\n\trepositoryformatversion = 0\n");
+        var canonical = ProjectWorkspace.LinkedWorkspace(tempDir)!;
+        var window = new MainWindow("v0.2.24");
+        window.Show();
+        try
+        {
+            var inspector = Repository.CreateRepositoryInspector(execute: (_, args, _) =>
+                Task.FromResult(args.Contains("--show-toplevel")
+                    ? new RepoExecResult(true, canonical, null)
+                    : args.Contains("symbolic-ref")
+                        ? new RepoExecResult(true, "main", null)
+                        : args.Contains("--porcelain")
+                            ? new RepoExecResult(true, " M docs/a.md\r\n\r\n?? new.txt\r\n", null)
+                            : new RepoExecResult(true, "", null)));
+            var inspected = JsonNode.Parse((await inspector(new JsonObject { ["folder"] = canonical }, true)).ToJsonString())!;
+
+            // Start with no work, then show inspected changes, then attach work and verify default message updates.
+            var noWork = SampleState.Finished();
+            noWork["projects"]![0]!["folder"] = canonical;
+            noWork["projects"]![0]!["megaTask"] = null;
+            noWork["projects"]![0]!["megaTaskId"] = null;
+            window.Show(noWork);
+            window.OpenSide("files");
+
+            window.ShowRepo("weather", "", JsonNode.Parse("""{ "local": { "exists": true, "git": true, "branch": "main", "uncommitted": 0, "changes": [] } }""")!);
+            window.UpdateLayout();
+            Assert.Null(ButtonNamed(window, "Commit"));
+
+            window.ShowRepo("weather", "", inspected);
+            window.UpdateLayout();
+            var texts = Texts(window).ToList();
+            Assert.Contains("docs/a.md", texts);
+            Assert.Contains("new.txt", texts);
+            Assert.DoesNotContain("ocs/a.md", texts);
+
+            var section = window.GetVisualDescendants().OfType<StackPanel>().Single(panel =>
+                panel.Children.Any(child => child.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text == "docs/a.md") && !child.GetVisualDescendants().OfType<TextBox>().Any(b => b.AcceptsReturn)) &&
+                panel.Children.Any(child => child.GetVisualDescendants().OfType<TextBox>().Any(b => b.AcceptsReturn)));
+            Assert.Contains(section.Children, child =>
+            {
+                var childTexts = child.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
+                return childTexts.Contains("changed") && childTexts.Contains("docs/a.md");
+            });
+            Assert.Contains(section.Children, child =>
+            {
+                var childTexts = child.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
+                return childTexts.Contains("new") && childTexts.Contains("new.txt");
+            });
+
+            var initialBox = Assert.Single(section.Children.Last().GetVisualDescendants().OfType<TextBox>());
+            Assert.Equal(Strings.T("Work by the crew"), initialBox.Text);
+
+            // Attaching a work item refreshes the Files panel default commit message when unedited.
+            var withWork = SampleState.Finished();
+            withWork["projects"]![0]!["folder"] = canonical;
+            var expectedDefault = CommitMessages.Default(ProjectViews.Project(withWork, "weather")!.Work!);
+            window.Show(withWork);
+            window.UpdateLayout();
+            var workSection = window.GetVisualDescendants().OfType<StackPanel>().Single(panel =>
+                panel.Children.Any(child => child.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text == "docs/a.md") && !child.GetVisualDescendants().OfType<TextBox>().Any(b => b.AcceptsReturn)) &&
+                panel.Children.Any(child => child.GetVisualDescendants().OfType<TextBox>().Any(b => b.AcceptsReturn)));
+            var box = Assert.Single(workSection.Children.Last().GetVisualDescendants().OfType<TextBox>());
+            Assert.Equal(expectedDefault, box.Text);
+
+            // Editing the message keeps it across a Files-panel re-render, and Showing X of Y precedes GitBox.
+            box.Text = "";
+            box.Focus();
+            window.KeyTextInput("Custom commit message");
+            Dispatcher.UIThread.RunJobs();
+            var withShowingNotice = inspected.DeepClone();
+            withShowingNotice["local"]!["uncommitted"] = 5;
+            withShowingNotice["comparison"]!["ahead"] = 1;
+            window.ShowRepo("weather", "MT-1", JsonNode.Parse(withShowingNotice.ToJsonString())!);
+            window.UpdateLayout();
+
+            var updatedSection = window.GetVisualDescendants().OfType<StackPanel>().Single(panel =>
+                panel.Children.Any(child => child.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text == "docs/a.md") && !child.GetVisualDescendants().OfType<TextBox>().Any(b => b.AcceptsReturn)) &&
+                panel.Children.Any(child => child.GetVisualDescendants().OfType<TextBox>().Any(b => b.AcceptsReturn)));
+            var showingIndex = updatedSection.Children.ToList().FindIndex(child => child is TextBlock tb && tb.Text == "Showing 2 of 5.");
+            var gitIndex = updatedSection.Children.ToList().FindIndex(child => child.GetVisualDescendants().OfType<TextBox>().Any(b => b.AcceptsReturn));
+            Assert.True(showingIndex >= 0 && gitIndex > showingIndex);
+            var keptBox = Assert.Single(updatedSection.Children[gitIndex].GetVisualDescendants().OfType<TextBox>());
+            Assert.Equal("Custom commit message", keptBox.Text);
+
+            // Transitioning to clean + ahead replaces Commit controls with Push 2 commits to GitHub.
+            window.ShowRepo("weather", "MT-1", JsonNode.Parse("""{ "local": { "exists": true, "git": true, "branch": "main", "uncommitted": 0, "changes": [] }, "comparison": { "ahead": 2 } }""")!);
+            window.UpdateLayout();
+            Assert.Null(ButtonNamed(window, "Commit"));
+            Assert.NotNull(ButtonNamed(window, "Push 2 commits to GitHub"));
+        }
+        finally
+        {
+            window.Close();
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
 
     [AvaloniaFact]
     public void Work_finished_shows_the_three_lines_the_action_and_body_text_large_enough()
