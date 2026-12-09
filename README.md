@@ -76,7 +76,7 @@ On the phone, a Telegram bot keeps you posted, in the voice of a ship's crew ([m
 
 | Kind | Windows | Linux | macOS | Needs Node.js | Status |
 |---|---|---|---|---|---|
-| **Native app** (recommended) | ✅ `Planwharf-native-win-x64-vX.Y.Z.zip`, or `…-win-arm64-…` on ARM | ✅ `…-linux-x64-…zip`, or `…-linux-arm64-…` on ARM | ✅ Apple silicon and Intel | No: it includes Node.js today (its engine still runs on it) | **In development** |
+| **Native app** (recommended) | ✅ `Planwharf-native-win-x64-vX.Y.Z.zip`, or `…-win-arm64-…` on ARM | ✅ `…-linux-x64-…zip`, or `…-linux-arm64-…` on ARM | ✅ Apple silicon and Intel | No: its engine is written in C# and runs inside the app | **In development** |
 | **Desktop app** (Electron) | ✅ `Planwharf-Setup-X.Y.Z.exe` | ✅ `.AppImage` or `.deb` | not yet | No, included | Deprecated |
 | **Web app** (portable ZIP) | ✅ | ✅ | ✅ | Yes, 18 or newer | Deprecated |
 
@@ -86,7 +86,7 @@ With any kind you also need at least one AI coding tool, installed and signed in
 
 A native window instead of a web page, much lighter than the desktop app, with everything the desktop app does: chat with the lead, the crew at work, Team, Progress, Usage, Files, Settings, commit and push. Download the zip for your system from the [latest release](https://github.com/benitz94/Planwharf/releases/latest), extract it and open `Planwharf` (`Planwharf.exe` on Windows).
 
-- **What is native and what is not, yet:** the window is native (no browser inside). Today Planwharf's engine still runs on Node.js, included in the zip (about 75 MB in all), and the window starts it for you. The engine is being ported to C# ([the plan](native/porting/PLAN.md)); when that is done the app will no longer contain Node.js, and it will be the only kind of Planwharf.
+- **What is native:** the window and the engine. The engine was ported from Node.js to C# ([the plan](native/porting/PLAN.md)) and runs inside the app, so the zip contains no Node.js.
 - To update, press **Settings → Updates → Update now**: the app downloads the new zip, checks it and restarts itself (a copy without that button: download the new zip once).
 - It is not code-signed yet: on Windows choose **More info > Run anyway**; on macOS, if it is blocked, open **System Settings > Privacy & Security** and choose **Open Anyway**.
 - It uses the same projects as the desktop app: close one before you open the other.

@@ -32,10 +32,10 @@ public sealed class EngineChoiceTests : IDisposable
     }
 
     [Avalonia.Headless.XUnit.AvaloniaFact]
-    public void Settings_says_a_restart_is_needed_and_offers_it_when_the_next_engine_differs()
+    public void Settings_offers_no_engine_choice_once_C_sharp_is_the_only_engine()
     {
-        // Owner, 3 December 2026: chose C# (test), "and nothing happens" — the restart sentence went to the chat hint.
-        Assert.True(Prefs.Save(engine: "csharp"));
+        // Job 56 (owner, 30 November 2026): after the owner's test passed, C# is the only engine.
+        Assert.True(Prefs.Save(engine: "node"));
         var window = new MainWindow("v0.2.24");
         window.Show();
         try
@@ -48,11 +48,9 @@ public sealed class EngineChoiceTests : IDisposable
                     .OfType<Avalonia.Controls.TextBlock>().Any(tb => tb.Text == Strings.T("Advanced settings")));
             advanced.GetType().GetProperty("IsExpanded")!.SetValue(advanced, true);
             window.UpdateLayout();
-            var texts = Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(window).OfType<Avalonia.Controls.TextBlock>().Select(tb => tb.Text).ToList();
-            Assert.Contains("Running now: Node (default)", texts);
-            Assert.Contains("Next start: C# (test)", texts);
-            Assert.Contains("Restart Planwharf to use this choice.", texts);
-            Assert.Contains("Restart Planwharf now", texts);
+            var texts = Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(window).OfType<Avalonia.Controls.TextBlock>().Select(tb => tb.Text ?? "").ToList();
+            Assert.DoesNotContain(texts, text => text.Contains("Node (default)") || text.Contains("C# (test)") || text == "Restart Planwharf now");
+            Assert.Equal(EngineChoice.CSharp, App.ActiveEngine);
         }
         finally { window.Close(); }
     }

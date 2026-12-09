@@ -50,7 +50,8 @@ public sealed class ServerHost : IAsyncDisposable
     public static string? FindAppFolder(string start)
     {
         var bundled = Path.Combine(start, "app");
-        if (File.Exists(Path.Combine(bundled, "planwharf.cjs"))) return bundled;
+        // A release has no Node files since job 56: its app folder is known by models.json.
+        if (File.Exists(Path.Combine(bundled, "planwharf.cjs")) || File.Exists(Path.Combine(bundled, "models.json"))) return bundled;
         for (var dir = new DirectoryInfo(start); dir != null; dir = dir.Parent)
             if (File.Exists(Path.Combine(dir.FullName, "planwharf.cjs")) && File.Exists(Path.Combine(dir.FullName, "server.cjs"))) return dir.FullName;
         return null;
