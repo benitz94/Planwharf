@@ -8,6 +8,8 @@ Use isolated notebooks and attempts for validation. Repository inspection must n
 
 Do not report work as done, tested, or verified without having run the command and seen its result. Applies to every model and provider. State what was not run. A check that cannot fail is not evidence.
 
+Tests run on Windows, Linux and macOS in CI, and most crews test on only one of them. Write tests that hold on all three: build expected paths with `Path.Combine` and the code's own helpers, never with `/` or `\\` written by hand; do not assume case-sensitive file names, `\n` line endings or a writable read-only file (CI may run as root); guard code that only works on one system with `OperatingSystem.IsWindows()` and friends, in the code and in its test. If a pull request check fails, the Pull requests panel's **Fix in the background** hands it to the crew.
+
 Keep provider/model IDs explicit. The lead has full tool access for inspection and coordination; workers implement jobs. Never silently substitute another provider or fabricate model access, quotas, or completion evidence.
 
 
