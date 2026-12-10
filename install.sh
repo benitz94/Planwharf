@@ -37,7 +37,8 @@ trap 'rm -rf "$TMP"' EXIT INT TERM
 
 # 2. The latest stable release and its checksum, as GitHub reports them.
 say "Looking for the latest Planwharf release..."
-fetch "https://api.github.com/repos/$REPO/releases/latest" "$TMP/release.json"
+# The web app is no longer published: its last version is v0.2.244.
+fetch "https://api.github.com/repos/$REPO/releases/tags/v0.2.244" "$TMP/release.json"
 eval "$(node -e '
   const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
   const a = (r.assets || []).find(x => /^Planwharf-v\d+\.\d+\.\d+\.zip$/.test(x.name));

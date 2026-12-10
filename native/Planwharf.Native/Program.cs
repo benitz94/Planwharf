@@ -23,6 +23,8 @@ static class Program
         try { NativeUpdater.CleanStages(NativeUpdater.InstallFolder); }
         catch (IOException) { /* a stage still in use is removed on the next start */ }
         catch (UnauthorizedAccessException) { }
+        // In the background: a slow PowerShell on Windows must not hold the window back.
+        _ = Task.Run(AppShortcut.Ensure);
         BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
     }
 

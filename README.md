@@ -72,19 +72,19 @@ On the phone, a Telegram bot keeps you posted, in the voice of a ship's crew ([m
 
 ## Download
 
-**Use the native app.** It is the version that is developed from now on, and it **updates itself**: **Settings → Updates → Update now**, no new download. The desktop app (Electron) and the web app are **deprecated**: they stay in every release for now, as a fallback, and get only fixes for serious errors, no new features. They will be removed, together with the JavaScript engine, once the native app runs on its own C# engine.
+**Use the native app.** It is the version that is developed from now on, and it **updates itself**: **Settings → Updates → Update now**, no new download. The desktop app (Electron) and the web app are **no longer published**: their last version is v0.2.244. The native app runs on its own C# engine and needs neither.
 
 | Kind | Windows | Linux | macOS | Needs Node.js | Status |
 |---|---|---|---|---|---|
-| **Native app** (recommended) | ✅ `Planwharf-native-win-x64-vX.Y.Z.zip`, or `…-win-arm64-…` on ARM | ✅ `…-linux-x64-…zip`, or `…-linux-arm64-…` on ARM | ✅ Apple silicon and Intel | No: its engine is written in C# and runs inside the app | **In development** |
-| **Desktop app** (Electron) | ✅ `Planwharf-Setup-X.Y.Z.exe` | ✅ `.AppImage` or `.deb` | not yet | No, included | Deprecated |
-| **Web app** (portable ZIP) | ✅ | ✅ | ✅ | Yes, 18 or newer | Deprecated |
+| **Native app** (recommended) | ✅ `Planwharf-native-win-x64-vX.Y.Z.zip` | ✅ `…-linux-x64-…zip` | ✅ Apple silicon | No: its engine is written in C# and runs inside the app | **In development** |
+| **Desktop app** (Electron) | ✅ `Planwharf-Setup-X.Y.Z.exe` | ✅ `.AppImage` or `.deb` | not yet | No, included | No longer published (last: v0.2.244) |
+| **Web app** (portable ZIP) | ✅ | ✅ | ✅ | Yes, 18 or newer | No longer published (last: v0.2.244) |
 
 With any kind you also need at least one AI coding tool, installed and signed in: [Claude Code](https://github.com/anthropics/claude-code), [Codex](https://github.com/openai/codex), Grok CLI or Antigravity. A chat subscription alone does not include the command-line tool.
 
 ### Native app
 
-A native window instead of a web page, much lighter than the desktop app, with everything the desktop app does: chat with the lead, the crew at work, Team, Progress, Usage, Files, Settings, commit and push. Download the zip for your system from the [latest release](https://github.com/benitz94/Planwharf/releases/latest), extract it and open `Planwharf` (`Planwharf.exe` on Windows).
+A native window instead of a web page, much lighter than the desktop app, with everything the desktop app does: chat with the lead, the crew at work, Team, Progress, Usage, Files, Settings, commit and push. Download the zip for your system from the [latest release](https://github.com/benitz94/Planwharf/releases/latest), extract it and open `Planwharf` (`Planwharf.exe` on Windows). From its first start it is in your app list (Linux) or Start menu (Windows), so you open it like any other app. ARM PCs and Intel Macs have no build.
 
 - **What is native:** the window and the engine. The engine was ported from Node.js to C# ([the plan](native/porting/PLAN.md)) and runs inside the app, so the zip contains no Node.js.
 - To update, press **Settings → Updates → Update now**: the app downloads the new zip, checks it and restarts itself (a copy without that button: download the new zip once).
@@ -93,9 +93,9 @@ A native window instead of a web page, much lighter than the desktop app, with e
 
 More in [native/README.md](native/README.md).
 
-### Desktop app (Electron), deprecated
+### Desktop app (Electron), no longer published
 
-Its own window, with Node.js included. No new features: only fixes for serious errors, until it is removed. Download it from the [latest release](https://github.com/benitz94/Planwharf/releases/latest), under **Assets**:
+Its own window, with Node.js included. Its last version is in the [v0.2.244 release](https://github.com/benitz94/Planwharf/releases/tag/v0.2.244), under **Assets**:
 
 - **Windows 10 / 11 (64-bit):** run `Planwharf-Setup-X.Y.Z.exe`. The installer is not code-signed yet, so Windows SmartScreen may say it "protected your PC": choose **More info > Run anyway** only if you downloaded it from this page.
 - **Linux (64-bit):** make `Planwharf-X.Y.Z.AppImage` executable and open it, or on Debian/Ubuntu run `sudo apt install ./planwharf-desktop_X.Y.Z_amd64.deb`.
@@ -103,9 +103,9 @@ Its own window, with Node.js included. No new features: only fixes for serious e
 To update, install the new version over the old one: your projects are kept. More in [docs/DESKTOP.md](docs/DESKTOP.md).
 
 
-### Web app (portable ZIP), deprecated
+### Web app (portable ZIP), no longer published
 
-No new features: only fixes for serious errors, until it is removed.
+Its last version is in the [v0.2.244 release](https://github.com/benitz94/Planwharf/releases/tag/v0.2.244).
 
 Opens in your browser's app window and updates itself from **Settings > Updates**. Needs [Node.js](https://nodejs.org/) 18 or newer.
 
@@ -123,14 +123,14 @@ less install.sh
 sh install.sh
 ```
 
-**macOS:** download **`Planwharf-vX.Y.Z.zip`** from the [latest release](https://github.com/benitz94/Planwharf/releases/latest), extract it, open Terminal and run:
+**macOS:** download **`Planwharf-vX.Y.Z.zip`** from the [v0.2.244 release](https://github.com/benitz94/Planwharf/releases/tag/v0.2.244), extract it, open Terminal and run:
 
 ```sh
 cd ~/Downloads/Planwharf
 sh planwharf.sh
 ```
 
-**Windows:** download **`Planwharf-vX.Y.Z.zip`** from the [latest release](https://github.com/benitz94/Planwharf/releases/latest) (under **Assets**), extract the whole folder and double-click **`Planwharf.exe`**.
+**Windows:** download **`Planwharf-vX.Y.Z.zip`** from the [v0.2.244 release](https://github.com/benitz94/Planwharf/releases/tag/v0.2.244) (under **Assets**), extract the whole folder and double-click **`Planwharf.exe`**.
 
 Something not working on your system? Please [tell us](https://github.com/benitz94/Planwharf/issues): so far Windows has been tested the most.
 
