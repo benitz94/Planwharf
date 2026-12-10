@@ -27,10 +27,10 @@ public sealed class Job60EndToEndTests
         Assert.True(world.Worker!.HasExited);
         Assert.True(File.Exists(world.ProviderLog));
         var call = JsonNode.Parse(File.ReadLines(world.ProviderLog).First())!;
-        Assert.Equal(Path.GetFullPath(world.Worktree!), Path.GetFullPath(call["cwd"]!.GetValue<string>()));
+        Assert.Equal(ProjectWorkspace.LinkedWorkspace(world.Worktree!), ProjectWorkspace.LinkedWorkspace(call["cwd"]!.GetValue<string>()));
         Assert.Contains("gpt-job60-fixture", call["args"]!.ToJsonString());
         Assert.NotNull(world.WorkerInfo);
-        var workerLog = File.ReadAllText(world.WorkerInfo!["logPath"]!.GetValue<string>());
+        var workerLog = World.ReadSharedText(world.WorkerInfo!["logPath"]!.GetValue<string>());
         Assert.Contains("provider-launch", workerLog);
         Assert.Contains("gpt-job60-fixture", workerLog);
         var exit = JsonNode.Parse(File.ReadAllText(world.WorkerInfo!["exitPath"]!.GetValue<string>()))!;
@@ -66,11 +66,12 @@ public sealed class Job60EndToEndTests
             }
         }
         Assert.Equal(mode is "publish" or "reject" ? 1 : 0, world.Pushes);
+        world.ReopenOrchestrator();
         EngineRoutes.PullCommand.Value = world.Pull;
         try
         {
             var panel = await EngineRoutes.DispatchAsync(new EngineRequest("GET", "/api/prs?projectId=fixture", null), world);
-            Assert.Equal(200, panel.StatusCode);
+            Assert.True(panel.StatusCode == 200, $"Panel returned {panel.StatusCode}: {panel.Body}");
             var row = Assert.Single(JsonNode.Parse(panel.Body)!["items"]!.AsArray())!;
             Assert.Equal(expected, row["fixStatus"]!.GetValue<string>());
             Assert.Equal(mode == "publish", row["fixed"]!.GetValue<bool>());
@@ -91,7 +92,7 @@ public sealed class Job60EndToEndTests
         public string ProviderLog => Path.Combine(DataFolder, "provider.jsonl");
         public Func<string> Now => () => DateTime.UtcNow.ToString("o");
         public ProviderModels.IProviderModelsInstance? ProviderModels => null;
-        public Orchestrator Orchestrator { get; }
+        public Orchestrator Orchestrator { get; private set; }
         public Process? Worker { get; private set; }
         public JsonObject? WorkerInfo { get; private set; }
         public string? Worktree { get; private set; }
@@ -100,6 +101,7 @@ public sealed class Job60EndToEndTests
         public string OriginalStatus { get; }
         public int Pushes { get; private set; }
         readonly string mode;
+        readonly OrchestratorOptions options;
 
         public World(string mode)
         {
@@ -123,8 +125,19 @@ public sealed class Job60EndToEndTests
             File.WriteAllText(PlanFile, new JsonObject
             {
                 ["schema"] = 2, ["projects"] = new JsonArray(new JsonObject
-                { ["project"] = new JsonObject { ["id"] = "fixture", ["folder"] = ProjectFolder } })
+                {
+                    ["schema"] = 1,
+                    ["project"] = new JsonObject { ["id"] = "fixture", ["name"] = "Fixture", ["folder"] = ProjectFolder },
+                    ["revisions"] = new JsonArray(new JsonObject
+                    {
+                        ["id"] = 1, ["mode"] = "manual", ["title"] = "Repair",
+                        ["createdAt"] = Now(), ["direction"] = "Repair the failing check",
+                        ["state"] = "open", ["closed"] = new JsonArray(), ["open"] = new JsonArray()
+                    }),
+                    ["tasks"] = new JsonArray()
+                })
             }.ToJsonString());
+            Assert.True(Plan.Validate(NotebookFile.ReadPlan(PlanFile)));
             var model = new JsonObject
             {
                 ["id"] = "fixture-worker", ["label"] = "Fixture worker", ["provider"] = "codex",
@@ -134,7 +147,7 @@ public sealed class Job60EndToEndTests
                 ["capabilities"] = new JsonObject { ["canCode"] = true, ["canUseTools"] = true, ["canInspectFilesystem"] = true },
                 ["roles"] = new JsonObject { ["worker"] = true }
             };
-            Orchestrator = Orchestrator.Create(new OrchestratorOptions
+            options = new OrchestratorOptions
             {
                 Dir = DataFolder, SessionId = "job60-isolated", Now = Now,
                 Attempts = AttemptEngine.Create(AttemptsFolder), Models = new JsonArray(model),
@@ -145,7 +158,7 @@ public sealed class Job60EndToEndTests
                 RunCommand = async (command, args, options) =>
                 {
                     var folder = options!["cwd"]!.GetValue<string>();
-                    if (mode == "stop" && WorkerInfo is not null && args[0] == "status")
+                    if (mode == "stop" && WorkerInfo is not null && args.Count > 0 && args[0] == "status")
                     {
                         var stopped = await EngineRoutes.DispatchAsync(new EngineRequest("POST", "/api/prs/fix/stop", "{\"projectId\":\"fixture\",\"number\":60}"), this);
                         Assert.Equal(200, stopped.StatusCode);
@@ -154,7 +167,14 @@ public sealed class Job60EndToEndTests
                     var result = command == "gh" ? await Pull(folder, command, [.. args]) : await Git(folder, [.. args]);
                     return new JsonObject { ["status"] = result.Status, ["stdout"] = result.Stdout, ["stderr"] = result.Stderr };
                 }
-            });
+            };
+            Orchestrator = Orchestrator.Create(options);
+        }
+
+        public void ReopenOrchestrator()
+        {
+            Assert.Empty(Orchestrator.PullRequestContext("fixture")["fixing"]!.AsArray());
+            Orchestrator = Orchestrator.Create(options);
         }
 
         JsonObject Launch(JsonObject info)
@@ -218,7 +238,14 @@ public sealed class Job60EndToEndTests
             using var process = Process.Start(start)!;
             var output = process.StandardOutput.ReadToEndAsync();
             var errors = process.StandardError.ReadToEndAsync();
-            await process.WaitForExitAsync();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            try { await process.WaitForExitAsync(timeout.Token); }
+            catch (OperationCanceledException)
+            {
+                process.Kill(true);
+                if (!process.WaitForExit(5000)) throw new TimeoutException("Fixture git process did not stop.");
+                throw;
+            }
             return new(process.ExitCode, await output, await errors);
         }
         public async Task<string> GitOk(string folder, params string[] args)
@@ -233,12 +260,30 @@ public sealed class Job60EndToEndTests
             while (Orchestrator.PullRequestContext("fixture")["fixing"]!.AsArray().Count > 0) await Task.Delay(20, timeout.Token);
             if (Worker is not null) await Worker.WaitForExitAsync(timeout.Token);
             if (WorkerInfo is not null)
-                while (!File.ReadAllText(WorkerInfo["logPath"]!.GetValue<string>()).Contains("provider-launch", StringComparison.Ordinal))
+            {
+                var logPath = WorkerInfo["logPath"]!.GetValue<string>();
+                while (!ReadSharedText(logPath).Contains("provider-launch", StringComparison.Ordinal))
                     await Task.Delay(20, timeout.Token);
+            }
+        }
+        public static string ReadSharedText(string path)
+        {
+            try
+            {
+                if (!File.Exists(path)) return "";
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var reader = new StreamReader(stream);
+                return reader.ReadToEnd();
+            }
+            catch (IOException) { return ""; }
         }
         public void Dispose()
         {
-            if (Worker is { HasExited: false }) { Worker.Kill(true); Worker.WaitForExit(); }
+            if (Worker is { HasExited: false })
+            {
+                Worker.Kill(true);
+                if (!Worker.WaitForExit(5000)) throw new TimeoutException("Fixture native worker did not stop.");
+            }
             Worker?.Dispose();
             try { Directory.Delete(DataFolder, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }

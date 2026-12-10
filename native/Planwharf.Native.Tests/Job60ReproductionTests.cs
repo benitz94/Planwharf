@@ -89,7 +89,7 @@ public sealed class Job60ReproductionTests
         var model = new JsonObject
         {
             ["id"] = "fixture-worker", ["label"] = "Fixture worker", ["provider"] = "codex",
-            ["adapter"] = "codex", ["cli"] = "fixture-explicit-cli", ["plan"] = "codex",
+            ["adapter"] = "codex", ["cli"] = "fixture-explicit-cli", ["modelRouting"] = "configured", ["plan"] = "codex",
             ["enabled"] = true, ["available"] = true, ["cost"] = 1, ["limit"] = 100,
             ["providerCatalog"] = true, ["kind"] = "premium",
             ["policy"] = new JsonObject { ["alwaysApprove"] = true },
@@ -102,7 +102,7 @@ public sealed class Job60ReproductionTests
             Attempts = AttemptEngine.Create(Path.Combine(world.Root, "attempts")),
             Models = new JsonArray(model),
             ReadPlan = _ => Task.FromResult(new NotebookPlan([
-                new NotebookProject("fixture", "Fixture", world.Worktree, "fixture/repo")
+                new NotebookProject("fixture", "Fixture", world.Worktree, "owner/repo")
             ])),
             IsProcessAlive = _ => false,
             SpawnWorker = info =>
@@ -128,7 +128,8 @@ public sealed class Job60ReproductionTests
                     var exit = new JsonObject
                     {
                         ["attemptId"] = info["attemptId"]!.DeepClone(),
-                        ["resultId"] = info["resultId"]!.DeepClone(),
+                        ["provider"] = info["worker"]!["provider"]!.DeepClone(),
+                        ["model"] = info["worker"]!["cli"]!.DeepClone(),
                         ["exitCode"] = outcome == "nonzero" ? 17 : 0
                     };
                     File.WriteAllText(info["exitPath"]!.GetValue<string>(), outcome == "malformed" ? "{" : exit.ToJsonString());
@@ -145,6 +146,7 @@ public sealed class Job60ReproductionTests
                     ["mergeable"] = "MERGEABLE", ["statusCheckRollup"] = new JsonArray(
                         new JsonObject { ["name"] = "fixture-check", ["conclusion"] = "FAILURE" })
                 }.ToJsonString();
+                else if (args[0] == "worktree" && args.Count >= 4 && args[1] == "add") Directory.CreateDirectory(args[3]);
                 else if (args[0] == "remote") stdout = "https://github.com/owner/repo.git";
                 else if (args[0] == "rev-parse") stdout = args[1] == "HEAD" ? (spawned ? "changed-head" : "original-head") : ".git";
                 else if (args[0] == "grep") status = 1;
@@ -162,6 +164,16 @@ public sealed class Job60ReproductionTests
         Assert.True(spawned);
         Assert.False(pushed);
         Assert.Equal("failed", context["fixes"]![0]!["result"]!.GetValue<string>());
+        var text = context["fixes"]![0]!["text"]!.GetValue<string>();
+        Assert.Contains(outcome switch
+        {
+            "missing" => "missing worker exit record",
+            "malformed" => "malformed worker exit record",
+            "nonzero" => "nonzero worker exit (17)",
+            "failed-result" => "worker result FAILED: Controlled worker result",
+            "wrong-identity" => "an uncorrelated or invalid worker completion",
+            _ => throw new ArgumentOutOfRangeException(nameof(outcome), outcome, null)
+        }, text);
     }
 
     sealed class Sandbox : IDisposable

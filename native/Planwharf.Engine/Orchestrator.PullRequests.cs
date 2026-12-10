@@ -571,6 +571,7 @@ public sealed partial class Orchestrator
             {
                 var failingList = string.Join(", ", failing.Select(PullRequestText));
                 var verb = failing.Count == 1 ? "fails" : "fail";
+                publicationOutcome = "failed";
                 Done("PR_FIX_FAILED", $"Pull request #{number} was not fixed: {finalLabel} changed nothing, and {failingList} still {verb}.");
                 return;
             }

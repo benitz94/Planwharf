@@ -505,6 +505,7 @@ public sealed class OrchestratorPullRequestsTests
         spawnMode = "write-exit";
         Assert.True((await world.Orchestra.FixPullRequestAsync("alpha", 12))["started"]!.GetValue<bool>());
         var unchanged = await SettleAsync(world.Orchestra, "alpha");
+        Assert.Equal("failed", Text(unchanged["fixes"]![2]!["result"]));
         Assert.Equal("Pull request #12 was not fixed: GPT-6 Luna changed nothing, and ci/circleci still fails.", Text(unchanged["fixes"]![2]!["text"]));
     }
 
