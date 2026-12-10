@@ -986,6 +986,7 @@ public sealed class EngineRoutesTests
         {
             "rev-parse" when args[1] == "--is-inside-work-tree" => new ProcessResult(0, "true\n", ""),
             "rev-parse" when args[1] == "--abbrev-ref" => new ProcessResult(0, "topic\n", ""),
+            "config" => new ProcessResult(0, "Captain\n", ""),
             "status" => new ProcessResult(0, " M file.txt\n", ""),
             "add" => new ProcessResult(0, "", ""),
             "commit" => new ProcessResult(0, "", ""),

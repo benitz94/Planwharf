@@ -346,6 +346,92 @@ public sealed class EngineRoutesRepositoryTests
     }
 
     [Fact]
+    public async Task Commit_on_a_new_computer_sets_the_git_author_from_GitHub_and_says_so()
+    {
+        using var world = new World();
+        var git = new ScriptedGit();
+        git.On(["config", "user.name"], 1, "");
+        git.On(["config", "user.email"], 1, "");
+        git.On(["rev-parse", "--is-inside-work-tree"], 0, "true\n");
+        git.On(["rev-parse", "--abbrev-ref", "HEAD"], 0, "topic\n");
+        git.On(["status", "--porcelain"], 0, " M check.py\n");
+        git.On(["rev-parse", "--short", "HEAD"], 0, "abc1234\n");
+        var gh = new ScriptedGh();
+        gh.On(["api", "user", "--jq", ".login"], 0, "octocat\n");
+        gh.On(["api", "user", "--jq", "\"\\(.id)+\\(.login)@users.noreply.github.com\""], 0, "12345+octocat@users.noreply.github.com\n");
+        EngineRoutes.CommitGitCommand.Value = git.Run;
+        EngineRoutes.CommitGhCommand.Value = gh.Run;
+        try
+        {
+            var reply = await Commit(world, """{"projectId":"p","message":"First commit here"}""");
+            Assert.Equal(200, reply.StatusCode);
+            var body = JsonNode.Parse(reply.Body)!.AsObject();
+            Assert.Equal("abc1234", body["commit"]!.GetValue<string>());
+            Assert.Contains("octocat", body["note"]!.GetValue<string>());
+            var calls = git.Calls.Select(call => string.Join(' ', call.Args)).ToList();
+            var setName = calls.IndexOf("config --global user.name octocat");
+            var setEmail = calls.IndexOf("config --global user.email 12345+octocat@users.noreply.github.com");
+            var commit = calls.FindIndex(call => call.StartsWith("commit ", StringComparison.Ordinal));
+            Assert.True(setName >= 0 && setEmail >= 0 && setName < commit && setEmail < commit);
+        }
+        finally
+        {
+            EngineRoutes.CommitGitCommand.Value = null;
+            EngineRoutes.CommitGhCommand.Value = null;
+        }
+    }
+
+    [Fact]
+    public async Task Commit_keeps_an_author_already_set_and_explains_when_GitHub_is_not_signed_in()
+    {
+        using var world = new World();
+        var git = new ScriptedGit();
+        git.On(["config", "user.email"], 1, "");
+        git.On(["rev-parse", "--is-inside-work-tree"], 0, "true\n");
+        git.On(["rev-parse", "--abbrev-ref", "HEAD"], 0, "topic\n");
+        git.On(["status", "--porcelain"], 0, " M check.py\n");
+        var gh = new ScriptedGh();
+        gh.On(["api", "user", "--jq", ".login"], 1, "", "To get started with GitHub CLI, please run:  gh auth login");
+        EngineRoutes.CommitGitCommand.Value = git.Run;
+        EngineRoutes.CommitGhCommand.Value = gh.Run;
+        try
+        {
+            var reply = await Commit(world, """{"projectId":"p","message":"No GitHub"}""");
+            Assert.Equal(400, reply.StatusCode);
+            Assert.Equal("Git does not know who you are on this computer, so it cannot commit. Sign in to GitHub with: gh auth login. Then press Commit again.", ErrorOf(reply));
+            Assert.DoesNotContain(git.Calls, call => call.Args.Count > 0 && call.Args[0] is "commit" or "add");
+            Assert.DoesNotContain(git.Calls, call => call.Args.Contains("--global"));
+        }
+        finally
+        {
+            EngineRoutes.CommitGitCommand.Value = null;
+            EngineRoutes.CommitGhCommand.Value = null;
+        }
+
+        // Name and email both set: nothing is asked of GitHub and nothing is changed.
+        var known = new ScriptedGit();
+        known.On(["rev-parse", "--is-inside-work-tree"], 0, "true\n");
+        known.On(["rev-parse", "--abbrev-ref", "HEAD"], 0, "topic\n");
+        known.On(["status", "--porcelain"], 0, " M check.py\n");
+        var noGh = new ScriptedGh();
+        EngineRoutes.CommitGitCommand.Value = known.Run;
+        EngineRoutes.CommitGhCommand.Value = noGh.Run;
+        try
+        {
+            var reply = await Commit(world, """{"projectId":"p","message":"Known author"}""");
+            Assert.Equal(200, reply.StatusCode);
+            Assert.Null(JsonNode.Parse(reply.Body)!["note"]);
+            Assert.Empty(noGh.Calls);
+            Assert.DoesNotContain(known.Calls, call => call.Args.Contains("--global"));
+        }
+        finally
+        {
+            EngineRoutes.CommitGitCommand.Value = null;
+            EngineRoutes.CommitGhCommand.Value = null;
+        }
+    }
+
+    [Fact]
     public async Task Push_on_detached_HEAD_without_new_changes_says_nothing_new()
     {
         using var world = new World();
@@ -688,6 +774,9 @@ public sealed class EngineRoutesRepositoryTests
             foreach (var prefix in _prefixes)
                 if (args.Count > 0 && args[0] == prefix.Prefix)
                     return Task.FromResult(new ProcessResult(prefix.Status, prefix.Stdout, prefix.Stderr));
+            // git already knows who commits, unless a test scripts the config reads.
+            if (args.Count == 2 && args[0] == "config" && args[1] is "user.name" or "user.email")
+                return Task.FromResult(new ProcessResult(0, args[1] == "user.name" ? "Captain\n" : "captain@example.com\n", ""));
             return Task.FromResult(new ProcessResult(0, "", ""));
         }
     }

@@ -1021,6 +1021,7 @@ public sealed partial class MainWindow : Window
             var pushed = result?["pushed"]?.GetValue<bool>() == true;
             var text = pushed ? Strings.Format("{0} to {1} on GitHub.", (Get("commit").Length > 0 ? Strings.Format("Committed {0} and pushed", Get("commit")) : Strings.T("Pushed")), Get("branch")) : Strings.Format("Committed {0} on {1}. Not pushed yet.", Get("commit"), Get("branch"));
             if (pushed && Get("prUrl").Length > 0) text += " " + Get("prUrl");
+            if (Get("note").Length > 0) text = Get("note") + "\n" + text;
             said = (true, text);
         }
         catch (Exception error) { said = (false, error.Message); }
