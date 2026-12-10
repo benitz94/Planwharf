@@ -157,9 +157,9 @@ public class PullPanelWindowTests
               "items": [
                 { "number": 1, "title": "No change", "state": "open", "fixStatus": "no-change", "fixText": "No code changes were needed." },
                 { "number": 2, "title": "Stopped", "state": "open", "fixStatus": "stopped", "fixText": "Stopped before publication." },
-                { "number": 3, "title": "Refused", "state": "open", "fixStatus": "push-refused", "fixText": "__RECOVERY_TEXT__" }
+                { "number": 3, "title": "Refused", "state": "open", "fixStatus": "push-refused", "fixText": __RECOVERY_TEXT__ }
               ] }
-            """.Replace("__RECOVERY_TEXT__", recoveryText, StringComparison.Ordinal))!);
+            """.Replace("__RECOVERY_TEXT__", JsonValue.Create(recoveryText).ToJsonString(), StringComparison.Ordinal))!);
             window.UpdateLayout();
             Assert.True(Has(window, "No code changes were needed."));
             Assert.True(Has(window, "The fix was stopped."));
