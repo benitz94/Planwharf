@@ -278,7 +278,7 @@ public sealed partial class MainWindow : Window
         try
         {
             Show(await api.SnapshotAsync(readOnly, projectId));
-            if (sideMode == "pulls" && pullPayload?["fixing"] is JsonArray { Count: > 0 } && ticks % 4 == 0) _ = LoadPullsAsync(false);
+            if (sideMode == "pulls" && pullPayload?["fixing"] is JsonArray { Count: > 0 } && ticks % 2 == 0) _ = LoadPullsAsync(false);
         }
         catch (Exception error) { hint.Text = Strings.T("Planwharf is not answering: ") + error.Message; }
         finally { refreshing = false; }

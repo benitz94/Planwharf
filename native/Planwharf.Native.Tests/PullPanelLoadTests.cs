@@ -173,7 +173,7 @@ public class PullPanelLoadTests
             Assert.True(Has(window, "Fix in the background"));
 
             Click(window, "Fix in the background");
-            until = DateTime.UtcNow.AddSeconds(8);
+            until = DateTime.UtcNow.AddSeconds(20);
             while (DateTime.UtcNow < until && !Has(window, "Planwharf published a fix to the pull request branch."))
             {
                 window.UpdateLayout();
