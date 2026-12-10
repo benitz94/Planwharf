@@ -12,8 +12,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # One release per version, with every kind of Planwharf: the portable web app (ZIP)
-  # and the desktop app (Electron). It stays a draft until the desktop builds are attached.
+  # One release per version, with the native app for Windows, Linux and Apple silicon Macs. It stays a draft
+  # until the builds are attached. The Electron app, the web ZIP, the ARM PCs and Intel Macs are no longer built
+  # (owner, 10 December 2026): each extra build was one more way for a release to stall.
   release:
     runs-on: ubuntu-latest
     outputs:
@@ -57,93 +58,26 @@ jobs:
             patch="${rest#*.}"
             next="v${major}.${minor}.$((patch + 1))"
           done
-          # The Windows launcher is built from its source here, not kept in git.
-          node launch/build-exe.cjs
-          node engine/package-release.cjs "$next" "$RUNNER_TEMP/planwharf-release"
-          unzip -l "$RUNNER_TEMP/planwharf-release/Planwharf-$next.zip" | grep -q ' Planwharf/Planwharf.exe$' || { echo 'Planwharf.exe is missing from the ZIP'; exit 1; }
           v="${next#v}"
           base="https://github.com/$GITHUB_REPOSITORY/releases/download/$next"
           {
             echo "## Download"
             echo
-            echo "### Native app (recommended)"
-            echo "A native window instead of a web page, much lighter than the desktop app, with everything it does. The window is native; Planwharf's engine still runs on Node.js, included in the zip. The engine is being ported to C#."
+            echo "Download the zip for your system, extract it and open \`Planwharf\` (\`Planwharf.exe\` on Windows). From then on it is in your app list and updates itself."
             echo
             echo "| System | File |"
             echo "|---|---|"
             echo "| Windows 10 / 11 (64-bit) | [Planwharf-native-win-x64-$next.zip]($base/Planwharf-native-win-x64-$next.zip) |"
-            echo "| macOS, Apple silicon | [Planwharf-native-osx-arm64-$next.zip]($base/Planwharf-native-osx-arm64-$next.zip) |"
-            echo "| macOS, Intel | [Planwharf-native-osx-x64-$next.zip]($base/Planwharf-native-osx-x64-$next.zip) |"
-            echo "| Windows on ARM | [Planwharf-native-win-arm64-$next.zip]($base/Planwharf-native-win-arm64-$next.zip) |"
             echo "| Linux (64-bit) | [Planwharf-native-linux-x64-$next.zip]($base/Planwharf-native-linux-x64-$next.zip) |"
-            echo "| Linux on ARM (64-bit) | [Planwharf-native-linux-arm64-$next.zip]($base/Planwharf-native-linux-arm64-$next.zip) |"
+            echo "| macOS, Apple silicon | [Planwharf-native-osx-arm64-$next.zip]($base/Planwharf-native-osx-arm64-$next.zip) |"
             echo
-            echo "Not code-signed yet: on Windows choose More info > Run anyway; on macOS, if it is blocked, open System Settings > Privacy & Security and choose Open Anyway. Close the desktop app before you open this one: they share the same projects."
-            echo
-            echo "### Desktop app (Electron)"
-            echo "Its own window, Node.js included."
-            echo
-            echo "| System | File |"
-            echo "|---|---|"
-            echo "| Windows 10 / 11 (64-bit) | [Planwharf-Setup-$v.exe]($base/Planwharf-Setup-$v.exe) |"
-            echo "| Linux (64-bit), any distribution | [Planwharf-$v.AppImage]($base/Planwharf-$v.AppImage) |"
-            echo "| Debian / Ubuntu (64-bit) | [planwharf-desktop_${v}_amd64.deb]($base/planwharf-desktop_${v}_amd64.deb) |"
-            echo "| macOS | not available yet |"
-            echo
-            echo "The installers are not code-signed yet: Windows SmartScreen may warn before the first start."
-            echo
-            echo "### Web app (portable ZIP)"
-            echo "Opens in your browser's app window and updates itself from **Settings > Updates**. Needs Node.js 18 or newer."
-            echo
-            echo "| System | File |"
-            echo "|---|---|"
-            echo "| Windows, macOS, Linux | [Planwharf-$next.zip]($base/Planwharf-$next.zip) |"
+            echo "Not code-signed yet: on Windows choose More info > Run anyway; on macOS, if it is blocked, open System Settings > Privacy & Security and choose Open Anyway."
             echo
             gh api -X POST "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$next" -f target_commitish="$GITHUB_SHA" --jq .body
           } > "$RUNNER_TEMP/notes.md"
-          gh release create "$next" "$RUNNER_TEMP/planwharf-release/Planwharf-$next.zip" "$RUNNER_TEMP/planwharf-release/planwharf-update.json.gz" --target "$GITHUB_SHA" --title "Planwharf $next" --notes-file "$RUNNER_TEMP/notes.md" --draft
+          gh release create "$next" --target "$GITHUB_SHA" --title "Planwharf $next" --notes-file "$RUNNER_TEMP/notes.md" --draft
           echo "tag=$next" >> "$GITHUB_OUTPUT"
 
-  desktop:
-    needs: release
-    if: needs.release.outputs.tag != ''
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            script: dist:win
-            files: electron/dist/*.exe
-          - os: ubuntu-latest
-            script: dist:linux
-            files: electron/dist/*.AppImage electron/dist/*.deb
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Install build tools
-        working-directory: electron
-        run: npm install --no-audit --no-fund
-      - name: Use the release version
-        working-directory: electron
-        shell: bash
-        run: |
-          tag="${{ needs.release.outputs.tag }}"
-          npm version "${tag#v}" --no-git-tag-version --allow-same-version
-      - name: Build
-        working-directory: electron
-        run: npm run ${{ matrix.script }}
-      - name: Attach to the release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "${{ needs.release.outputs.tag }}" ${{ matrix.files }} --repo "$GITHUB_REPOSITORY" --clobber
-
-  # Publish even if a desktop build failed, so the web app update still reaches everyone.
   native:
     needs: release
     if: needs.release.outputs.tag != ''
@@ -155,16 +89,8 @@ jobs:
             rid: win-x64
           - os: ubuntu-latest
             rid: linux-x64
-          # ARM PCs, on GitHub's ARM machines: the tests run there too, and the Node.js put in the zip is ARM.
-          - os: windows-11-arm
-            rid: win-arm64
-          - os: ubuntu-24.04-arm
-            rid: linux-arm64
           - os: macos-latest
             rid: osx-arm64
-          # Intel Macs are built on the Apple silicon runner: .NET publishes for either.
-          - os: macos-latest
-            rid: osx-x64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -176,8 +102,8 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
-      - name: Test
-        run: dotnet test native/Planwharf.Native.Tests --nologo && dotnet test native/Planwharf.Engine.Tests --nologo
+      # No tests here: every pull request and every push to main already runs them (native.yml). Running them
+      # again on each system only let a rare flaky test hold a whole release back (v0.2.241 had no Linux app).
       - name: Build and attach to the release
         shell: bash
         env:
@@ -195,7 +121,7 @@ jobs:
           gh release upload "$tag" "$name.zip" --repo "$GITHUB_REPOSITORY" --clobber
 
   publish:
-    needs: [release, desktop, native]
+    needs: [release, native]
     if: always() && needs.release.outputs.tag != ''
     runs-on: ubuntu-latest
     steps:
@@ -205,12 +131,13 @@ jobs:
         run: |
           set -euo pipefail
           tag="${{ needs.release.outputs.tag }}"
-          # The owner's computer runs Windows. A release without the Windows app must not become the latest one:
-          # the app would offer it and then say "This release has no Planwharf app for this computer" (v0.2.227).
+          # The owner uses Windows and Linux. A release without the Windows or the Linux app must not become the latest
+          # one: the app would offer it and then say "This release has no Planwharf app for this computer" (v0.2.227).
           # It is published as a prerelease instead, which the native updater skips.
-          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -qx "Planwharf-native-win-x64-$tag.zip"; then
+          assets="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+          if grep -qx "Planwharf-native-win-x64-$tag.zip" <<<"$assets" && grep -qx "Planwharf-native-linux-x64-$tag.zip" <<<"$assets"; then
             gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
           else
-            echo "::warning::$tag has no Windows app; published as a prerelease, not as the latest release."
+            echo "::warning::$tag lacks the Windows or the Linux app; published as a prerelease, not as the latest release."
             gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease
           fi

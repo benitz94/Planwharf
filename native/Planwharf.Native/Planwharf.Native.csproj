@@ -9,6 +9,7 @@
     <RootNamespace>Planwharf.Native</RootNamespace>
     <Version>0.0.0</Version>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>planwharf.ico</ApplicationIcon>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <InvariantGlobalization>false</InvariantGlobalization>
   </PropertyGroup>
