@@ -24,7 +24,7 @@ public sealed class AppShortcutTests : IDisposable
         Assert.True(AppShortcut.EnsureLinux(data, exe, app));
         var entry = File.ReadAllText(Path.Combine(data, "applications", "planwharf.desktop"));
         Assert.Contains("Name=Planwharf\n", entry);
-        Assert.Contains("Exec=" + exe + "\n", entry);
+        Assert.Contains("Exec=" + AppShortcut.DesktopQuote(exe) + "\n", entry);
         Assert.Contains("Icon=" + Path.Combine(data, "icons", "hicolor", "scalable", "apps", "planwharf.svg") + "\n", entry);
         Assert.Equal("<svg/>", File.ReadAllText(Path.Combine(data, "icons", "hicolor", "scalable", "apps", "planwharf.svg")));
 
@@ -36,7 +36,7 @@ public sealed class AppShortcutTests : IDisposable
         Directory.CreateDirectory(Path.Combine(moved, "app"));
         File.WriteAllText(Path.Combine(moved, "app", "icon.svg"), "<svg/>");
         Assert.True(AppShortcut.EnsureLinux(data, Path.Combine(moved, "Planwharf"), moved));
-        Assert.Contains("Exec=" + Path.Combine(moved, "Planwharf") + "\n", File.ReadAllText(Path.Combine(data, "applications", "planwharf.desktop")));
+        Assert.Contains("Exec=" + AppShortcut.DesktopQuote(Path.Combine(moved, "Planwharf")) + "\n", File.ReadAllText(Path.Combine(data, "applications", "planwharf.desktop")));
     }
 
     [Fact]
