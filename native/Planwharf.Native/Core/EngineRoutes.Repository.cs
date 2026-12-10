@@ -73,8 +73,10 @@ public static partial class EngineRoutes
             throw new RouteFailure(400, "Nothing to commit: the project folder has no changes.");
 
         string? commit = null;
+        string? identityNote = null;
         if (changes)
         {
+            identityNote = await EnsureGitIdentityAsync(folder, Git).ConfigureAwait(false);
             var added = await Git(["add", "-A"]).ConfigureAwait(false);
             if (added.Status != 0) throw new RouteFailure(400, "git add failed: " + GitSaid(added));
             var committed = await Git(["commit", "-m", message]).ConfigureAwait(false);
@@ -82,8 +84,59 @@ public static partial class EngineRoutes
             commit = (await Git(["rev-parse", "--short", "HEAD"]).ConfigureAwait(false)).Stdout.Trim();
         }
 
-        if (!push) return Ok(CommitReply(commit, branch, pushed: false));
-        return await RepositoryPushAsync(services, projectId, item, state, folder, Git, message, commit, branch).ConfigureAwait(false);
+        if (!push) return Ok(WithNote(CommitReply(commit, branch, pushed: false), identityNote));
+        var pushedReply = await RepositoryPushAsync(services, projectId, item, state, folder, Git, message, commit, branch).ConfigureAwait(false);
+        if (identityNote is null || pushedReply.StatusCode != 200) return pushedReply;
+        return pushedReply with { Body = WithNote(JsonNode.Parse(pushedReply.Body)!.AsObject(), identityNote).ToJsonString() };
+    }
+
+    static JsonObject WithNote(JsonObject reply, string? note)
+    {
+        if (note is not null) reply["note"] = note;
+        return reply;
+    }
+
+    // A new computer has no git author, and git then refuses every commit ("Author identity unknown"). Planwharf sets
+    // it once, for this user, from the GitHub account the computer is signed in to: its login and its private noreply
+    // address, so the real email stays hidden. A name or email already set is left as it is (owner, 10 December 2026).
+    // Returns the line to show, or null when nothing was missing.
+    internal static async Task<string?> EnsureGitIdentityAsync(string folder, Func<IReadOnlyList<string>, bool, Task<ProcessResult>> git)
+    {
+        var name = (await git(["config", "user.name"], false).ConfigureAwait(false)).Stdout.Trim();
+        var email = (await git(["config", "user.email"], false).ConfigureAwait(false)).Stdout.Trim();
+        if (name.Length > 0 && email.Length > 0) return null;
+
+        Task<ProcessResult> Gh(IReadOnlyList<string> args)
+        {
+            if (CommitGhCommand.Value is { } seam) return seam(args);
+            return RunCommitProcessAsync("gh", folder, args, hideWindow: true, setGitPrompt: false, timed: true);
+        }
+        const string Missing = "Git does not know who you are on this computer, so it cannot commit.";
+        ProcessResult account;
+        try { account = await Gh(["api", "user", "--jq", ".login"]).ConfigureAwait(false); }
+        catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
+        {
+            throw new RouteFailure(400, Missing + " Install the GitHub CLI (gh) and run: gh auth login. Then press Commit again.");
+        }
+        var login = account.Status == 0 ? account.Stdout.Trim() : "";
+        var noreply = login.Length > 0 ? await PushEmail.GithubNoreplyAsync(Gh).ConfigureAwait(false) : null;
+        if (login.Length == 0 || noreply is null)
+            throw new RouteFailure(400, Missing + " Sign in to GitHub with: gh auth login. Then press Commit again.");
+
+        var set = new List<string>();
+        if (name.Length == 0)
+        {
+            if ((await git(["config", "--global", "user.name", login], false).ConfigureAwait(false)).Status != 0)
+                throw new RouteFailure(400, Missing + " Planwharf could not set your name in git.");
+            set.Add(login);
+        }
+        if (email.Length == 0)
+        {
+            if ((await git(["config", "--global", "user.email", noreply], false).ConfigureAwait(false)).Status != 0)
+                throw new RouteFailure(400, Missing + " Planwharf could not set your email in git.");
+            set.Add(noreply);
+        }
+        return "Git had no author on this computer: Planwharf set it from your GitHub account (" + string.Join(", ", set) + ").";
     }
 
     static async Task<EngineReply> RepositoryPushAsync(
