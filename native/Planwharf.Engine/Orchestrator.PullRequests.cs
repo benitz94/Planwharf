@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -155,7 +156,7 @@ public sealed partial class Orchestrator
         return value[..end];
     }
 
-    void PullRequestMarkFix(string projectId, int number, string result, string text)
+    void PullRequestMarkFix(string projectId, int number, string result, string text, string? worktree = null)
     {
         if (Store["pullRequestFixes"] is not JsonArray fixes)
         {
@@ -169,7 +170,8 @@ public sealed partial class Orchestrator
             fixes.Add((JsonNode)row);
         }
         row["result"] = result;
-        row["text"] = PullRequestClipFixNote(text);
+        row["text"] = PullRequestClipFixNote(text) + (worktree is null ? "" : $"\nLocal worktree: {worktree}");
+        row["worktree"] = worktree;
         row["at"] = Now();
     }
 
@@ -311,14 +313,16 @@ public sealed partial class Orchestrator
         string modeAtStart,
         CancellationTokenSource stopCts)
     {
-        var pr = CreatePrCheck();
+        var pr = CreatePrCheck(stopCts.Token);
         var keepLocal = false;
         var prepared = false;
+        string? publicationOutcome = null;
         var stoppedText = $"Pull request #{number}: you stopped the fix. Nothing was pushed.";
 
         JsonObject NoteKept(JsonObject result)
         {
             if (result["kept"]?.GetValueKind() == JsonValueKind.True) keepLocal = true;
+            if (result["outcome"] is JsonValue outcome) publicationOutcome = outcome.ToString();
             return result;
         }
 
@@ -335,7 +339,9 @@ public sealed partial class Orchestrator
         {
             lock (_pullRequestStoreLock)
             {
-                PullRequestMarkFix(projectId, number, type == "PR_FIX_COMPLETED" ? "fixed" : "failed", text);
+                var outcome = publicationOutcome ?? (type == "PR_FIX_COMPLETED" ? "fixed" : "failed");
+                if (Stopped() && outcome != "published") outcome = "stopped";
+                PullRequestMarkFix(projectId, number, outcome, text, keepLocal ? worktree : null);
                 Bridge.Event(projectId, type, text, new JsonObject { ["pullRequest"] = number });
                 Persist();
             }
@@ -358,7 +364,7 @@ public sealed partial class Orchestrator
                 return;
             }
             prepared = true;
-            var fix = await pr.PrepareFix(projectFolder, number, worktree).ConfigureAwait(false);
+            var fix = NoteKept(await pr.PrepareFix(projectFolder, number, worktree).ConfigureAwait(false));
             if (fix["ok"]?.GetValueKind() != JsonValueKind.True)
             {
                 Done("PR_FIX_FAILED", $"Pull request #{number} was not fixed: {PullRequestText(fix["reason"])}");
@@ -386,9 +392,20 @@ public sealed partial class Orchestrator
             var failing = fix["failing"] as JsonArray ?? [];
             if (conflicts.Count == 0 && failing.Count == 0)
             {
+                if (Stopped())
+                {
+                    Done("PR_FIX_FAILED", stoppedText);
+                    return;
+                }
                 var cleanResult = NoteKept(await pr.FinishFix(projectFolder, worktree, fix, number).ConfigureAwait(false));
                 var cleanOk = cleanResult["ok"]?.GetValueKind() == JsonValueKind.True;
                 var cleanChanged = cleanResult["changed"]?.GetValueKind() == JsonValueKind.True;
+                if (Stopped() && (!cleanOk || !cleanChanged))
+                {
+                    keepLocal = true;
+                    Done("PR_FIX_FAILED", stoppedText + $" Local worktree: {worktree}");
+                    return;
+                }
                 if (cleanOk && !cleanChanged && rerunNote.Length > 0)
                 {
                     Done("PR_FIX_COMPLETED", $"Pull request #{number}: {rerunNote} Nothing in the code needed changing.");
@@ -404,12 +421,14 @@ public sealed partial class Orchestrator
             JsonObject? model = null;
             JsonObject? info = null;
             int? launchedPid = null;
+            JsonObject? completedWorker = null;
 
             for (var attempt = 0; attempt < 3; attempt++)
             {
                 model = PickPullRequestFixModel(projectId, modeAtStart, tried);
                 if (model is null)
                 {
+                    if (tried.Count > 0) keepLocal = true;
                     Done("PR_FIX_FAILED", ExplainNoPullRequestFixModel(projectId, number, modeAtStart, tried));
                     return;
                 }
@@ -460,10 +479,46 @@ public sealed partial class Orchestrator
                     try { Options.KillWorker(launchedPid!.Value); } catch { /* the wait notices the stop anyway */ }
                 }
 
-                await WaitForPullRequestWorkerAsync(PullRequestText(info["exitPath"]), launchedPid!.Value, Stopped, stopCts.Token).ConfigureAwait(false);
+                var waitOutcome = await WaitForPullRequestWorkerAsync(PullRequestText(info["exitPath"]), launchedPid!.Value, Stopped, stopCts.Token).ConfigureAwait(false);
+
+                if (waitOutcome == "stopped" || Stopped())
+                {
+                    keepLocal = true;
+                    Done("PR_FIX_FAILED", stoppedText);
+                    return;
+                }
+                if (waitOutcome == "timeout")
+                {
+                    if (Options.KillWorker is not null)
+                        try { Options.KillWorker(launchedPid.Value); } catch { /* report the timeout */ }
+                    keepLocal = true;
+                    Done("PR_FIX_FAILED", $"Pull request #{number} was not fixed: {modelLabel} did not finish in time. Nothing was pushed. Local worktree: {worktree}");
+                    return;
+                }
 
                 var refused = ReadPullRequestRefusal(PullRequestText(info["logPath"]));
-                if (string.IsNullOrEmpty(refused) || Stopped()) break;
+                if (string.IsNullOrEmpty(refused))
+                {
+                    var identity = new JsonObject
+                    {
+                        ["resultId"] = info["resultId"]?.DeepClone(),
+                        ["attemptId"] = info["attemptId"]?.DeepClone(),
+                        ["subTaskId"] = info["subTaskId"]?.DeepClone(),
+                        ["megaTaskId"] = info["megaTaskId"]?.DeepClone(),
+                        ["provider"] = model["provider"]?.DeepClone(),
+                        ["cli"] = model["cli"]?.DeepClone()
+                    };
+                    completedWorker = WorkerResult.ReadValidatedResult(
+                        PullRequestText(info["structuredResultPath"]), identity, PullRequestText(info["exitPath"]));
+                    if (PullRequestText(completedWorker?["status"]) != "COMPLETE")
+                    {
+                        keepLocal = true;
+                        var why = DescribePullRequestWorkerFailure(info, completedWorker);
+                        Done("PR_FIX_FAILED", $"Pull request #{number} was not fixed: {modelLabel} had {why}. Nothing was pushed. Local worktree: {worktree}");
+                        return;
+                    }
+                    break;
+                }
 
                 lock (_pullRequestStoreLock)
                 {
@@ -476,8 +531,16 @@ public sealed partial class Orchestrator
                 }
             }
 
+            if (completedWorker is null && !Stopped())
+            {
+                keepLocal = true;
+                Done("PR_FIX_FAILED", ExplainNoPullRequestFixModel(projectId, number, modeAtStart, tried));
+                return;
+            }
+
             if (Stopped())
             {
+                keepLocal = true;
                 Done("PR_FIX_FAILED", stoppedText);
                 return;
             }
@@ -488,20 +551,22 @@ public sealed partial class Orchestrator
                 entry["logPath"] = null;
             });
 
+            if (Stopped())
+            {
+                Done("PR_FIX_FAILED", stoppedText);
+                return;
+            }
+
             var result = NoteKept(await pr.FinishFix(projectFolder, worktree, fix, number).ConfigureAwait(false));
             var resultOk = result["ok"]?.GetValueKind() == JsonValueKind.True;
             var resultChanged = result["changed"]?.GetValueKind() == JsonValueKind.True;
             var finalLabel = PullRequestModelLabel(model!);
-            var exitPath = PullRequestText(info?["exitPath"]);
-
-            if (resultOk && !resultChanged && (string.IsNullOrEmpty(exitPath) || !File.Exists(exitPath)))
+            if (Stopped() && (!resultOk || !resultChanged))
             {
-                var alive = launchedPid is int pid && Options.IsProcessAlive is not null && Options.IsProcessAlive(pid);
-                var why = alive ? "did not finish in time" : "stopped before it finished";
-                Done("PR_FIX_FAILED", $"Pull request #{number} was not fixed: {finalLabel} {why}. Nothing was pushed.");
+                keepLocal = true;
+                Done("PR_FIX_FAILED", stoppedText + $" Local worktree: {worktree}");
                 return;
             }
-
             if (resultOk && !resultChanged && failing.Count > 0 && conflicts.Count == 0)
             {
                 var failingList = string.Join(", ", failing.Select(PullRequestText));
@@ -517,6 +582,7 @@ public sealed partial class Orchestrator
         }
         catch (Exception error)
         {
+            keepLocal = prepared && Directory.Exists(worktree);
             Done("PR_FIX_FAILED", $"Pull request #{number} was not fixed: {error.Message}");
         }
         finally
@@ -541,15 +607,49 @@ public sealed partial class Orchestrator
         }
     }
 
-    PrCheck CreatePrCheck()
+    PrCheck CreatePrCheck(CancellationToken stopToken)
     {
-        if (Options.RunCommand is null) return new PrCheck();
         return new PrCheck(async (folder, command, arguments) =>
         {
+            // Stop is checked at the command boundary, immediately before Planwharf publishes.
+            if (stopToken.IsCancellationRequested && command == "git" && arguments.FirstOrDefault() == "push")
+                return new PrCommandResult(1, "", "The fix was stopped before publication.");
+            if (Options.RunCommand is null)
+                return await RunPullRequestCommand(folder, command, arguments).ConfigureAwait(false);
             var reply = await Options.RunCommand(command, arguments, new JsonObject { ["cwd"] = folder }).ConfigureAwait(false);
             var status = PullRequestInt(reply?["status"]) ?? PullRequestInt(reply?["exitCode"]) ?? 1;
             return new PrCommandResult(status, PullRequestText(reply?["stdout"]), PullRequestText(reply?["stderr"]));
         });
+    }
+
+    static async Task<PrCommandResult> RunPullRequestCommand(string folder, string command, string[] arguments)
+    {
+        var start = new ProcessStartInfo(command)
+        {
+            WorkingDirectory = folder, RedirectStandardOutput = true, RedirectStandardError = true,
+            UseShellExecute = false, CreateNoWindow = true
+        };
+        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        foreach (var key in start.Environment.Keys.Cast<string>()
+            .Where(key => key.StartsWith("GIT_", StringComparison.OrdinalIgnoreCase)).ToArray())
+            start.Environment.Remove(key);
+        start.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
+        start.Environment["GIT_CONFIG_GLOBAL"] = OperatingSystem.IsWindows() ? "NUL" : "/dev/null";
+        start.Environment["GIT_TERMINAL_PROMPT"] = "0";
+        start.Environment["GIT_CONFIG_COUNT"] = "1";
+        start.Environment["GIT_CONFIG_KEY_0"] = "core.longpaths";
+        start.Environment["GIT_CONFIG_VALUE_0"] = "true";
+        try
+        {
+            using var process = new Process { StartInfo = start };
+            process.Start();
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            var stderr = process.StandardError.ReadToEndAsync();
+            await process.WaitForExitAsync().ConfigureAwait(false);
+            return new PrCommandResult(process.ExitCode, await stdout.ConfigureAwait(false), await stderr.ConfigureAwait(false));
+        }
+        catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException)
+        { return new PrCommandResult(1, "", error.Message); }
     }
 
     JsonObject? PickPullRequestFixModel(string projectId, string mode, HashSet<string> tried)
@@ -578,6 +678,8 @@ public sealed partial class Orchestrator
         var pool = PullRequestText(model["quotaPoolId"]);
         if (pool.Length == 0) pool = PullRequestText(model["plan"]);
         return Execution.Truthy(model["enabled"])
+            && !string.IsNullOrWhiteSpace(PullRequestText(model["provider"]))
+            && !string.IsNullOrWhiteSpace(PullRequestText(model["cli"]))
             && model["available"]?.GetValueKind() != JsonValueKind.False
             && model["providerEnabled"]?.GetValueKind() != JsonValueKind.False
             && model["capabilities"]?["canCode"]?.GetValueKind() != JsonValueKind.False
@@ -712,15 +814,34 @@ public sealed partial class Orchestrator
         };
     }
 
-    async Task WaitForPullRequestWorkerAsync(string exitPath, int pid, Func<bool> stopped, CancellationToken stopToken)
+    async Task<string> WaitForPullRequestWorkerAsync(string exitPath, int pid, Func<bool> stopped, CancellationToken stopToken)
     {
         var deadline = Environment.TickCount64 + (long)PullRequestFixTimeout.TotalMilliseconds;
         while (Environment.TickCount64 < deadline && !File.Exists(exitPath) && !stopped())
         {
-            if (Options.IsProcessAlive is not null && !Options.IsProcessAlive(pid)) break;
+            if (Options.IsProcessAlive is not null && !Options.IsProcessAlive(pid)) return "ended";
             try { await Task.Delay(PullRequestFixPollInterval, stopToken).ConfigureAwait(false); }
             catch (OperationCanceledException) { break; }
         }
+        if (stopped() || stopToken.IsCancellationRequested) return "stopped";
+        return File.Exists(exitPath) ? "exit" : "timeout";
+    }
+
+    static string DescribePullRequestWorkerFailure(JsonObject info, JsonObject? completed)
+    {
+        if (completed is not null)
+            return $"worker result {PullRequestText(completed["status"])}: {PullRequestText(completed["summary"])}";
+
+        var exitPath = PullRequestText(info["exitPath"]);
+        if (!File.Exists(exitPath)) return "a missing worker exit record";
+        var exit = WorkerResult.ReadJSON(exitPath) as JsonObject;
+        if (exit is null) return "a malformed worker exit record";
+        if (PullRequestInt(exit["exitCode"]) is int code && code != 0)
+            return $"a nonzero worker exit ({code})";
+        var resultPath = PullRequestText(info["structuredResultPath"]);
+        if (!File.Exists(resultPath)) return "a missing structured worker result";
+        if (WorkerResult.ReadJSON(resultPath) is null) return "a malformed structured worker result";
+        return "an uncorrelated or invalid worker completion";
     }
 
     static string? ReadPullRequestRefusal(string logPath)

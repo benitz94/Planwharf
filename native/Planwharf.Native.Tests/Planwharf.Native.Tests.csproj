@@ -17,5 +17,14 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../Planwharf.Native/Planwharf.Native.csproj" />
+    <ProjectReference Include="../Planwharf.FakeCli/Planwharf.FakeCli.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
+  <Target Name="CopyJob60Processes" AfterTargets="Build">
+    <ItemGroup>
+      <Job60Native Include="../Planwharf.Native/bin/$(Configuration)/net10.0/**/*" />
+      <Job60Fake Include="../Planwharf.FakeCli/bin/$(Configuration)/net10.0/**/*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(Job60Native)" DestinationFiles="@(Job60Native->'$(OutDir)job60-native/%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(Job60Fake)" DestinationFiles="@(Job60Fake->'$(OutDir)job60-fake/%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
 </Project>

@@ -2571,7 +2571,7 @@ public class ScenarioParityTests
     [MemberData(nameof(GetScenarios), "pr-check")]
     public async Task Replay_PrCheck_Scenarios(string scenarioName)
     {
-        var sc = GetScenario("pr-check", scenarioName);
+        var sc = Job60PrCheckContract(GetScenario("pr-check", scenarioName));
         var root = Directory.CreateTempSubdirectory("pw-sc-pr-").FullName;
         try
         {
@@ -2592,12 +2592,64 @@ public class ScenarioParityTests
                 actualError = actualError.Replace(RealRoot(root), root).Replace(root.Replace('\\', '/'), "<ROOT>").Replace(root, "<ROOT>").Replace('\\', '/');
 
             var actualEffects = GetEffects(root);
-            AssertOutcome(sc, actualResult, actualError, actualEffects, exchange);
+            AssertOutcome(sc, Normalize(actualResult, root), actualError, actualEffects, exchange);
         }
         finally
         {
             try { Directory.Delete(root, true); } catch { }
         }
+    }
+
+    // Historical JavaScript recordings remain unchanged. Job 60 deliberately adds
+    // repository validation and explicit publication/recovery outcomes in C#.
+    private static JsonObject Job60PrCheckContract(JsonObject recorded)
+    {
+        var sc = (JsonObject)recorded.DeepClone();
+        var requests = sc["requests"]!.AsArray();
+        var replies = sc["replies"]!.AsArray();
+        for (var index = 0; index < requests.Count; index++)
+        {
+            var request = requests[index]!.AsObject();
+            var args = request["args"]!.AsArray();
+            if (request["command"]?.ToString() != "gh" || args.Count < 5
+                || args[^1]?.ToString() != "headRefName,baseRefName,mergeable,statusCheckRollup,state") continue;
+            args[^1] = "headRefName,baseRefName,mergeable,statusCheckRollup,state,headRepository,headRepositoryOwner";
+            var reply = replies[index]!.AsObject();
+            if (reply["status"]?.GetValue<int>() != 0) continue;
+            var metadata = JsonNode.Parse(reply["stdout"]!.GetValue<string>())!.AsObject();
+            metadata["headRepository"] = "fixture/repo";
+            reply["stdout"] = metadata.ToJsonString();
+            if (sc["name"]?.ToString() is "closed" or "unusual-branch") continue;
+            foreach (var remoteArgs in new[]
+            {
+                new[] { "remote", "get-url", "origin" },
+                new[] { "remote", "get-url", "--push", "--all", "origin" }
+            })
+            {
+                index++;
+                requests.Insert(index, new JsonObject
+                {
+                    ["kind"] = "process", ["command"] = "git",
+                    ["args"] = new JsonArray(remoteArgs.Select(arg => (JsonNode)arg).ToArray()),
+                    ["cwd"] = request["cwd"]!.DeepClone()
+                });
+                replies.Insert(index, new JsonObject
+                { ["status"] = 0, ["stdout"] = "https://github.com/fixture/repo.git", ["stderr"] = "" });
+            }
+        }
+        var name = sc["name"]!.GetValue<string>();
+        if (sc["result"] is JsonObject result)
+        {
+            if (name == "finish-noop") result["outcome"] = "no-change";
+            if (name == "push-success") result["outcome"] = "published";
+            if (name == "push-refused") result["outcome"] = "push-refused";
+            if (name is "push-refused" or "markers")
+            {
+                result["kept"] = true;
+                result["worktree"] = requests[0]!["cwd"]!.DeepClone();
+            }
+        }
+        return sc;
     }
 
     [Theory]

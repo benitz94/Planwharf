@@ -121,6 +121,26 @@ public class PrPanelTests
     static bool Bool(JsonObject row, string key) => row[key]!.GetValue<bool>();
     static string Str(JsonObject row, string key) => row[key]!.GetValue<string>();
 
+    [Theory]
+    [InlineData("published", "published", true)]
+    [InlineData("no-change", "no-change", false)]
+    [InlineData("stopped", "stopped", false)]
+    [InlineData("push-refused", "push-refused", false)]
+    [InlineData("failed", "failed", false)]
+    public async Task Persisted_fix_outcome_is_mapped_without_claiming_checks_passed(string result, string expected, bool published)
+    {
+        var panel = await Panel(new Gh(), fixes: new JsonArray(new JsonObject
+        {
+            ["number"] = 12, ["result"] = result, ["text"] = "Outcome details."
+        }));
+
+        var row = Item(panel, 12);
+        Assert.Equal(expected, Str(row, "fixStatus"));
+        Assert.Equal(published, Bool(row, "fixed"));
+        Assert.Equal("Outcome details.", Str(row, "fixText"));
+        Assert.Equal("red", Str((JsonObject)((JsonArray)row["checks"]!)[0]!, "state"));
+    }
+
     [Fact]
     public async Task Open_pull_requests_keep_checks_conflicts_and_the_work_behind_a_Planwharf_pull_request()
     {

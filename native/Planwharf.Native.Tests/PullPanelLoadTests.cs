@@ -156,6 +156,109 @@ public class PullPanelLoadTests
     }
 
     [AvaloniaFact]
+    public async Task Accepted_fix_refreshes_the_panel_until_its_published_outcome_arrives()
+    {
+        using var server = new FixCompletionServer();
+        var window = new MainWindow("test") { Height = 1000, Width = 1200 };
+        window.Show();
+        try
+        {
+            window.Connect(new PlanwharfApi(server.Address));
+            var until = DateTime.UtcNow.AddSeconds(4);
+            while (DateTime.UtcNow < until && !Has(window, "Weather")) await Task.Delay(30);
+            Assert.True(Has(window, "Weather"));
+            window.OpenSide("pulls");
+            until = DateTime.UtcNow.AddSeconds(4);
+            while (DateTime.UtcNow < until && !Has(window, "Fix in the background")) await Task.Delay(30);
+            Assert.True(Has(window, "Fix in the background"));
+
+            Click(window, "Fix in the background");
+            until = DateTime.UtcNow.AddSeconds(8);
+            while (DateTime.UtcNow < until && !Has(window, "Planwharf published a fix to the pull request branch."))
+            {
+                window.UpdateLayout();
+                await Task.Delay(40);
+            }
+            Assert.True(server.FixAccepted);
+            Assert.True(Has(window, "Planwharf published a fix to the pull request branch."));
+            Assert.False(Has(window, "GitHub checks passed"));
+        }
+        finally { window.Close(); }
+    }
+
+    sealed class FixCompletionServer : IDisposable
+    {
+        readonly HttpListener listener = new();
+        readonly CancellationTokenSource stop = new();
+        int pullReads;
+        public string Address { get; }
+        public bool FixAccepted { get; private set; }
+
+        public FixCompletionServer()
+        {
+            var tcp = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+            tcp.Start();
+            var port = ((IPEndPoint)tcp.LocalEndpoint).Port;
+            tcp.Stop();
+            Address = "http://127.0.0.1:" + port;
+            listener.Prefixes.Add(Address + "/");
+            listener.Start();
+            _ = Serve();
+        }
+
+        async Task Serve()
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                HttpListenerContext context;
+                try { context = await listener.GetContextAsync(); }
+                catch { break; }
+                _ = Answer(context);
+            }
+        }
+
+        async Task Answer(HttpListenerContext context)
+        {
+            try
+            {
+                var path = context.Request.Url?.AbsolutePath ?? "";
+                string json;
+                if (path == "/api/prs" && context.Request.HttpMethod == "GET")
+                {
+                    var read = Interlocked.Increment(ref pullReads);
+                    var status = read == 1 ? "" : read == 2 ? "running" : "published";
+                    var fixText = status == "published" ? "Published commit abc123 to topic/fix." : "Preparing the fix.";
+                    var canFix = status.Length == 0 ? "true" : "false";
+                    var progress = status == "running" ? "\"fixProgress\":{\"model\":\"Codex\",\"stage\":\"Pushing the fix.\",\"activity\":\"Publishing commit\"}," : "";
+                    var live = status == "running" ? "\"fixing\":[{\"number\":12}]," : "";
+                    var fixStatus = status.Length == 0 ? "" : "\"fixStatus\":\"" + status + "\",\"fixText\":\"" + fixText + "\",";
+                    json = "{\"ok\":true,\"state\":\"open\",\"author\":\"all\",\"summary\":{\"merged\":0,\"failedChecks\":[]}," + live + "\"items\":[{\"number\":12,\"title\":\"Repair\",\"branch\":\"topic/fix\",\"state\":\"open\",\"conflicts\":true,\"canFix\":" + canFix + "," + fixStatus + progress + "\"checks\":[{\"name\":\"build\",\"state\":\"red\"}]}]}";
+                }
+                else if (path == "/api/prs/fix")
+                {
+                    FixAccepted = true;
+                    json = "{\"ok\":true,\"started\":true}";
+                }
+                else json = "{\"projects\":[{\"id\":\"weather\",\"name\":\"Weather\",\"status\":\"idle\",\"goal\":\"\"}],\"asks\":[],\"models\":[],\"autonomy\":{}}";
+                var bytes = Encoding.UTF8.GetBytes(json);
+                context.Response.StatusCode = 200;
+                context.Response.ContentType = "application/json";
+                context.Response.ContentLength64 = bytes.Length;
+                await context.Response.OutputStream.WriteAsync(bytes);
+                context.Response.Close();
+            }
+            catch { try { context.Response.Abort(); } catch { } }
+        }
+
+        public void Dispose()
+        {
+            stop.Cancel();
+            listener.Stop();
+            listener.Close();
+        }
+    }
+
+    [AvaloniaFact]
     public async Task Show_more_keeps_the_list_when_the_next_page_has_no_rows()
     {
         var language = Strings.CurrentLanguage;

@@ -435,8 +435,49 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
     });
 
     static JsonObject LaunchWorker(JsonObject info)
+        => LaunchWorker(info, start => Process.Start(start)!);
+
+    internal static JsonObject LaunchWorker(JsonObject info,
+        Func<ProcessStartInfo, Process> startProcess)
     {
-        var launched = Runner.SpawnWorker(info);
+        var launched = Runner.SpawnWorker(info, (command, args, start) =>
+        {
+            start.FileName = Environment.ProcessPath ?? "dotnet";
+            start.UseShellExecute = false;
+            start.RedirectStandardOutput = true;
+            start.RedirectStandardError = true;
+            start.StandardOutputEncoding = Utf8;
+            start.StandardErrorEncoding = Utf8;
+            foreach (var arg in args) start.ArgumentList.Add(arg);
+            if (info["env"] is JsonObject environment)
+                foreach (var (key, value) in environment)
+                    if (value is not null) start.Environment[key] = value.ToString();
+            var process = startProcess(start);
+            var pid = process.Id;
+            var logPath = Text(info["logPath"]);
+            var logGate = new object();
+            async Task Drain(StreamReader stream)
+            {
+                while (await stream.ReadLineAsync().ConfigureAwait(false) is { } line)
+                {
+                    if (logPath.Length == 0) continue;
+                    // Keep draining even if a log cannot be written; a full pipe must not stop the worker.
+                    try { lock (logGate) File.AppendAllText(logPath, line + Environment.NewLine, Utf8); }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+            }
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.WhenAll(Drain(process.StandardOutput), Drain(process.StandardError),
+                        process.WaitForExitAsync()).ConfigureAwait(false);
+                }
+                finally { process.Dispose(); }
+            });
+            return pid;
+        });
         return new JsonObject { ["pid"] = launched.Pid, ["logPath"] = launched.LogPath, ["inputPath"] = launched.InputPath };
     }
 

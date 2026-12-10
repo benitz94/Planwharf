@@ -69,7 +69,9 @@ public class PrCheckTests
     public async Task Prepare_fetches_then_adds_detached_copy_and_preserves_conflicts()
     {
         var fake = new Fake();
-        fake.Add(stdout: "{\"state\":\"OPEN\",\"headRefName\":\"feat/x\",\"baseRefName\":\"main\",\"statusCheckRollup\":[{\"name\":\"build\",\"conclusion\":\"FAILURE\"},{\"name\":\"queue\",\"conclusion\":\"STARTUP_FAILURE\",\"detailsUrl\":\"https://x/actions/runs/42/job/1\"}]}");
+        fake.Add(stdout: "{\"headRepository\":\"owner/repo\",\"state\":\"OPEN\",\"headRefName\":\"feat/x\",\"baseRefName\":\"main\",\"statusCheckRollup\":[{\"name\":\"build\",\"conclusion\":\"FAILURE\"},{\"name\":\"queue\",\"conclusion\":\"STARTUP_FAILURE\",\"detailsUrl\":\"https://x/actions/runs/42/job/1\"}]}");
+        fake.Add(stdout: "https://github.com/owner/repo.git");
+        fake.Add(stdout: "https://github.com/owner/repo.git");
         fake.Add(); fake.Add(); fake.Add(stdout: "abc\n"); fake.Add(1); fake.Add(stdout: "notes.md\n");
         var tree = Path.Combine(Path.GetTempPath(), "pw-pr-" + Guid.NewGuid().ToString("N"), "copy");
         try
@@ -79,9 +81,9 @@ public class PrCheckTests
             Assert.Equal("[\"notes.md\"]", result["conflicts"]!.ToJsonString());
             Assert.Equal("[\"build\"]", result["failing"]!.ToJsonString());
             Assert.Equal("42", ((JsonObject)((JsonArray)result["notRun"]!)[0]!)["runId"]!.ToString());
-            Assert.Equal(["fetch", "origin", "+refs/heads/feat/x:refs/remotes/origin/feat/x", "+refs/heads/main:refs/remotes/origin/main"], fake.At(1));
-            Assert.Equal(["worktree", "add", "--detach", tree, "origin/feat/x"], fake.At(2));
-            Assert.Equal(tree, fake.Calls[3].Folder);
+            Assert.Equal(["fetch", "origin", "+refs/heads/feat/x:refs/remotes/origin/feat/x", "+refs/heads/main:refs/remotes/origin/main"], fake.At(3));
+            Assert.Equal(["worktree", "add", "--detach", tree, "origin/feat/x"], fake.At(4));
+            Assert.Equal(tree, fake.Calls[5].Folder);
             fake.Exhausted();
         }
         finally { Directory.Delete(Path.GetDirectoryName(tree)!, true); }
@@ -117,17 +119,17 @@ public class PrCheckTests
     [Fact]
     public async Task No_change_does_not_push_and_refusal_keeps_commit_for_resume()
     {
-        var fake = new Fake(); fake.Add(); fake.Add(1); fake.Add(); fake.Add(); fake.Add(stdout: "a\n");
+        var fake = new Fake(); fake.Add(); fake.Add(1); fake.Add(stdout: ".git"); fake.Add(); fake.Add(stdout: "a\n");
         var service = new PrCheck(fake.Run);
         var result = await service.FinishFix("folder", "tree", Fix(), 3);
         Assert.Equal("false", Text(result, "changed")); Assert.Equal(5, fake.Calls.Count); fake.Exhausted();
 
-        fake = new(); fake.Add(); fake.Add(1); fake.Add(); fake.Add(); fake.Add(stdout: "b\n"); fake.Add(1, stderr: "remote changed\nnon-fast-forward\n");
+        fake = new(); fake.Add(); fake.Add(1); fake.Add(stdout: ".git"); fake.Add(); fake.Add(stdout: "b\n"); fake.Add(1, stderr: "remote changed\nnon-fast-forward\n");
         service = new PrCheck(fake.Run); result = await service.FinishFix("folder", "tree", Fix(), 3);
         Assert.Equal("true", Text(result, "kept")); Assert.Contains("non-fast-forward", Text(result, "reason"));
         Assert.Equal(["push", "origin", "HEAD:refs/heads/feat/x"], fake.At(5)); fake.Exhausted();
 
-        fake = new(); fake.Add(); fake.Add(1); fake.Add(); fake.Add(); fake.Add(stdout: "b\n"); fake.Add();
+        fake = new(); fake.Add(); fake.Add(1); fake.Add(stdout: ".git"); fake.Add(); fake.Add(stdout: "b\n"); fake.Add();
         result = await new PrCheck(fake.Run).FinishFix("folder", "tree", Fix(), 3);
         Assert.Equal("Pushed to feat/x.", Text(result, "reason")); fake.Exhausted();
     }
@@ -135,7 +137,7 @@ public class PrCheckTests
     [Fact]
     public async Task Resolve_reports_post_abort_conflict_list_and_reruns_unique_ids()
     {
-        var fake = new Fake(); fake.Add(stdout: "{\"mergeable\":\"CONFLICTING\",\"baseRefName\":\"main\"}"); fake.Add(); fake.Add(1); fake.Add(1); fake.Add(); fake.Add(stdout: "");
+        var fake = new Fake(); fake.Add(stdout: "{\"mergeable\":\"CONFLICTING\",\"baseRefName\":\"main\"}"); fake.Add(); fake.Add(); fake.Add(1); fake.Add(); fake.Add(stdout: "");
         var result = await new PrCheck(fake.Run).ResolveConflicts("folder", 7);
         Assert.Equal("[]", result["files"]!.ToJsonString());
         Assert.Equal(["merge", "--abort"], fake.At(4)); fake.Exhausted();
@@ -155,7 +157,7 @@ public class PrCheckTests
         var fake = new Fake();
         fake.Add(stage == 0 ? 1 : 0, stage == 1 ? "not json" : "{\"mergeable\":\"CONFLICTING\",\"baseRefName\":\"main\"}");
         if (stage >= 2) fake.Add(stage == 2 ? 1 : 0);
-        if (stage == 3) { fake.Add(1); fake.Add(); fake.Add(1); }
+        if (stage == 3) { fake.Add(); fake.Add(); fake.Add(1); }
         var result = await new PrCheck(fake.Run).ResolveConflicts("folder", 11);
         Assert.Equal(reason, Text(result, "reason"));
         if (stage == 3) Assert.Equal(["push"], fake.At(4));
@@ -201,8 +203,8 @@ public class PrCheckTests
     }
 
     [Theory]
-    [InlineData(true, "The merge could not be committed.")]
-    [InlineData(false, "The fix could not be committed.")]
+    [InlineData(true, "Could not commit the merge: commit the merge failed.")]
+    [InlineData(false, "Could not commit the fix: commit the fix failed.")]
     public async Task Failed_commits_stop_before_push(bool mergeCommit, string reason)
     {
         var root = Directory.CreateTempSubdirectory("pw-pr-commit-");
@@ -217,7 +219,7 @@ public class PrCheckTests
             }
             else
             {
-                fake.Add(); fake.Add(stdout: "modified"); fake.Add(); fake.Add(1);
+                fake.Add(stdout: ".git"); fake.Add(stdout: "modified"); fake.Add(); fake.Add(1);
             }
             var result = await new PrCheck(fake.Run).FinishFix("folder", root.FullName, Fix(), 5);
             Assert.Equal(reason, Text(result, "reason"));
@@ -247,23 +249,22 @@ public class PrCheckTests
     }
 
     [Fact]
-    public async Task Failed_fetch_in_legacy_conflict_repair_is_ignored_before_merge()
+    public async Task Failed_fetch_in_legacy_conflict_repair_stops_before_merge()
     {
         var fake = new Fake(); fake.Add(stdout: "{\"mergeable\":\"CONFLICTING\",\"baseRefName\":\"main\"}");
-        fake.Add(); fake.Add(1, stderr: "fetch unavailable"); fake.Add(); fake.Add();
+        fake.Add(); fake.Add(1, stderr: "fetch unavailable");
         var result = await new PrCheck(fake.Run).ResolveConflicts("folder", 3);
-        Assert.Equal("Merged the base branch and pushed.", Text(result, "reason"));
-        Assert.Equal(["merge", "origin/main", "--no-edit"], fake.At(3)); fake.Exhausted();
+        Assert.Contains("fetch", Text(result, "reason"));
+        Assert.DoesNotContain(fake.Calls, call => call.Args.Contains("merge")); fake.Exhausted();
     }
 
     [Fact]
-    public async Task Failed_grep_and_status_are_treated_like_no_markers_or_changes()
+    public async Task Failed_grep_is_not_treated_like_no_markers()
     {
         var fake = new Fake(); fake.Add(); fake.Add(2, stderr: "grep failed");
-        fake.Add(1, stderr: "git dir unavailable"); fake.Add(1, stderr: "status unavailable"); fake.Add(stdout: "same\n");
-        var result = await new PrCheck(fake.Run).FinishFix("folder", "tree", Fix(before: "same"), 2);
-        Assert.Equal("Nothing needed changing.", Text(result, "reason"));
-        Assert.Equal(["status", "--porcelain"], fake.At(3)); fake.Exhausted();
+        var result = await new PrCheck(fake.Run).FinishFix("folder", "tree", Fix(), 2);
+        Assert.Equal("false", Text(result, "ok"));
+        Assert.Equal("true", Text(result, "kept")); fake.Exhausted();
     }
 
     [Fact]
