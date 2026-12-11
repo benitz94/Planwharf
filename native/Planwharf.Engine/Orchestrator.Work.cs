@@ -143,8 +143,9 @@ public sealed partial class Orchestrator
             ["goldModel"] = string.IsNullOrEmpty(gold) ? null : gold
         };
         row["facts"] = facts.DeepClone();
-        // Starting the goal again ends a split of it (74b): the new start is judged anew.
+        // Starting the goal again ends a split or prior override (74b/74c): the new start is judged anew.
         row.Remove("goalSplit");
+        row.Remove("goalSize");
         if (!continuing) row["grillAsked"] = false;
         var sessionGrill = Store["grillPropose"]?.GetValueKind() != System.Text.Json.JsonValueKind.False
             && Text(Store["grillKind"]) != "off"
@@ -448,6 +449,7 @@ public sealed partial class Orchestrator
             row["subTasks"] = new JsonArray(); row["dispatch"] = new JsonArray(); row["approved"] = false;
             row["checkpoint"] = null; row["pendingAutoStart"] = null; row["resumeRequested"] = false; row["holdApproval"] = false;
             row.Remove("goalSplit");
+            row.Remove("goalSize");
             Note(projectId, "Work reset by the user. Files in the project folder were left as they are.");
             Persist();
             return new(true);

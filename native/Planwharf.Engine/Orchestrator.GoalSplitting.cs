@@ -60,20 +60,29 @@ public sealed partial class Orchestrator
                 || (split is not null && Text(split["folder"]) != folder))
                 return new(false, Strings.T(stale));
             var current = Bridge.Find(projectId, task.Id);
+            var currentId = current is null ? "" : Text(current["id"]);
+            var hasResult = currentId.Length > 0 && (Store["execution"]?["results"] as JsonArray ?? []).OfType<JsonObject>()
+                .Any(result => Text(result["megaTaskId"]) == currentId);
             if (current is null || (Text(current["status"]) != "READY_FOR_APPROVAL"
                     && !(Text(current["status"]) == "CANCELLED" && Text(current["cancelledReason"]) == "GOAL_SPLIT"
-                        && split is not null && Text(split["parentTaskId"]) == task.Id && Text(split["stage"]) == "cancelled")) || Truthy(current["approvedAt"])
-                || Truthy(current["detached"]) || WholeGoalSubs(Text(current["id"])).Any(sub =>
+                        && split is not null && Text(split["parentTaskId"]) == task.Id && Text(split["stage"]) == "cancelled"))
+                || Truthy(current["approvedAt"]) || Truthy(current["approvedMegaTaskId"]) || Truthy(current["completedAt"])
+                || Truthy(current["detached"]) || hasResult || WholeGoalSubs(currentId).Any(sub =>
                     Text(sub["status"]) != "PENDING" || (sub["attemptIds"] as JsonArray)?.Count > 0 || Truthy(sub["resultId"])))
                 return new(false, Strings.T("A part has already started or finished. Stop and review its work, then start a new whole goal to preserve that work."));
             if (_options.PrepareTask is null) return new(false, Strings.T("The whole-goal task cannot be created here."));
-            var parentId = split is not null ? Text(split["parentMegaTaskId"]) : Text(current["id"]);
+            var parentId = split is not null ? Text(split["parentMegaTaskId"]) : currentId;
             JsonObject parent;
             try { parent = Bridge.Target(projectId, parentId); }
             catch (InvalidOperationException) { return new(false, Strings.T(stale)); }
             if (Text(parent["taskId"]) != Text(saved["taskId"])) return new(false, Strings.T(stale));
             var subs = WholeGoalSubs(parentId);
             if (subs.Count == 0) return new(false, Strings.T(stale));
+            var wholeGoal = GoalSizeGoal(item);
+            // Restore plan.md before persisting the override so dirty-worktree or plan refusals
+            // keep the parts card, Do it all at once button, and part-1 approval path intact.
+            if (!GoalSplitPlanFile().RestoreWholeGoal(folder, wholeGoal))
+                return new(false, Strings.T("The whole goal could not be restored. Save or review local changes and the saved Parts section, then retry."));
             var crew = new JsonArray();
             foreach (var sub in subs)
             {
@@ -85,12 +94,11 @@ public sealed partial class Orchestrator
                 crew.Add((JsonNode)member);
             }
             saved["wholeCrew"] = crew;
-            saved["wholeGold"] = split?["goldModel"]?.DeepClone() ?? task.Raw?["goldModel"]?.DeepClone()
-                ?? (task.GoldModel is { } gold ? new JsonObject { ["id"] = gold.Id, ["label"] = gold.Label, ["provider"] = gold.Provider } : null);
+            saved["wholeGold"] = WholeGoalGold(projectId, split, task);
             saved["wholeSourceTaskId"] = taskId;
-            saved["wholeSourceMegaTaskId"] = Text(current["id"]);
+            saved["wholeSourceMegaTaskId"] = currentId;
             saved["wholeFolder"] = folder;
-            saved["wholeGoal"] = GoalSizeGoal(item);
+            saved["wholeGoal"] = wholeGoal;
             saved["wholeStage"] = "restoring";
             saved["override"] = "whole";
             Persist();
@@ -104,7 +112,7 @@ public sealed partial class Orchestrator
         {
             if (Text(saved["wholeStage"]) == "restoring")
             {
-                if (!GoalSplitPlanFile().RestoreWholeGoal(folder, Text(saved["wholeGoal"])))
+                if (overriding && !GoalSplitPlanFile().RestoreWholeGoal(folder, Text(saved["wholeGoal"])))
                     return new(false, Strings.T("The whole goal could not be restored. Save or review local changes and the saved Parts section, then retry."));
                 var source = Bridge.Target(projectId, Text(saved["wholeSourceMegaTaskId"]));
                 if (Text(source["status"]) != "CANCELLED" || Text(source["cancelledReason"]) != "GOAL_SPLIT")
@@ -149,6 +157,21 @@ public sealed partial class Orchestrator
 
     List<JsonObject> WholeGoalSubs(string megaTaskId) => (Store["execution"]?["subTasks"] as JsonArray ?? [])
         .OfType<JsonObject>().Where(sub => Text(sub["megaTaskId"]) == megaTaskId).ToList();
+
+    JsonObject? WholeGoalGold(string projectId, JsonObject? split, NotebookTask task)
+    {
+        JsonObject? Normalize(JsonNode? node)
+        {
+            if (node is JsonObject obj) return (JsonObject)obj.DeepClone();
+            if (node is not JsonValue val || !val.TryGetValue<string>(out var id) || string.IsNullOrWhiteSpace(id)) return null;
+            var found = RosterRows(projectId).FirstOrDefault(model => Text(model["id"]) == id);
+            return found is not null
+                ? new JsonObject { ["id"] = id, ["label"] = found["label"]?.DeepClone(), ["provider"] = found["provider"]?.DeepClone(), ["cli"] = found["cli"]?.DeepClone() }
+                : new JsonObject { ["id"] = id };
+        }
+        return Normalize(split?["goldModel"]) ?? Normalize(task.Raw?["goldModel"])
+            ?? (task.GoldModel is { } gold ? new JsonObject { ["id"] = gold.Id, ["label"] = gold.Label, ["provider"] = gold.Provider } : null);
+    }
 
     JsonObject? WholeGoalForTask(string projectId, NotebookTask? task, string? goal = null)
         => task is not null && EntryRow(projectId)["goalSize"] is JsonObject saved && Text(saved["override"]) == "whole"

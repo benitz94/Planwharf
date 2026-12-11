@@ -1267,6 +1267,8 @@ public sealed class OrchestratorGoalSplittingTests
         var result = await f.Root.DoWholeGoalAsync("a", goalId, task);
         Assert.False(result.Ok);
         Assert.Contains("local changes", result.Reason);
+        Assert.Null(f.Size()?["override"]);
+        Assert.Null(f.Size()?["wholeStage"]);
         Assert.Equal(plan, f.PlanText());
         Assert.Equal("READY_FOR_APPROVAL", f.Status(part));
         Assert.Equal("owner edits", File.ReadAllText(source));
@@ -1324,9 +1326,69 @@ public sealed class OrchestratorGoalSplittingTests
             ResolveWorker = (_, _) => null,
             ExplainNoWorker = (_, _) => new JsonObject { ["waiting"] = true, ["message"] = "Waiting for crew quota." }
         });
-        await f.Root.DoWholeGoalAsync("a", f.SavedParts().GoalId, task);
+        var blocked = await f.Root.DoWholeGoalAsync("a", f.SavedParts().GoalId, task);
+        Assert.Equal(!quota, !blocked.Ok);
         Assert.Empty(f.Spawned);
         Assert.Equal("whole", Text(f.Size()?["override"]));
+        if (!quota)
+        {
+            f.BlockEligibility = false;
+            var whole = Text(f.Root.Bridge.Find("a", Text(f.Size()?["wholeTaskId"]))?["id"]);
+            var approved = await f.Root.ApproveAsync("a", whole);
+            Assert.True(approved.Ok, approved.Reason);
+            Assert.Single(f.Spawned);
+        }
+    }
+
+    [Fact]
+    public async Task Dirty_refusal_leaves_part_one_approvable_and_restart_clears_stale_override()
+    {
+        using var f = new Fixture(canSplit: true);
+        var (_, part, task) = await UnstartedPartAsync(f);
+        var goalId = f.SavedParts().GoalId;
+        f.Git.Dirty = " M unsaved.cs";
+        Assert.False((await f.Root.DoWholeGoalAsync("a", goalId, task)).Ok);
+        Assert.Null(f.Size()?["override"]);
+        f.Git.Dirty = "";
+        var partApproved = await f.Root.ApproveAsync("a", part);
+        Assert.True(partApproved.Ok, partApproved.Reason);
+        Assert.Single(f.Spawned);
+        f.Finished.Add(4001);
+        Assert.True((await f.Root.ResetWorkAsync("a")).Ok);
+        Assert.Null(f.Size());
+        Assert.Null(f.Split());
+    }
+
+    [Fact]
+    public async Task Whole_override_preserves_typed_goldModel_and_works_before_part_creation()
+    {
+        using var f = new Fixture(canSplit: true);
+        const string goldBuilder = "codex:gpt-6-luna";
+        var raw = new JsonObject
+        {
+            ["proposedSubTasks"] = new JsonArray(
+                new JsonObject { ["title"] = "Build whole goal", ["assignedModelId"] = Gold },
+                new JsonObject { ["title"] = OrchestratorJobBuilding.VerifySliceTitle, ["assignedModelId"] = Gold, ["dependsOn"] = new JsonArray(0) })
+        };
+        f.Projects["a"] = ("Build a page", new NotebookTask("job-a", "Create index.html", Detail: "Create index.html",
+            Status: "running", RevisionId: "1", ExecutionVersion: 2, Raw: raw, Source: "chat",
+            GoldModel: new ModelCandidate(goldBuilder, Label: goldBuilder, Provider: "codex")));
+        f.Lead.Answer(TooBigReply);
+        var original = await f.ProposeAsync();
+        f.Git.FailSwitch = true;
+        Assert.False((await f.Root.ApproveAsync("a", original)).Ok);
+        f.Git.FailSwitch = false;
+        Assert.Null(f.Split());
+
+        var result = await f.Root.DoWholeGoalAsync("a", f.SavedParts().GoalId, f.Projects["a"].Task.Id);
+        Assert.True(result.Ok, result.Reason);
+        Assert.Equal(goldBuilder, Text(f.Prepared.Single().GoldModel?["id"]));
+        var subs = f.Subs(result.MegaTaskId!);
+        Assert.Equal(goldBuilder, Text(subs[0]["assignedModelId"]));
+        Assert.Equal(goldBuilder, Text(subs[0]["goldModel"]?["id"]));
+        Assert.Equal(Gold, Text(subs[1]["assignedModelId"]));
+        Assert.Equal("CANCELLED", f.Status(original));
+        Assert.Equal("GOAL_WHOLE", Text(f.Root.Bridge.Target("a", original)["cancelledReason"]));
     }
 
     [Fact]

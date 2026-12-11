@@ -302,6 +302,106 @@ public sealed class EngineRoutesTests
     }
 
     [Fact]
+    public async Task Whole_goal_route_succeeds_through_engine_routes_and_retries_idempotently()
+    {
+        World? world = null;
+        var prepared = 0;
+        world = new World(prepareTask: (request, _) =>
+        {
+            prepared++;
+            var notebook = JsonNode.Parse(File.ReadAllText(world!.PlanFile))!.AsObject();
+            var project = notebook["projects"]![0]!.AsObject();
+            foreach (var existing in project["tasks"]!.AsArray().OfType<JsonObject>())
+                if (existing["status"]?.GetValue<string>() == "running") existing["status"] = "superseded";
+            var id = "task-whole-" + prepared;
+            project["tasks"]!.AsArray().Add((JsonNode)new JsonObject
+            {
+                ["id"] = id, ["projectId"] = request.ProjectId, ["revision_id"] = 1,
+                ["title"] = request.Question, ["detail"] = request.Question,
+                ["status"] = "running", ["executionVersion"] = 2, ["source"] = "chat"
+            });
+            File.WriteAllText(world.PlanFile, notebook.ToJsonString());
+            return ValueTask.FromResult(new JsonObject { ["ok"] = true, ["task"] = new JsonObject { ["id"] = id } });
+        }) { UseDiskPlan = true };
+        try
+        {
+            var projectDir = Path.Combine(world.Dir, "repo");
+            Directory.CreateDirectory(projectDir);
+            var notebook = new JsonObject
+            {
+                ["schema"] = 2,
+                ["projects"] = new JsonArray(new JsonObject
+                {
+                    ["schema"] = 1,
+                    ["project"] = new JsonObject { ["id"] = "alpha", ["name"] = "Alpha", ["folder"] = projectDir },
+                    ["revisions"] = new JsonArray(new JsonObject
+                    {
+                        ["id"] = 1, ["mode"] = "manual", ["title"] = "Build it",
+                        ["createdAt"] = "2026-01-01T00:00:00.000Z", ["direction"] = "Build it",
+                        ["state"] = "open", ["closed"] = new JsonArray(), ["open"] = new JsonArray()
+                    }),
+                    ["tasks"] = new JsonArray(new JsonObject
+                    {
+                        ["id"] = "task-1", ["projectId"] = "alpha", ["revision_id"] = 1,
+                        ["title"] = "Part 1", ["detail"] = "Part 1 detail",
+                        ["status"] = "running", ["executionVersion"] = 2
+                    })
+                })
+            };
+            File.WriteAllText(world.PlanFile, notebook.ToJsonString());
+            var goalId = GoalSplitting.GoalId("Build it");
+            var planFile = new PlanFile(null);
+            var parts = new SizeAssessment(goalId, GoalSplitting.TooBig, "Too big.",
+                new SizeEvidence(3, 21, 10, 0, []), "2026-01-01T00:00:00.000Z",
+                [
+                    new GoalPart(1, goalId + "-p1", "Part one", "First part.", ["a.cs"], [], "planwharf/" + goalId + "-part-1"),
+                    new GoalPart(2, goalId + "-p2", "Part two", "Second part.", ["b.cs"], [1], "planwharf/" + goalId + "-part-2")
+                ]);
+            planFile.WritePlan(projectDir, new("Build it", "Not a git repository.", "(none)"));
+            Assert.True(planFile.WriteParts(projectDir, "Build it", parts));
+
+            var itemJson = new JsonObject { ["project"] = new JsonObject { ["id"] = "alpha", ["folder"] = projectDir }, ["revisions"] = new JsonArray(new JsonObject { ["direction"] = "Build it" }) };
+            var partJob = new JsonObject { ["id"] = "task-1", ["title"] = "Part 1", ["detail"] = "Part 1 detail", ["revision_id"] = 1 };
+            var partMega = world.Orchestrator.Bridge.Propose(itemJson, partJob, [new JsonObject { ["modelId"] = "fixture", ["slice"] = "Implement it" }]);
+            var partMegaId = partMega["id"]!.GetValue<string>();
+
+            world.Orchestrator.Store["projects"] = new JsonObject
+            {
+                ["alpha"] = new JsonObject
+                {
+                    ["megaTaskId"] = partMegaId,
+                    ["goalSize"] = new JsonObject
+                    {
+                        ["version"] = 1, ["goalId"] = goalId, ["taskId"] = "task-1", ["verdict"] = GoalSplitting.TooBig,
+                        ["partsWritten"] = true, ["message"] = "Too big",
+                        ["parts"] = new JsonArray(
+                            new JsonObject { ["id"] = goalId + "-p1", ["title"] = "Part one", ["branch"] = "planwharf/" + goalId + "-part-1" },
+                            new JsonObject { ["id"] = goalId + "-p2", ["title"] = "Part two", ["branch"] = "planwharf/" + goalId + "-part-2" })
+                    }
+                }
+            };
+
+            var payload = new JsonObject { ["projectId"] = "alpha", ["goalId"] = goalId, ["taskId"] = "task-1" }.ToJsonString();
+            var first = await world.Send("POST", "/api/orchestrator/goal-split/whole", payload);
+            Assert.Equal(200, first.StatusCode);
+            var firstJson = JsonNode.Parse(first.Body)!;
+            var project = firstJson["projects"]!.AsArray().Single()!;
+            Assert.Equal("whole", project["goalSize"]!["override"]!.GetValue<string>());
+            Assert.Equal("dropped", project["goalSize"]!["parts"]![0]!["status"]!.GetValue<string>());
+            Assert.Equal("dropped", project["goalSize"]!["parts"]![1]!["status"]!.GetValue<string>());
+            Assert.Equal("RUNNING", project["megaTask"]!["status"]!.GetValue<string>());
+            Assert.Equal("CANCELLED", world.Orchestrator.Bridge.Target("alpha", partMegaId)["status"]!.GetValue<string>());
+
+            var retry = await world.Send("POST", "/api/orchestrator/goal-split/whole", payload);
+            Assert.Equal(200, retry.StatusCode);
+            var retryJson = JsonNode.Parse(retry.Body)!;
+            Assert.Equal(project["megaTaskId"]!.GetValue<string>(), retryJson["projects"]![0]!["megaTaskId"]!.GetValue<string>());
+            Assert.Equal(1, prepared);
+        }
+        finally { world.Dispose(); }
+    }
+
+    [Fact]
     public async Task Reset_closes_the_running_notebook_task()
     {
         using var world = new World();
@@ -1481,7 +1581,7 @@ public sealed class EngineRoutesTests
         public List<(bool WaitModels, bool WaitLegacy)> WaitStartupCalls { get; } = [];
         public int SyncAccountsCalls { get; private set; }
 
-        public World()
+        public World(Func<OrchestratorLeadQuestions.TaskPreparationRequest, CancellationToken, ValueTask<JsonObject>>? prepareTask = null)
         {
             Dir = Path.Combine(Path.GetTempPath(), "planwharf-routes-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Dir);
@@ -1498,6 +1598,7 @@ public sealed class EngineRoutesTests
                     ? ReadDiskNotebookPlan(await NotebookFile.ReadPlanAsync(PlanFile, ct: ct).ConfigureAwait(false))
                     : (_override ?? Plan()),
                 Attempts = AttemptEngine.Create(AttemptsFolder),
+                PrepareTask = prepareTask,
                 Models = new JsonArray(new JsonObject
                 {
                     ["id"] = "fixture",

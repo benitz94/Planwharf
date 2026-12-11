@@ -13,12 +13,16 @@ public sealed class GoalSplitCardTests
     sealed class CaptureConnection : IEngineConnection
     {
         public string? Method, Path, Body;
+        public List<(string Method, string Path, string? Body)> Calls { get; } = [];
+        public Func<string, string, string?, CancellationToken, Task<EngineReply>>? Responder { get; set; }
         public EngineReply Reply = new(200, "{}");
         public Task StartAsync(string version, TimeSpan timeout, CancellationToken ct = default) => Task.CompletedTask;
-        public Task<EngineReply> SendAsync(string method, string path, string? jsonBody, CancellationToken ct = default)
+        public async Task<EngineReply> SendAsync(string method, string path, string? jsonBody, CancellationToken ct = default)
         {
             Method = method; Path = path; Body = jsonBody;
-            return Task.FromResult(Reply);
+            Calls.Add((method, path, jsonBody));
+            if (Responder is not null) return await Responder(method, path, jsonBody, ct);
+            return Reply;
         }
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
@@ -97,8 +101,130 @@ public sealed class GoalSplitCardTests
         row["subTasks"]![0]!["attemptIds"] = new JsonArray("attempt-1");
         Assert.False(ProjectViews.Split(row)!.CanDoWhole);
         row = Row();
+        row["megaTask"]!["taskId"] = "task-newer";
+        Assert.Null(ProjectViews.Split(row));
+        row = Row();
+        row["megaTask"]!["detached"] = true;
+        Assert.False(ProjectViews.Split(row)!.CanDoWhole);
+        row = Row();
+        row.Remove("goalSplit");
+        row["goalSize"]!["partsWritten"] = true;
+        var beforeSplit = ProjectViews.Split(row);
+        Assert.NotNull(beforeSplit);
+        Assert.True(beforeSplit!.CanDoWhole);
+        Assert.Equal("task-parent", beforeSplit.TaskId);
+        row = Row();
         row.Remove("goalSize");
         Assert.Null(ProjectViews.Split(row));
+    }
+
+    [AvaloniaFact]
+    public async Task Native_button_sets_accessible_name_prevents_double_submit_and_recovers_on_refusal()
+    {
+        var state = SampleState.Working();
+        state["providers"] = new JsonArray();
+        var row = state["projects"]![0]!.AsObject();
+        var saved = Row();
+        row["goal"] = saved["goal"]!.DeepClone();
+        row["goalSize"] = saved["goalSize"]!.DeepClone();
+        row["goalSplit"] = saved["goalSplit"]!.DeepClone();
+        row["megaTask"]!["status"] = "READY_FOR_APPROVAL";
+        row["subTasks"] = saved["subTasks"]!.DeepClone();
+
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connectionCalls = 0;
+        var connection = new CaptureConnection
+        {
+            Responder = async (method, path, body, _) =>
+            {
+                if (method == "POST" && path == "/api/orchestrator/goal-split/whole")
+                {
+                    connectionCalls++;
+                    entered.TrySetResult();
+                    await gate.Task;
+                    if (connectionCalls == 1)
+                        return new EngineReply(400, """{"error":"The whole goal could not be restored."}""");
+                    row["goalSize"]!["override"] = "whole";
+                    row["megaTask"]!["status"] = "RUNNING";
+                    return new EngineReply(200, state.ToJsonString());
+                }
+                return new EngineReply(200, state.ToJsonString());
+            }
+        };
+
+        var window = new Planwharf.Native.MainWindow("test");
+        try
+        {
+            window.Show();
+            window.Show(state);
+            window.Connect(new PlanwharfApi(connection));
+            window.UpdateLayout();
+
+            Button? WholeButton() => window.GetVisualDescendants().OfType<Button>()
+                .FirstOrDefault(button => Avalonia.Automation.AutomationProperties.GetName(button) == "Do it all at once");
+
+            var button = WholeButton();
+            Assert.NotNull(button);
+            Assert.Equal("Do it all at once", Avalonia.Automation.AutomationProperties.GetName(button!));
+
+            button.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(button.IsEnabled);
+            button.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Assert.Single(connection.Calls, call => call.Path == "/api/orchestrator/goal-split/whole");
+
+            gate.SetResult();
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (DateTime.UtcNow < deadline && !WholeButton()!.IsEnabled) await Task.Delay(20);
+            window.UpdateLayout();
+            Assert.True(WholeButton()!.IsEnabled);
+            Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(),
+                block => (block.Text ?? "").Contains("The whole goal could not be restored.", StringComparison.Ordinal));
+
+            // Second attempt succeeds and updates the card immediately.
+            gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            gate.SetResult();
+            WholeButton()!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            deadline = DateTime.UtcNow.AddSeconds(5);
+            while (DateTime.UtcNow < deadline && WholeButton() is not null) await Task.Delay(20);
+            window.UpdateLayout();
+            Assert.Null(WholeButton());
+            Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(),
+                block => (block.Text ?? "").Contains("dropped", StringComparison.Ordinal));
+            var post = connection.Calls.Last(call => call.Path == "/api/orchestrator/goal-split/whole");
+            var bodyJson = JsonNode.Parse(post.Body!)!;
+            Assert.Equal("weather", bodyJson["projectId"]!.GetValue<string>());
+            Assert.Equal(GoalSplitting.GoalId("Build a large feature"), bodyJson["goalId"]!.GetValue<string>());
+            Assert.Equal("task-part", bodyJson["taskId"]!.GetValue<string>());
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void Checking_card_preserves_split_history_while_lead_checks_completed_work()
+    {
+        var state = SampleState.Finished(stopReason: null, enabled: true);
+        var row = state["projects"]![0]!.AsObject();
+        var saved = Row();
+        row["goal"] = saved["goal"]!.DeepClone();
+        row["goalSize"] = saved["goalSize"]!.DeepClone();
+        row["goalSize"]!["override"] = "whole";
+        row["goalSplit"] = saved["goalSplit"]!.DeepClone();
+
+        var window = new Planwharf.Native.MainWindow("test");
+        try
+        {
+            window.Show();
+            window.Show(state);
+            window.UpdateLayout();
+            var texts = window.GetVisualDescendants().OfType<TextBlock>().Select(block => block.Text ?? "").ToArray();
+            Assert.Contains(texts, text => text == "Planwharf is checking the result");
+            Assert.DoesNotContain(texts, text => text == "Work finished");
+            Assert.Contains(texts, text => text.Contains("split into 2 parts", StringComparison.Ordinal));
+            Assert.Contains(texts, text => text.Contains("dropped", StringComparison.Ordinal));
+        }
+        finally { window.Close(); }
     }
 
     [AvaloniaFact]
