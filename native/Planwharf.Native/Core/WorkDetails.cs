@@ -124,6 +124,8 @@ public static class WorkDetails
         var local = repository?["local"];
         if (local?["git"]?.GetValue<bool>() != true) return new RepoView(false, null, 0, null);
         var uncommitted = N(local["uncommitted"]) is { } count ? (int)count : (local["changes"] as JsonArray)?.Count ?? 0;
-        return new RepoView(true, uncommitted, (int)(N(repository?["comparison"]?["ahead"]) ?? 0), null);
+        // GitHub's comparison when there is one; otherwise the commits that are on no remote branch.
+        var ahead = N(repository?["comparison"]?["ahead"]) ?? N(local["unpushed"]) ?? 0;
+        return new RepoView(true, uncommitted, (int)ahead, null);
     }
 }

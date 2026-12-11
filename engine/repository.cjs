@@ -68,6 +68,12 @@ function createRepositoryInspector({ execute = run, ttlMs = 60000, fetchRemote =
           result.local.uncommitted = result.local.changes ? result.local.changes.length : null;
           result.local.originRepository = rows[3].ok ? githubRepo(rows[3].stdout) : null;
           result.local.shallow = rows[4].stdout === 'true';
+          // Commits on no remote branch, known without GitHub: the Push button needs them when no repository is linked.
+          if (rows[1].ok) {
+            const unpushed = await git(['rev-list', '--count', 'HEAD', '--not', '--remotes']);
+            const count = Number.parseInt(unpushed.stdout, 10);
+            result.local.unpushed = unpushed.ok && Number.isInteger(count) ? count : null;
+          }
         }
       }
     }
