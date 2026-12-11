@@ -6,8 +6,10 @@ using System.Text.RegularExpressions;
 namespace Planwharf.Engine;
 
 public sealed record PlanStep(string Label = "", bool Done = false, string Commit = "", string Role = "", string Model = "", string Title = "", bool Reset = false, bool ExplicitUndone = false);
-public sealed record PlanSpec(string Goal = "", string Base = "", string Branch = "", IReadOnlyList<PlanStep>? Steps = null, string? Done = null);
-public sealed record ParsedPlan(string Goal, string Base, string Branch, string Rules, string Done, IReadOnlyList<PlanStep> Steps);
+public sealed record PlanSpec(string Goal = "", string Base = "", string Branch = "", IReadOnlyList<PlanStep>? Steps = null, string? Done = null)
+{ public string? PartsText { get; init; } }
+public sealed record ParsedPlan(string Goal, string Base, string Branch, string Rules, string Done, IReadOnlyList<PlanStep> Steps)
+{ public string PartsText { get; init; } = ""; }
 public sealed record PlanPrepareOptions(string Goal = "", string? Branch = null, IReadOnlyList<PlanStep>? Steps = null, bool KeepWorkPlan = false);
 public sealed record PlanPrepareResult(bool Ok, bool Git = false, string? Branch = null, string? Base = null, bool Offline = false, string? Chat = null, string? Reason = null);
 public sealed record PlanGitResult(bool Ok, string Stdout = "", string Stderr = "", string? Error = null);
@@ -153,13 +155,114 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
             var done = Regex.IsMatch(line, @"^- \[[xX]\]");
             return new PlanStep(line, done, done ? line.Split(" — ").Last().Trim() : "");
         }).ToArray() ?? [];
-        return new(Body("goal"), Body("base"), Body("branch"), Body("rules"), Body("done"), steps);
+        return new(Body("goal"), Body("base"), Body("branch"), Body("rules"), Body("done"), steps) { PartsText = Body("parts") };
     }
     public static string Render(PlanSpec spec)
     {
         var steps = (spec.Steps ?? []).Select(step => step.Label.StartsWith("- [", StringComparison.Ordinal) ? step.Label : $"- [{(step.Done ? "x" : " ")}] {(step.Label.Length > 0 ? step.Label : StepLabel(step, spec.Steps))}{(step.Done ? " — " + (step.Commit.Length > 0 ? step.Commit : "not committed") : "")}").ToArray();
-        string[] lines = ["# Work plan", "", "## Goal", "", Block(spec.Goal), "", "## Base", "", Block(spec.Base), "", "## Branch", "", Block(spec.Branch), "", "## Steps", "", ..(steps.Length > 0 ? steps : ["- [ ] Build (unassigned)"]), "", "## Rules", "", Rules, "", "## Done", "", Block(spec.Done), "", ""];
+        string[] lines = ["# Work plan", "", "## Goal", "", Block(spec.Goal), "", "## Base", "", Block(spec.Base), "", "## Branch", "", Block(spec.Branch), "", "## Steps", "", ..(steps.Length > 0 ? steps : ["- [ ] Build (unassigned)"]), "", ..(string.IsNullOrEmpty(spec.PartsText) ? [] : new[] { "## Parts", "", spec.PartsText, "" }), "## Rules", "", Rules, "", "## Done", "", Block(spec.Done), "", ""];
         return string.Join("\n", lines);
+    }
+
+    public static string RenderParts(SizeAssessment assessment)
+    {
+        var evidence = assessment.Evidence;
+        var lines = new List<string>
+        {
+            "Goal: " + assessment.GoalId,
+            "Verdict: " + assessment.Verdict,
+            "Assessed: " + assessment.AssessedAt,
+            "Why: " + assessment.Why,
+            $"Evidence: areas {evidence.Areas}; files {evidence.Files}; steps {evidence.Steps}; cases {evidence.Cases}; documents " +
+                (evidence.Documents.Count == 0 ? "none" : string.Join(", ", evidence.Documents))
+        };
+        foreach (var part in assessment.Parts)
+        {
+            lines.Add("");
+            lines.Add($"{part.Number}. {part.Title}");
+            lines.Add("  Id: " + part.Id);
+            lines.Add("  Branch: " + part.Branch);
+            lines.Add("  Scope: " + string.Join(", ", part.Scope));
+            lines.Add("  Depends on: " + (part.DependsOn.Count == 0 ? "none" : string.Join(", ", part.DependsOn)));
+            lines.Add("  Status: " + part.Status);
+            lines.Add("  Detail: " + part.Detail);
+        }
+        return string.Join("\n", lines);
+    }
+
+    public static SizeAssessment? ParseParts(string? partsText)
+    {
+        if (string.IsNullOrWhiteSpace(partsText)) return null;
+        var lines = Regex.Split(partsText.Trim(), "\r\n|\n|\r");
+        if (lines.Length < 5 || !lines[0].StartsWith("Goal: ", StringComparison.Ordinal)
+            || lines[1] != "Verdict: too-big" || !lines[2].StartsWith("Assessed: ", StringComparison.Ordinal)
+            || !lines[3].StartsWith("Why: ", StringComparison.Ordinal)) return null;
+        var goalId = lines[0][6..];
+        if (!Regex.IsMatch(goalId, @"^g-[0-9a-f]{12}$")) return null;
+        var evidenceMatch = Regex.Match(lines[4], @"^Evidence: areas (\d+); files (\d+); steps (\d+); cases (\d+); documents (.+)$");
+        if (!evidenceMatch.Success || !int.TryParse(evidenceMatch.Groups[1].Value, out var areas)
+            || !int.TryParse(evidenceMatch.Groups[2].Value, out var files)
+            || !int.TryParse(evidenceMatch.Groups[3].Value, out var steps)
+            || !int.TryParse(evidenceMatch.Groups[4].Value, out var cases)) return null;
+        var docsText = evidenceMatch.Groups[5].Value;
+        var documents = docsText == "none" ? [] : docsText.Split(", ", StringSplitOptions.None);
+        var parts = new List<GoalPart>();
+        for (var index = 5; index < lines.Length;)
+        {
+            if (lines[index].Length == 0) { index++; continue; }
+            if (index + 6 >= lines.Length) return null;
+            var title = Regex.Match(lines[index], @"^(\d+)\. (.+)$");
+            if (!title.Success || !int.TryParse(title.Groups[1].Value, out var number) || number != parts.Count + 1) return null;
+            string? Field(int offset, string prefix) => lines[index + offset].StartsWith(prefix, StringComparison.Ordinal) ? lines[index + offset][prefix.Length..] : null;
+            var id = Field(1, "  Id: ");
+            var branch = Field(2, "  Branch: ");
+            var scopeText = Field(3, "  Scope: ");
+            var depsText = Field(4, "  Depends on: ");
+            var status = Field(5, "  Status: ");
+            var detail = Field(6, "  Detail: ");
+            if (id != $"{goalId}-p{number}" || !GoalSplitting.ValidBranch(branch) || scopeText is null || depsText is null
+                || string.IsNullOrWhiteSpace(status) || string.IsNullOrWhiteSpace(detail)) return null;
+            var scopes = scopeText.Split(", ", StringSplitOptions.None);
+            if (scopes.Length is < 1 or > GoalSplitting.MaxScope || scopes.Any(path => path.Length == 0 || path.Contains('\0') || path.StartsWith('/') || path.Replace('\\', '/').Split('/').Contains(".."))) return null;
+            var dependencies = new List<int>();
+            if (depsText != "none")
+            {
+                foreach (var text in depsText.Split(", ", StringSplitOptions.None))
+                {
+                    if (!int.TryParse(text, out var dependency) || dependency < 1 || dependency >= number || dependencies.Contains(dependency)) return null;
+                    dependencies.Add(dependency);
+                }
+            }
+            parts.Add(new(number, id, title.Groups[2].Value, detail, scopes, dependencies, branch!, status));
+            index += 7;
+        }
+        if (parts.Count is < GoalSplitting.MinParts or > GoalSplitting.MaxParts) return null;
+        return new(goalId, GoalSplitting.TooBig, lines[3][5..], new(areas, files, steps, cases, documents), lines[2][10..], parts);
+    }
+
+    public bool WriteParts(string folder, string goal, SizeAssessment assessment)
+    {
+        var path = PlanPath(folder);
+        if (!File.Exists(path) || assessment.Verdict != GoalSplitting.TooBig || assessment.GoalId != GoalSplitting.GoalId(goal)) return false;
+        var original = File.ReadAllText(path);
+        if (Parse(original).Goal != Block(goal)) return false;
+        var newline = original.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        var section = "## Parts" + newline + newline + RenderParts(assessment).Replace("\n", newline, StringComparison.Ordinal) + newline + newline;
+        var existing = Regex.Match(original, @"(?m)^## Parts\s*\r?\n[\s\S]*?(?=^## [^\r\n]+|\z)");
+        string updated;
+        if (existing.Success)
+        {
+            var replacement = existing.Index + existing.Length == original.Length ? section.TrimEnd('\r', '\n') + newline : section;
+            updated = original.Remove(existing.Index, existing.Length).Insert(existing.Index, replacement);
+        }
+        else
+        {
+            var rules = Regex.Match(original, @"(?m)^## Rules\s*\r?\n");
+            if (rules.Success) updated = original.Insert(rules.Index, section);
+            else updated = original.TrimEnd('\r', '\n') + newline + newline + section.TrimEnd('\r', '\n') + newline;
+        }
+        File.WriteAllText(path, updated);
+        return true;
     }
 
     public string? Archive(string folder, string? goal)
@@ -194,7 +297,8 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
         }
         else steps = same ? previous.Steps.Select(step => new PlanStep(ParsedLabel(step), step.Done, step.Commit)).ToArray() : [];
         Directory.CreateDirectory(Path.GetDirectoryName(PlanPath(folder))!);
-        var rendered = Render(new(goal, spec.Base.Length > 0 ? spec.Base : previous.Base, spec.Branch.Length > 0 ? spec.Branch : previous.Branch, steps, spec.Done ?? (same ? previous.Done : ""))).TrimEnd('\n') + "\n";
+        var rendered = Render(new PlanSpec(goal, spec.Base.Length > 0 ? spec.Base : previous.Base, spec.Branch.Length > 0 ? spec.Branch : previous.Branch, steps, spec.Done ?? (same ? previous.Done : ""))
+            { PartsText = spec.PartsText ?? (same ? previous.PartsText : "") }).TrimEnd('\n') + "\n";
         File.WriteAllText(PlanPath(folder), rendered);
         return rendered;
     }

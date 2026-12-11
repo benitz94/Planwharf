@@ -157,6 +157,9 @@ public sealed partial class Orchestrator
         var goal = item.Revisions?.LastOrDefault()?.Direction;
         if (Text(step["type"]) == "approve")
         {
+            // Before the failure count, the worker split and its early returns (Gold, one builder).
+            if (!await AutonomyPassesSizeGateAsync(projectId, item, settings, Text(step["megaTaskId"]), cancellationToken).ConfigureAwait(false))
+                return;
             var checkpointReason = Text((row["checkpoint"] as JsonObject)?["reason"]);
             var failed = checkpointReason == "worker failure" || checkpointReason == "blocked worker";
             if (failed)
@@ -244,6 +247,26 @@ public sealed partial class Orchestrator
         {
             ["name"] = item.Name, ["goal"] = goal ?? (JsonNode?)null, ["alert"] = alert?.DeepClone()
         }), null, cancellationToken).ConfigureAwait(false);
+    }
+
+    // False: do not approve now. An oversized goal also stops autonomy, so later ticks do nothing; a wait
+    // leaves the settings as they are and the next tick comes back.
+    async Task<bool> AutonomyPassesSizeGateAsync(string projectId, NotebookProject item, JsonObject settings,
+        string megaTaskId, CancellationToken cancellationToken)
+    {
+        var running = item.Tasks?.FirstOrDefault(task => task.Status == "running");
+        var mega = running is null ? null : Bridge.Find(projectId, running.Id);
+        // No proposal of the running task: approval behaves as before (Bridge.Approve refuses what it must).
+        if (running is null || mega is null || Text(mega["id"]) != megaTaskId || Text(mega["status"]) != "READY_FOR_APPROVAL")
+            return true;
+        var size = await GoalSizeGateAsync(projectId, item, running, mega, cancellationToken).ConfigureAwait(false);
+        // The owner may have stopped or reset autonomy, or approved by hand, while the lead was answering.
+        if (!ReferenceEquals(settings, (Store["autonomy"] as JsonObject)?[projectId]) || !AutonomyActive(projectId)
+            || Truthy(settings["stopReason"]))
+            return false;
+        if (size.Proceed) return Text(mega["status"]) == "READY_FOR_APPROVAL";
+        if (size.Message is not null) AutonomyStop(projectId, settings, "GOAL_TOO_BIG");
+        return false;
     }
 
     // ==================== continueAfterStop ====================
