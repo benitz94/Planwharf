@@ -53,7 +53,7 @@ public sealed partial class MainWindow : Window
     DesktopAlerts? desktopAlerts;
     internal Action<WorkAlert>? AlertReceived { get; set; }
     JsonNode? snapshot;
-    string? projectId, threadSig, listSig, sideSig, sideMode, projectsRoot;
+    string? projectId, threadSig, splitSig, listSig, sideSig, sideMode, projectsRoot;
     bool busy, menuOpen, refreshing, closed;
     JsonArray providerStatus = new();
     readonly Dictionary<string, RepoView> repos = new();
@@ -313,6 +313,8 @@ public sealed partial class MainWindow : Window
         var good = workingNow != null || view.Status == Strings.T("Done") || view.Status == Strings.T("Goal reached");
         badgeText.Foreground = good ? Palette.Accent : Palette.Muted;
         if (badge != null) badge.Background = good ? Palette.AccentSoft : Palette.Surface2;
+        var currentSplitSig = view.Id + ":" + view.Work?.GoalSplit?.GoalId + ":" + RowOf(view.Id)?["goalSize"]?.ToJsonString() + ":" + RowOf(view.Id)?["goalSplit"]?.ToJsonString();
+        if (splitSig != currentSplitSig) { threadSig = null; splitSig = currentSplitSig; }
         RenderThread(view);
         RenderSide(view);
         if (badge != null) badge.IsVisible = badgeText.Text?.Length > 0;
@@ -430,7 +432,7 @@ public sealed partial class MainWindow : Window
     // send it back. It is not finished yet: no "Work finished", no commit or push until the checks end.
     Control WorkCard(string projectId, WorkView work, TeamView team, CardData card, string savingMode = SavingModes.Normal, bool checking = false)
     {
-        if (work.Status == "COMPLETE" && checking) return CheckingCard(work, team);
+        if (work.Status == "COMPLETE" && checking) return CheckingCard(projectId, work, team);
         var done = work.Status == "COMPLETE";
         var stopped = !done && IsStopped(work);
         var proposal = work.Status == "READY_FOR_APPROVAL";
@@ -438,6 +440,7 @@ public sealed partial class MainWindow : Window
         var heading = done ? Strings.T("Work finished") : stopped ? Strings.T("Work stopped") : proposal ? Strings.T("The lead proposes this work") : live;
         var (icon, tone, soft) = done ? ("check", Palette.Good, Palette.GoodSoft) : stopped ? ("alert", Palette.Warn, Palette.WarnSoft) : proposal ? ("lead", Palette.Lead, Palette.LeadSoft) : ("rocket", Palette.Accent, Palette.AccentSoft);
         var panel = new StackPanel { Spacing = 8, Children = { Look.Head(icon, tone, soft, heading, 17) } };
+        if (SplitPanel(projectId, work.GoalSplit) is { } splitPanel) panel.Children.Add(splitPanel);
         if (done)
         {
             // --- Line 1: What was done ---
@@ -623,9 +626,52 @@ public sealed partial class MainWindow : Window
         return megaGoal.Length > 0 ? megaGoal : PlainLines.Flat(Str(work.Row?["goal"]));
     }
 
-    Control CheckingCard(WorkView work, TeamView team)
+    Control? SplitPanel(string projectId, GoalSplitView? split)
+    {
+        if (split is null) return null;
+        var splitPanel = new StackPanel { Spacing = 6 };
+        splitPanel.Children.Add(Line(Strings.Format("Too big for one pull request: split into {0} parts", split.Parts.Count), Palette.Text, 15, FontWeight.SemiBold));
+        foreach (var (part, index) in split.Parts.Select((part, index) => (part, index)))
+        {
+            var status = part.Status switch
+            {
+                "building" => Strings.T("building"), "built" => Strings.T("built"),
+                "merged" => Strings.T("merged"), "dropped" => Strings.T("dropped"),
+                _ => Strings.T("suggested")
+            };
+            splitPanel.Children.Add(Line(Strings.Format("Part {0}: {1} · {2} · branch {3}", index + 1, part.Title, status, part.Branch), Palette.Muted, 14));
+        }
+        if (split.CanDoWhole)
+        {
+            var whole = Look.Button(Strings.T("Do it all at once"), "rocket", Look.Kind.Small);
+            Avalonia.Automation.AutomationProperties.SetName(whole, Strings.T("Do it all at once"));
+            whole.HorizontalAlignment = HorizontalAlignment.Left;
+            whole.IsEnabled = !busy;
+            whole.Click += async (_, _) =>
+            {
+                if (busy || api is null) return;
+                busy = true;
+                whole.IsEnabled = false;
+                actionError = null;
+                Render();
+                try
+                {
+                    if (!await EnsureOkAsync()) return;
+                    var updated = await api.DoWholeGoalAsync(projectId, split.GoalId, split.TaskId);
+                    if (updated?["projects"] is JsonArray) Show(updated);
+                }
+                catch (Exception error) { ShowActionError(error.Message); }
+                finally { busy = false; threadSig = null; Render(); await RefreshAsync(readOnly: false); }
+            };
+            splitPanel.Children.Add(whole);
+        }
+        return splitPanel;
+    }
+
+    Control CheckingCard(string projectId, WorkView work, TeamView team)
     {
         var panel = new StackPanel { Spacing = 8, Children = { Look.Head("lead", Palette.Lead, Palette.LeadSoft, Strings.T("Planwharf is checking the result"), 17) } };
+        if (SplitPanel(projectId, work.GoalSplit) is { } splitPanel) panel.Children.Add(splitPanel);
         var said = work.PlainSummary.Length > 0 ? work.PlainSummary : WholeWorkFallback(work);
         if (said.Length > 0) panel.Children.Add(Line(said, Palette.Text, 15));
         panel.Children.Add(Line(Strings.T("The crew finished its steps. The lead is checking whether the goal is reached; the work is finished only when it says so. Nothing to do for now."), Palette.Muted, 14));

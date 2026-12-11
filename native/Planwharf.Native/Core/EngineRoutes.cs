@@ -98,6 +98,7 @@ public static partial class EngineRoutes
         table["POST /api/orchestrator/stop"] = Stop;
         table["POST /api/orchestrator/resume"] = Resume;
         table["POST /api/orchestrator/approve"] = Approve;
+        table["POST /api/orchestrator/goal-split/whole"] = DoWholeGoal;
         table["POST /api/orchestrator/reset"] = Reset;
         table["POST /api/orchestrator/add-to-work"] = AddToWork;
         table["POST /api/orchestrator/pause"] = Pause;
@@ -358,6 +359,19 @@ public static partial class EngineRoutes
             throw new RouteFailure(400, "Invalid data.");
         var result = await services.InWriteQueueAsync(
             () => services.Orchestrator.ApproveAsync(projectId, StringOrNull(input, "megaTaskId"), cancellationToken: ct), ct).ConfigureAwait(false);
+        return WorkReply(result, services);
+    }
+
+    static async Task<EngineReply> DoWholeGoal(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken ct)
+    {
+        var input = RequireObject(ReadJson(request));
+        if (!IsString(input["projectId"], out var projectId) || !IsString(input["goalId"], out var goalId)
+            || !IsString(input["taskId"], out var taskId) || string.IsNullOrWhiteSpace(projectId)
+            || string.IsNullOrWhiteSpace(goalId) || string.IsNullOrWhiteSpace(taskId)
+            || !OnlyKeys(input, "projectId", "goalId", "taskId"))
+            throw new RouteFailure(400, "Invalid data.");
+        var result = await services.InWriteQueueAsync(
+            () => services.Orchestrator.DoWholeGoalAsync(projectId, goalId, taskId, ct), ct).ConfigureAwait(false);
         return WorkReply(result, services);
     }
 
@@ -1085,6 +1099,10 @@ public static partial class EngineRoutes
             }
 
             var storedRow = storeProjects?[proj.Id] as JsonObject;
+            if (storedRow?["goalSize"] is JsonObject goalSize && Text(goalSize["verdict"]) == GoalSplitting.TooBig)
+                copy["goalSize"] = goalSize.DeepClone();
+            if (storedRow?["goalSplit"] is JsonObject goalSplit)
+                copy["goalSplit"] = goalSplit.DeepClone();
             copy["progressAt"] = storedRow?["progressAt"]?.DeepClone();
             copy["tried"] = storedRow?["tried"] is JsonArray triedArr ? triedArr.DeepClone() : new JsonArray();
 

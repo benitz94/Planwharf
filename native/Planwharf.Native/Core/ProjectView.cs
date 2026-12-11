@@ -12,8 +12,11 @@ public sealed record ProjectItem(string Id, string Name, string Status)
 public sealed record ChatMessage(bool FromUser, string Who, string Text, DateTimeOffset At);
 public sealed record StepResult(string Role, string Model, string Summary);
 public sealed record WorkStep(string Id, string Role, string Model, string Status, string ModelId, string Title = "", string PlainLine = "", string Instruction = "");
+public sealed record GoalSplitPartView(string Title, string Status, string Branch);
+public sealed record GoalSplitView(string GoalId, string TaskId, IReadOnlyList<GoalSplitPartView> Parts, bool CanDoWhole);
 public sealed record WorkView(string Title, string Status, int Done, int Total, IReadOnlyList<WorkStep> Steps, IReadOnlyList<string> Results)
 {
+    public GoalSplitView? GoalSplit { get; init; }
     public IReadOnlyList<(string Id, string Text, string Suggestion)> OpenDecisions { get; init; } = [];
     // The project row as the server sent it, for the summary, usage and activity.
     public JsonObject? Row { get; init; }
@@ -68,6 +71,43 @@ public static class ProjectViews
 
     static string S(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : "";
     static bool B(JsonNode? node) => node is JsonValue value && value.TryGetValue<bool>(out var flag) && flag;
+
+    public static GoalSplitView? Split(JsonObject row)
+    {
+        if (row["goalSize"] is not JsonObject size || S(size["verdict"]) != GoalSplitting.TooBig
+            || size["parts"] is not JsonArray saved || saved.Count == 0) return null;
+        var goalId = S(size["goalId"]);
+        var split = row["goalSplit"] as JsonObject;
+        var overrideWhole = S(size["override"]) == "whole";
+        var mega = row["megaTask"] as JsonObject;
+        var currentTaskId = S(mega?["taskId"]);
+        if (currentTaskId.Length > 0)
+        {
+            string[] knownTasks = [S(size["taskId"]), S(split?["partTaskId"]), S(size["wholeTaskId"]), S(size["wholeSourceTaskId"])];
+            if (knownTasks.Any(id => id.Length > 0) && !knownTasks.Contains(currentTaskId, StringComparer.Ordinal))
+                return null;
+        }
+        // The assessment belongs to the original goal, even while part 1 is the running task.
+        var matchingSplit = split != null && S(split["goalId"]) == goalId;
+        if (goalId.Length == 0 || GoalSplitting.GoalId(S(row["goal"])) != goalId
+            || (!overrideWhole && !matchingSplit && !B(size["partsWritten"]))) return null;
+        var parts = saved.OfType<JsonObject>().Select((part, index) =>
+        {
+            var status = S(part["status"]);
+            if (overrideWhole) status = "dropped";
+            else if (index == 0 && matchingSplit && S(split?["partId"]) == S(part["id"]))
+                status = S(split?["stage"]) == "built" ? "built" : S(split?["stage"]) == "proposed" ? "building" : status;
+            return new GoalSplitPartView(S(part["title"]), status.Length > 0 ? status : "suggested", S(part["branch"]));
+        }).ToList();
+        var taskId = matchingSplit ? S(split?["partTaskId"]) : "";
+        if (taskId.Length == 0) taskId = S(size["taskId"]);
+        var proposedStage = matchingSplit ? S(split?["stage"]) == "proposed" : B(size["partsWritten"]);
+        var canDoWhole = !overrideWhole && proposedStage && S(mega?["status"]) == "READY_FOR_APPROVAL"
+            && !B(mega?["detached"])
+            && (row["subTasks"] as JsonArray ?? []).OfType<JsonObject>().All(sub =>
+                S(sub["status"]) == "PENDING" && (sub["attemptIds"] as JsonArray)?.Count is null or 0 && S(sub["resultId"]).Length == 0);
+        return new GoalSplitView(goalId, taskId, parts, canDoWhole);
+    }
 
     public static string StopSentence(string reason)
     {
@@ -170,7 +210,7 @@ public static class ProjectViews
             work = new WorkView(S(mega["title"]), S(mega["status"]).ToUpperInvariant(), steps.Count(step => step.Status == "done"), steps.Count, steps, results)
             {
                 OpenDecisions = (row["openDecisions"] as JsonArray ?? []).OfType<JsonObject>().Select(item => (S(item["id"]), S(item["text"]), S(item["suggestion"]))).Where(item => item.Item2.Length > 0).ToList(),
-                Row = row, Id = S(mega["id"]), CanResume = B(row["canResume"]),
+                Row = row, Id = S(mega["id"]), CanResume = B(row["canResume"]), GoalSplit = Split(row),
                 NextAction = new[] { S(mega["nextAction"]), S(row["next"]), S(row["label"]) }.FirstOrDefault(text => text.Length > 0) ?? "",
                 StartedAt = S(mega["approvedAt"]) is { Length: > 0 } approved ? approved : S(mega["createdAt"]), CompletedAt = S(mega["completedAt"]),
                 Waiting = subs.Select(sub => S(sub["status"]).ToUpperInvariant() == "PENDING" ? S(sub["waitingFor"]) : "").FirstOrDefault(text => text.Length > 0) ?? "",

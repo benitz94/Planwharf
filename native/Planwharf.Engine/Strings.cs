@@ -8,6 +8,20 @@ public static class Strings
     // Every presentation text of the app, in English. The app is English only (owner, 25 November 2026).
     static readonly HashSet<string> Keys = new(StringComparer.Ordinal)
     {
+        "Too big for one pull request: split into {0} parts",
+        "Part {0}: {1} · {2} · branch {3}",
+        "Do it all at once",
+        "building",
+        "built",
+        "merged",
+        "dropped",
+        "suggested",
+        "This split goal is no longer current. Refresh the project and try again.",
+        "A part has already started or finished. Stop and review its work, then start a new whole goal to preserve that work.",
+        "The whole-goal task cannot be created here.",
+        "The whole goal could not be restored. Save or review local changes and the saved Parts section, then retry.",
+        "The whole-goal task could not be created. Retry the same request.",
+        "The whole-goal proposal is not ready. Retry the same request.",
         "Language",
         "English",
         "Italian",
@@ -934,6 +948,28 @@ public static class Strings
     };
     // The catalog of keys, for the check that every text on screen is listed here.
     static readonly Dictionary<string, string> English = Keys.ToDictionary(key => key, key => key, StringComparer.Ordinal);
+
+    // Explicit translations for the whole-goal contract; the app's default language remains English.
+    static readonly Dictionary<string, string> Italian = new(StringComparer.Ordinal)
+    {
+        ["Too big for one pull request: split into {0} parts"] = "Troppo grande per una sola pull request: diviso in {0} parti",
+        ["Part {0}: {1} · {2} · branch {3}"] = "Parte {0}: {1} · {2} · branch {3}",
+        ["Do it all at once"] = "Fai tutto in una volta",
+        ["building"] = "in lavorazione",
+        ["built"] = "realizzata",
+        ["merged"] = "integrata",
+        ["dropped"] = "scartata",
+        ["suggested"] = "suggerita",
+        ["This split goal is no longer current. Refresh the project and try again."] = "Questa suddivisione non riguarda più l’obiettivo attuale. Aggiorna il progetto e riprova.",
+        ["A part has already started or finished. Stop and review its work, then start a new whole goal to preserve that work."] = "Una parte è già iniziata o terminata. Ferma e controlla il lavoro svolto, poi avvia un nuovo obiettivo completo per conservarlo.",
+        ["The whole-goal task cannot be created here."] = "Qui non è possibile creare l’attività per l’obiettivo completo.",
+        ["The whole goal could not be restored. Save or review local changes and the saved Parts section, then retry."] = "Non è stato possibile ripristinare l’obiettivo completo. Salva o controlla le modifiche locali e la sezione Parts salvata, poi riprova.",
+        ["The whole-goal task could not be created. Retry the same request."] = "Non è stato possibile creare l’attività per l’obiettivo completo. Riprova la stessa richiesta.",
+        ["The whole-goal proposal is not ready. Retry the same request."] = "La proposta per l’obiettivo completo non è pronta. Riprova la stessa richiesta.",
+    };
+
+    public static string T(string key, string language)
+        => language == "it" && Italian.TryGetValue(key, out var translated) ? translated : T(key);
 
     // The app speaks English only.
     public static string CurrentLanguage => "en";

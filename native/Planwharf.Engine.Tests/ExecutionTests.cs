@@ -94,6 +94,30 @@ public sealed class ExecutionTests
     static int Cancelled(ExecutionBridge b) => b.Data.Timeline.OfType<JsonObject>().Count(e => Text(e["type"]) == "MEGATASK_CANCELLED");
 
     [Fact]
+    public void WholeGoalCancelIsIdentityBoundIdempotentAndPreservesExecutionEvidence()
+    {
+        var (bridge, _, calls) = ProposedBridge();
+        var mega = bridge.Propose(ProposalItem(), ProposalJob(), [ProposalPart()]);
+        var subs = bridge.Data.SubTasks.ToJsonString();
+        Assert.Throws<InvalidOperationException>(() => bridge.CancelForWholeGoal("other", "MT-stable", "job"));
+        Assert.Throws<InvalidOperationException>(() => bridge.CancelForWholeGoal("p", "MT-stable", "old-job"));
+        var cancelled = bridge.CancelForWholeGoal("p", "MT-stable", "job");
+        Assert.Same(mega, cancelled);
+        Assert.Equal("GOAL_WHOLE", Text(cancelled["cancelledReason"]));
+        Assert.Equal(subs, bridge.Data.SubTasks.ToJsonString());
+        Assert.Same(cancelled, bridge.CancelForWholeGoal("p", "MT-stable", "job"));
+        Assert.Equal(1, Cancelled(bridge));
+        Assert.DoesNotContain("spawn", calls);
+        Assert.Throws<InvalidOperationException>(() => bridge.CancelForGoalSplit("p", "MT-stable", "job"));
+        var (active, _, _) = ProposedBridge();
+        active.Propose(ProposalItem(), ProposalJob(), [ProposalPart()]);
+        active.Data.SubTasks[0]!["attemptIds"]!.AsArray().Add("attempt-existing");
+        Assert.Throws<InvalidOperationException>(() => active.CancelForWholeGoal("p", "MT-stable", "job"));
+        Assert.Equal(0, Cancelled(active));
+        Assert.Equal("READY_FOR_APPROVAL", Text(active.Target("p", "MT-stable")["status"]));
+    }
+
+    [Fact]
     public void GoalSplitCancelKeepsHistoryAllowsDistinctReplacementAndIsIdempotent()
     {
         var n = 0;

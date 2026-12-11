@@ -143,8 +143,9 @@ public sealed partial class Orchestrator
             ["goldModel"] = string.IsNullOrEmpty(gold) ? null : gold
         };
         row["facts"] = facts.DeepClone();
-        // Starting the goal again ends a split of it (74b): the new start is judged anew.
+        // Starting the goal again ends a split or prior override (74b/74c): the new start is judged anew.
         row.Remove("goalSplit");
+        row.Remove("goalSize");
         if (!continuing) row["grillAsked"] = false;
         var sessionGrill = Store["grillPropose"]?.GetValueKind() != System.Text.Json.JsonValueKind.False
             && Text(Store["grillKind"]) != "off"
@@ -264,6 +265,8 @@ public sealed partial class Orchestrator
             // A part of a split goal (74b) works on the part's goal and on the part's own branch.
             var part = task is null ? null : GoalSplitForTask(projectId, task);
             if (part is not null) goal = Text(part["partGoal"]);
+            if (WholeGoalForTask(projectId, task, goal) is not null && !planFile.RestoreWholeGoal(folder, goal))
+                return (false, Strings.T("The whole goal could not be restored. Save or review local changes and the saved Parts section, then retry."));
             var roster = RosterRows(projectId);
             var crewSteps = (steps ?? []).OfType<JsonObject>().Select(sub =>
             {
@@ -277,7 +280,7 @@ public sealed partial class Orchestrator
                 return new PlanStep(Role: role, Model: label, Title: title);
             }).ToArray();
             var prepared = planFile.Prepare(folder, new PlanPrepareOptions(Goal: goal, Steps: crewSteps,
-                KeepWorkPlan: Options.KeepWorkPlan?.Invoke() ?? false, Branch: part is null ? null : Text(part["branch"])));
+                KeepWorkPlan: Options.KeepWorkPlan?.Invoke() ?? false, Branch: WholeGoalForTask(projectId, task, goal) is not null ? planFile.CurrentBranch(folder) : part is null ? null : Text(part["branch"])));
             if (!prepared.Ok) return (false, prepared.Reason);
             return (true, null);
         }
@@ -446,6 +449,7 @@ public sealed partial class Orchestrator
             row["subTasks"] = new JsonArray(); row["dispatch"] = new JsonArray(); row["approved"] = false;
             row["checkpoint"] = null; row["pendingAutoStart"] = null; row["resumeRequested"] = false; row["holdApproval"] = false;
             row.Remove("goalSplit");
+            row.Remove("goalSize");
             Note(projectId, "Work reset by the user. Files in the project folder were left as they are.");
             Persist();
             return new(true);
@@ -464,6 +468,18 @@ public sealed partial class Orchestrator
         if (!job.ContainsKey("timing") && task.Timing is not null) job["timing"] = task.Timing;
         if (!job.ContainsKey("source") && !string.IsNullOrEmpty(task.Source)) job["source"] = task.Source;
         var goldId = Text(job["goldModel"]?["id"]) is { Length: > 0 } stored ? stored : task.GoldModel?.Id ?? "";
+        // PrepareTask may tick before returning its new task ID. Adopt that task before proposing,
+        // so the original crew, rather than a newly selected team, is used even after a lost reply.
+        if (EntryRow(item.Id)["goalSize"] is JsonObject pending && Text(pending["override"]) == "whole"
+            && Text(pending["wholeStage"]) == "creating" && Text(pending["wholeTaskId"]).Length == 0
+            && task.Id != Text(pending["wholeSourceTaskId"]) && task.Detail == Text(pending["wholeGoal"])
+            && Text(pending["goalId"]) == GoalSplitting.GoalId(GoalSizeGoal(item)))
+        {
+            pending["wholeTaskId"] = task.Id;
+            Persist();
+        }
+        if (WholeGoalForTask(item.Id, task, GoalSizeGoal(item)) is { } whole)
+            return (whole["wholeCrew"] as JsonArray ?? []).OfType<JsonObject>().Select(member => (JsonObject)member.DeepClone()).ToList();
         // Part 1 of a split goal (74b): the crew of the replaced proposal, every build step held to the part's scope.
         if (GoalSplitForTask(item.Id, task) is { } split)
         {

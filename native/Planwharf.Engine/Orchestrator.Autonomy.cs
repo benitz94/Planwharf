@@ -113,7 +113,13 @@ public sealed partial class Orchestrator
 
     // ==================== runAutonomyStep ====================
 
-    async Task AutonomyRunStepAsync(string projectId, JsonObject row, JsonObject snapshotData, CancellationToken cancellationToken)
+    Task AutonomyRunStepAsync(string projectId, JsonObject row, JsonObject snapshotData, CancellationToken cancellationToken)
+        => _goalSizeBusy.ContainsKey(projectId) || _goalSplitBusy.ContainsKey(projectId)
+            || _wholeGoalBusy.ContainsKey(projectId)
+            ? Task.CompletedTask
+            : WithProjectGateAsync(projectId, () => AutonomyRunStepCoreAsync(projectId, row, snapshotData, cancellationToken), cancellationToken);
+
+    async Task AutonomyRunStepCoreAsync(string projectId, JsonObject row, JsonObject snapshotData, CancellationToken cancellationToken)
     {
         var settings = (Store["autonomy"] as JsonObject)?[projectId] as JsonObject;
         if (settings is null) return;
@@ -139,6 +145,11 @@ public sealed partial class Orchestrator
         var plan = await _options.ReadPlan!(cancellationToken).ConfigureAwait(false);
         var item = (plan.Projects ?? []).FirstOrDefault(p => p.Id == projectId);
         if (item is null) return;
+        if (EntryRow(projectId)["goalSize"] is JsonObject pending && Text(pending["override"]) == "whole"
+            && Text(pending["wholeStage"]) != "ready" && Text(pending["goalId"]) == GoalSplitting.GoalId(GoalSizeGoal(item))
+            && item.Tasks?.Any(task => task.Status == "running" &&
+                (task.Id == Text(pending["wholeSourceTaskId"]) || task.Id == Text(pending["wholeTaskId"]))) == true)
+            return;
         var itemJson = AutonomyItemJson(item);
         if (Text(step["type"]) == "start")
         {
@@ -172,6 +183,13 @@ public sealed partial class Orchestrator
             // Before the failure count, the worker split and its early returns (Gold, one builder).
             var target = await AutonomyPassesSizeGateAsync(projectId, item, settings, Text(step["megaTaskId"]), cancellationToken).ConfigureAwait(false);
             if (target is null) return;
+            var currentTask = item.Tasks?.FirstOrDefault(task => task.Status == "running");
+            if (WholeGoalForTask(projectId, currentTask, GoalSizeGoal(item)) is not null)
+            {
+                var result = await ApproveAsync(projectId, target, JsonValue.Create("autonomy-setting"), cancellationToken).ConfigureAwait(false);
+                if (!result.Ok) AutonomyStop(projectId, settings, "APPROVAL_REFUSED: " + result.Reason);
+                return;
+            }
             var checkpointReason = Text((row["checkpoint"] as JsonObject)?["reason"]);
             var failed = checkpointReason == "worker failure" || checkpointReason == "blocked worker";
             if (failed)

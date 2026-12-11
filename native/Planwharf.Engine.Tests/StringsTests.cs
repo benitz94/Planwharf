@@ -54,4 +54,20 @@ public sealed class StringsTests
             Assert.False(string.IsNullOrEmpty(formatted) && key.Length > 0, key);
         }
     }
+    [Fact]
+    public void Whole_goal_contract_messages_have_explicit_Italian_translations()
+    {
+        var italian = (Dictionary<string, string>)typeof(Strings).GetField("Italian", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+        Assert.NotEmpty(italian);
+        foreach (var (key, translated) in italian)
+        {
+            Assert.Contains(key, English().Keys);
+            Assert.NotEqual(key, translated);
+            Assert.Equal(translated, Strings.T(key, "it"));
+            Assert.Equal(key, Strings.T(key, "en"));
+        }
+        Assert.Equal("User-authored goal", Strings.T("User-authored goal", "it"));
+        Assert.Equal("en", Strings.CurrentLanguage);
+    }
+
 }
