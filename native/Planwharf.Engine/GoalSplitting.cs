@@ -7,7 +7,7 @@ namespace Planwharf.Engine;
 
 public sealed record SizeEvidence(int Areas, int Files, int Steps, int Cases, IReadOnlyList<string> Documents);
 public sealed record GoalPart(int Number, string Id, string Title, string Detail,
-    IReadOnlyList<string> Scope, IReadOnlyList<int> DependsOn, string Branch, string Status = "suggested");
+    IReadOnlyList<string> Scope, IReadOnlyList<int> DependsOn, string Branch, string Status = "suggested", string Commit = "");
 public sealed record SizeAssessment(string GoalId, string Verdict, string Why, SizeEvidence Evidence,
     string AssessedAt, IReadOnlyList<GoalPart> Parts);
 public sealed record AssessInput(string Name, string Goal, IReadOnlyList<string> Files, JsonArray Documents,
@@ -18,6 +18,7 @@ public sealed record AssessResult(SizeAssessment? Assessment, string Problem) { 
 public static class GoalSplitting
 {
     public const string Fits = "fits", TooBig = "too-big";
+    public static string PartGoal(GoalPart part) => part.Title + ": " + part.Detail;
     public const int MinParts = 2, MaxParts = 6;
     public const int AreasThreshold = 3, FilesThreshold = 20, StepsThreshold = 10, CasesThreshold = 15;
     public const int MaxTitle = 100, MaxDetail = 600, MaxWhy = 300, MaxScope = 30, MaxPath = 200, MaxCount = 10000;

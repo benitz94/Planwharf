@@ -9,7 +9,10 @@ namespace Planwharf.Engine;
 public sealed partial class Orchestrator
 {
     // Proceed false with no message means "wait": launch nothing, say nothing, ask again later.
-    internal sealed record GoalSizeDecision(bool Proceed, string? Message);
+    // Replacement: the goal was split (74b) and this proposal replaces the one the caller asked about; approve it
+    // instead. StopReason is what autonomy records when it must stop.
+    internal sealed record GoalSizeDecision(bool Proceed, string? Message, string? Replacement = null,
+        string StopReason = "GOAL_TOO_BIG");
 
     const int GoalSizeVersion = 1;
     const int GoalSizeScanLimit = 4000;
@@ -25,18 +28,44 @@ public sealed partial class Orchestrator
         var proceed = new GoalSizeDecision(true, null);
         var wait = new GoalSizeDecision(false, null);
         if (Text(task.Raw?["kind"]) == "research") return proceed;
-        // A detached or already approved MegaTask is not a new launch of this goal.
-        if (mega is not null && (Truthy(mega["detached"]) || Text(mega["status"]) != "READY_FOR_APPROVAL")) return proceed;
         var folder = ProjectWorkspace.LinkedWorkspace(item.Folder);
         var goal = GoalSizeGoal(item);
         var goalId = GoalSplitting.GoalId(goal);
+        // 74b: a recorded part goal is not judged again; a split that stopped half way goes on from its stage.
+        if (GoalSplitRecord(projectId) is { } split && folder is not null)
+        {
+            GoalSplitTrackBuilt(projectId);
+            if (GoalSplitIsPart(split, task))
+            {
+                GoalSplitAdopt(projectId, split, task, mega);
+                return proceed;
+            }
+            if (Text(split["parentTaskId"]) == task.Id && Text(split["goalId"]) == goalId && mega is not null
+                && Text(mega["id"]) == Text(split["parentMegaTaskId"]))
+                return await GoalSplitConvertAsync(projectId, task, mega, folder, goal, goalId, Text(split["message"]),
+                    cancellationToken).ConfigureAwait(false);
+        }
+        // A detached or already approved MegaTask is not a new launch of this goal.
+        if (mega is not null && (Truthy(mega["detached"]) || Text(mega["status"]) != "READY_FOR_APPROVAL")) return proceed;
         if (folder is null || goalId.Length == 0) return proceed;
+        if (GoalSplitRecord(projectId) is { } done && Text(done["goalId"]) == goalId && GoalSplitStarted(done))
+        {
+            // Never split the same goal twice: another task for it waits until the owner starts the goal again.
+            var held = $"This goal was already split into parts; part 1 is \"{Text(done["partTitle"])}\". " +
+                "Planwharf does not split it again or start other work for it. Start the goal again to have it judged anew.";
+            NoteOnce(projectId, "goal-split-again:" + goalId + ":" + task.Id, held);
+            Persist();
+            return new(false, held, StopReason: "GOAL_ALREADY_SPLIT");
+        }
 
         var row = EntryRow(projectId);
         if (row["goalSize"] is JsonObject saved && GoalSizeMatches(saved, goalId, task.Id))
         {
             if (Text(saved["verdict"]) != GoalSplitting.TooBig) return proceed;
             var again = Text(saved["message"]);
+            if (mega is not null && Truthy(saved["partsWritten"]))
+                return await GoalSplitConvertAsync(projectId, task, mega, folder, goal, goalId, again, cancellationToken)
+                    .ConfigureAwait(false);
             NoteOnce(projectId, "goal-too-big:" + goalId, again);
             return new(false, again);
         }
@@ -51,6 +80,7 @@ public sealed partial class Orchestrator
 
         // One judgement at a time per project: autonomy does not hold the project gate that Approve holds.
         if (!_goalSizeBusy.TryAdd(projectId, 0)) return wait;
+        GoalSizeDecision decided;
         try
         {
             var (assessment, problem) = await GoalSizeAskAsync(projectId, item, task, mega, folder, goal, goalId, lead,
@@ -59,9 +89,15 @@ public sealed partial class Orchestrator
             if (IsShuttingDown || !await GoalSizeCurrentAsync(projectId, task, mega, folder, goalId, cancellationToken)
                     .ConfigureAwait(false))
                 return wait;
-            return GoalSizeRecord(projectId, task, mega, folder, goal, goalId, assessment, problem);
+            decided = GoalSizeRecord(projectId, task, mega, folder, goal, goalId, assessment, problem);
         }
         finally { _goalSizeBusy.TryRemove(projectId, out _); }
+        // 74b: suggestions saved safely, so part 1 replaces the whole goal. The 74a stop remains for anything else.
+        var record = EntryRow(projectId)["goalSize"] as JsonObject;
+        if (!decided.Proceed && mega is not null && Truthy(record?["partsWritten"]))
+            return await GoalSplitConvertAsync(projectId, task, mega, folder, goal, goalId, decided.Message ?? "", cancellationToken)
+                .ConfigureAwait(false);
+        return decided;
     }
 
     static string GoalSizeGoal(NotebookProject item) => item.Revisions?.LastOrDefault()?.Direction?.Trim() ?? "";
@@ -187,7 +223,8 @@ public sealed partial class Orchestrator
         if (assessment is null)
             NoteOnce(projectId, "size-unjudged:" + goalId,
                 $"Planwharf could not judge the size of this goal ({problem}); it goes on as one piece.");
-        if (message is not null) NoteOnce(projectId, "goal-too-big:" + goalId, message);
+        // With saved parts and a proposal, the split (74b) writes its own note; the 74a note is for a real stop.
+        if (message is not null && !(written && mega is not null)) NoteOnce(projectId, "goal-too-big:" + goalId, message);
         Persist();
         return new(!tooBig, message);
     }
@@ -229,5 +266,271 @@ public sealed partial class Orchestrator
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { /* skip what cannot be read */ }
         }
         return found;
+    }
+
+    // ==================== 74b: part 1 replaces the whole goal ====================
+    // The row's "goalSplit" record is the durable state of one split. Its stage moves only forward:
+    // preparing (record saved) -> prepared (part 1 branch and plan.md) -> cancelled (whole-goal proposal ended)
+    // -> tasked (notebook task for part 1) -> proposed (its MegaTask) -> built (finished with a commit).
+    // Every stage is persisted before the next starts, under the project gate, so a repeated approval, a tick,
+    // a restart or a failure between stages resumes the same split and never splits or launches twice.
+
+    const int GoalSplitVersion = 1;
+    readonly ConcurrentDictionary<string, byte> _goalSplitBusy = new(StringComparer.Ordinal);
+
+    PlanFile GoalSplitPlanFile() => _options.WorkPlan ?? new PlanFile(null);
+
+    JsonObject? GoalSplitRecord(string projectId)
+        => EntryRow(projectId)["goalSplit"] is JsonObject record && record["version"]?.ToJsonString() == "1" ? record : null;
+
+    // Beyond "prepared" the whole-goal proposal is gone: the goal counts as split.
+    static bool GoalSplitStarted(JsonObject record) => Text(record["stage"]) is "cancelled" or "tasked" or "proposed" or "built";
+
+    // The part task: its recorded ID, or, before the ID came back, the new task carrying the part's exact detail.
+    static bool GoalSplitIsPart(JsonObject record, NotebookTask task)
+        => Text(record["partTaskId"]) is { Length: > 0 } id ? id == task.Id
+            : Text(record["stage"]) == "cancelled" && task.Id != Text(record["parentTaskId"]) && task.Detail == Text(record["partDetail"]);
+
+    // The split record whose part task this is, else null.
+    JsonObject? GoalSplitForTask(string projectId, NotebookTask task)
+        => GoalSplitRecord(projectId) is { } record && GoalSplitIsPart(record, task) ? record : null;
+
+    // The split record whose replacement proposal this MegaTask is, else null.
+    JsonObject? GoalSplitForMega(string projectId, string megaTaskId)
+        => GoalSplitRecord(projectId) is { } record && megaTaskId.Length > 0 && Text(record["replacementMegaTaskId"]) == megaTaskId
+            ? record : null;
+
+    // A replaced proposal names its replacement, so a caller holding the old ID is told which one to approve.
+    string? GoalSplitReplacementFor(string projectId, string? megaTaskId)
+        => GoalSplitRecord(projectId) is { } record && !string.IsNullOrEmpty(megaTaskId) && Text(record["parentMegaTaskId"]) == megaTaskId
+            && Text(record["replacementMegaTaskId"]) is { Length: > 0 } replacement ? replacement : null;
+
+    // Paths a part may change: inside one of the part's scope entries (a file or a folder).
+    internal static JsonArray GoalSplitScope(JsonArray? files, IReadOnlyList<string> partScope)
+    {
+        static string Clean(string path) => path.Replace('\\', '/').Trim().TrimEnd('/');
+        bool Inside(string file) => partScope.Select(Clean).Any(scope => scope.Length > 0
+            && (Clean(file) == scope || Clean(file).StartsWith(scope + "/", StringComparison.Ordinal)));
+        var kept = (files ?? []).Select(node => Text(node)).Where(file => file.Length > 0 && Inside(file)).Distinct().ToList();
+        return new JsonArray([.. (kept.Count > 0 ? kept : partScope).Select(path => (JsonNode?)JsonValue.Create(path))]);
+    }
+
+    async Task<GoalSizeDecision> GoalSplitConvertAsync(string projectId, NotebookTask task, JsonObject mega, string folder,
+        string goal, string goalId, string stopMessage, CancellationToken cancellationToken)
+        => await WithProjectGateAsync(projectId, async () =>
+        {
+            if (!_goalSplitBusy.TryAdd(projectId, 0)) return new GoalSizeDecision(false, null);
+            try
+            {
+                return await GoalSplitStepsAsync(projectId, task, mega, folder, goal, goalId, stopMessage, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            finally { _goalSplitBusy.TryRemove(projectId, out _); }
+        }, cancellationToken).ConfigureAwait(false);
+
+    async Task<GoalSizeDecision> GoalSplitStepsAsync(string projectId, NotebookTask task, JsonObject mega, string folder,
+        string goal, string goalId, string stopMessage, CancellationToken cancellationToken)
+    {
+        var row = EntryRow(projectId);
+        GoalSizeDecision Fail(string reason)
+        {
+            var text = (stopMessage.Length > 0 ? stopMessage + "\n" : "") + "Part 1 could not start: " + reason;
+            NoteOnce(projectId, "goal-split-failed:" + goalId + ":" + reason, text);
+            Persist();
+            return new(false, text);
+        }
+        // Read again inside the gate: another approval or tick may have moved the work on while this one waited.
+        var (item, running) = await WorkFindAsync(projectId, cancellationToken).ConfigureAwait(false);
+        if (item is null || running is null || GoalSplitting.GoalId(GoalSizeGoal(item)) != goalId
+            || ProjectWorkspace.LinkedWorkspace(item.Folder) != folder)
+            return new(false, null);
+        var record = GoalSplitRecord(projectId);
+        // The part task may already exist (made just before a failure or restart): carry on from the stage below.
+        var partRunning = record is not null && Text(record["parentTaskId"]) == task.Id && GoalSplitIsPart(record, running);
+        if (!partRunning && running.Id != task.Id) return new(false, null);
+        if (record is null || Text(record["goalId"]) != goalId || Text(record["parentTaskId"]) != task.Id)
+        {
+            var current = Bridge.Find(projectId, task.Id);
+            if (current is null || Text(current["id"]) != Text(mega["id"]) || Text(current["status"]) != "READY_FOR_APPROVAL"
+                || Truthy(current["detached"]))
+                return new(false, null);
+            if (_options.PrepareTask is null) return Fail("Planwharf cannot create the task for part 1 here.");
+            SizeAssessment? saved;
+            try { saved = PlanFile.ParseParts(PlanFile.Parse(PlanFile.Read(folder)).PartsText); }
+            catch (Exception error) when (error is ArgumentException or InvalidOperationException) { saved = null; }
+            if (saved is null || saved.GoalId != goalId || saved.Parts.Count == 0)
+                return Fail("the saved parts in .planwharf/plan.md no longer match this goal.");
+            var part = saved.Parts[0];
+            var gold = task.Raw?["goldModel"] as JsonObject is { } rawGold ? (JsonObject)rawGold.DeepClone()
+                : task.GoldModel is { } typed ? new JsonObject { ["id"] = typed.Id, ["label"] = typed.Label, ["provider"] = typed.Provider } : null;
+            var detail = $"{part.Title}\n\n{part.Detail}\n\nScope: {string.Join(", ", part.Scope)}\n\n" +
+                $"Part {part.Number} of {saved.Parts.Count} of a goal too big for one pull request (part {part.Id}, branch {part.Branch}). " +
+                "Change only what this part needs; the other parts come later, each in its own pull request.";
+            record = new JsonObject
+            {
+                ["version"] = GoalSplitVersion, ["goalId"] = goalId, ["goal"] = goal,
+                ["parentTaskId"] = task.Id, ["parentMegaTaskId"] = Text(mega["id"]),
+                ["partId"] = part.Id, ["partNumber"] = part.Number, ["partCount"] = saved.Parts.Count,
+                ["partTitle"] = part.Title, ["partGoal"] = GoalSplitting.PartGoal(part), ["partDetail"] = detail,
+                ["branch"] = part.Branch, ["folder"] = folder,
+                ["scope"] = new JsonArray([.. part.Scope.Select(path => (JsonNode?)JsonValue.Create(path))]),
+                ["crew"] = GoalSplitCrew(projectId, mega, part, detail), ["goldModel"] = gold,
+                ["message"] = stopMessage, ["stage"] = "preparing", ["at"] = _now()
+            };
+            row["goalSplit"] = record;
+            Persist();
+        }
+        var stage = Text(record["stage"]);
+        if (stage == "preparing")
+        {
+            PlanPrepareResult prepared;
+            try { prepared = GoalSplitPlanFile().PrepareFirstPart(folder, goal, Text(record["partId"])); }
+            catch (Exception error) when (error is InvalidOperationException or ArgumentException or IOException or UnauthorizedAccessException)
+            { prepared = new(false, Reason: error.Message); }
+            if (!prepared.Ok)
+            {
+                // Nothing was cancelled or created: the next approval may try again from the start.
+                row.Remove("goalSplit");
+                return Fail(prepared.Reason ?? "the branch for part 1 could not be prepared.");
+            }
+            record["stage"] = stage = "prepared";
+            Persist();
+        }
+        if (stage == "prepared")
+        {
+            try
+            {
+                Bridge.CancelForGoalSplit(projectId, Text(record["parentMegaTaskId"]), task.Id,
+                    $"Part 1 of {record["partCount"]?.ToString()}: {Text(record["partTitle"])}.");
+            }
+            catch (InvalidOperationException error) { return Fail(error.Message); }
+            // The row no longer points at the cancelled proposal, so preparing the part task does not cancel it again.
+            if (Text(row["megaTaskId"]) == Text(record["parentMegaTaskId"])) row["megaTaskId"] = null;
+            record["stage"] = stage = "cancelled";
+            Persist();
+        }
+        if (stage == "cancelled")
+        {
+            if (partRunning) record["partTaskId"] = running.Id;
+            else
+            {
+                if (_options.PrepareTask is null) return Fail("Planwharf cannot create the task for part 1 here.");
+                JsonObject made;
+                try
+                {
+                    made = await _options.PrepareTask(new OrchestratorLeadQuestions.TaskPreparationRequest(projectId,
+                        Text(record["partDetail"]), () => !IsShuttingDown, record["goldModel"]?.DeepClone() as JsonObject),
+                        cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception error) when (error is InvalidOperationException or ArgumentException or IOException)
+                { made = new JsonObject { ["ok"] = false, ["reason"] = error.Message }; }
+                var madeId = Text(made["task"]?["id"]);
+                if (!Truthy(made["ok"]) || madeId.Length == 0)
+                    return Fail("the task for part 1 could not be created: " + (Text(made["reason"]) is { Length: > 0 } why ? why : "unknown reason"));
+                record["partTaskId"] = madeId;
+            }
+            record["stage"] = stage = "tasked";
+            Persist();
+        }
+        if (stage == "tasked")
+        {
+            // A tick proposes it exactly as any job: Propose(item, job, DispatchPartsFor(item, job)).
+            await TickAsync(projectId, cancellationToken).ConfigureAwait(false);
+            var replacement = Bridge.Find(projectId, Text(record["partTaskId"]));
+            if (replacement is null)
+                return Fail("no proposal for part 1 was made" + (Text(row["doing"]) is { Length: > 0 } doing ? ": " + doing : "."));
+            record["replacementMegaTaskId"] = Text(replacement["id"]);
+            record["stage"] = stage = "proposed";
+            Note(projectId, $"Too big for one pull request: split into {record["partCount"]?.ToString()} parts. " +
+                $"Part 1, \"{Text(record["partTitle"])}\", replaces the whole goal on branch {Text(record["branch"])}: Build, then Verify. " +
+                "The other parts wait; nothing else starts.");
+            Persist();
+        }
+        var proposal = Text(record["replacementMegaTaskId"]);
+        return proposal.Length > 0 ? new(true, null, Replacement: proposal) : new(false, null);
+    }
+
+    // The part task or its proposal appeared without being recorded (a lost reply, a restart): record them now,
+    // so the split is not made again and part 1 can be tracked to built.
+    void GoalSplitAdopt(string projectId, JsonObject record, NotebookTask task, JsonObject? mega)
+    {
+        var changed = false;
+        if (Text(record["partTaskId"]).Length == 0) { record["partTaskId"] = task.Id; changed = true; }
+        if (Text(record["stage"]) == "cancelled") { record["stage"] = "tasked"; changed = true; }
+        if (Text(record["stage"]) == "tasked" && mega is not null && Text(mega["taskId"]) == task.Id)
+        {
+            record["replacementMegaTaskId"] = Text(mega["id"]);
+            record["stage"] = "proposed";
+            changed = true;
+        }
+        if (changed) Persist();
+    }
+
+    // Part 1 keeps the crew the owner saw: the first builder builds the part (within its scope), every other step
+    // (Verify, review) keeps its model and role. Gold is forced again when the part is dispatched.
+    JsonArray GoalSplitCrew(string projectId, JsonObject mega, GoalPart part, string detail)
+    {
+        var subs = (Store["execution"]?["subTasks"] as JsonArray ?? []).OfType<JsonObject>()
+            .Where(sub => Text(sub["megaTaskId"]) == Text(mega["id"])).ToList();
+        static bool Builds(JsonObject sub) => Text(sub["type"]) is "" or "IMPLEMENTATION"
+            && !Text(sub["title"]).StartsWith("Verify the work independently", StringComparison.Ordinal);
+        var builder = subs.FirstOrDefault(Builds);
+        if (builder is null) return [];
+        var scope = new JsonArray([.. part.Scope.Select(path => (JsonNode?)JsonValue.Create(path))]);
+        var crew = new JsonArray((JsonNode)new JsonObject
+        {
+            ["modelId"] = Text(builder["assignedModelId"]), ["slice"] = part.Title, ["detail"] = detail,
+            ["type"] = "IMPLEMENTATION", ["scope"] = scope, ["size"] = builder["size"]?.DeepClone()
+        });
+        foreach (var other in subs.Where(sub => !Builds(sub)))
+            crew.Add((JsonNode)new JsonObject
+            {
+                ["modelId"] = Text(other["assignedModelId"]), ["slice"] = Text(other["title"]),
+                ["detail"] = Text(other["detail"]) is { Length: > 0 } text ? text : Text(other["title"]),
+                ["type"] = Text(other["type"]) is { Length: > 0 } type ? type : "IMPLEMENTATION",
+                ["dependsOn"] = new JsonArray(Enumerable.Range(0, crew.Count).Select(index => (JsonNode?)JsonValue.Create(index)).ToArray())
+            });
+        return crew;
+    }
+
+    // Part 1 counts as built only when its MegaTask completed (every step, Verify included) and left a real
+    // commit on the part branch. The parent goal stays open and part 2 does not start (74d).
+    internal bool GoalSplitTrackBuilt(string projectId)
+    {
+        if (GoalSplitRecord(projectId) is not { } record || Text(record["stage"]) != "proposed") return false;
+        var megaId = Text(record["replacementMegaTaskId"]);
+        var mega = (Store["execution"]?["megaTasks"] as JsonArray ?? []).OfType<JsonObject>()
+            .FirstOrDefault(candidate => Text(candidate["id"]) == megaId && Text(candidate["projectId"]) == projectId);
+        if (mega is null || Text(mega["status"]) != "COMPLETE") return false;
+        var subs = (Store["execution"]?["subTasks"] as JsonArray ?? []).OfType<JsonObject>()
+            .Where(sub => Text(sub["megaTaskId"]) == megaId).ToList();
+        if (subs.Count == 0 || subs.Any(sub => Text(sub["status"]) != "COMPLETE")) return false;
+        var folder = Text(record["folder"]);
+        var partId = Text(record["partId"]);
+        var planFile = GoalSplitPlanFile();
+        string commit, branch;
+        try { commit = planFile.CommitNote(folder); branch = planFile.CurrentBranch(folder); }
+        catch (Exception error) when (error is InvalidOperationException or IOException or UnauthorizedAccessException)
+        { commit = ""; branch = ""; }
+        if (!System.Text.RegularExpressions.Regex.IsMatch(commit, @"\A[0-9a-fA-F]{7,40}\z") || branch != Text(record["branch"]))
+        {
+            NoteOnce(projectId, "goal-part-uncommitted:" + partId,
+                $"Part 1 finished, but no new commit was found on {Text(record["branch"])}; it is not marked built.");
+            Persist();
+            return false;
+        }
+        if (!planFile.UpdatePartStatus(folder, Text(record["goal"]), partId, "built", commit))
+        {
+            NoteOnce(projectId, "goal-part-unsaved:" + partId, "Part 1 finished, but .planwharf/plan.md could not record it as built.");
+            Persist();
+            return false;
+        }
+        record["stage"] = "built";
+        record["commit"] = commit;
+        record["builtAt"] = _now();
+        Note(projectId, $"Part 1, \"{Text(record["partTitle"])}\", is built at {commit}. The goal is not finished: " +
+            "the next part does not start until part 1 is merged.");
+        Persist();
+        return true;
     }
 }

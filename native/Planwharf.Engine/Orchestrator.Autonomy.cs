@@ -121,8 +121,20 @@ public sealed partial class Orchestrator
             .FirstOrDefault(e => Text(e["projectId"]) == projectId);
         var alerts = supervisorEntry?["alerts"] as JsonArray ?? new JsonArray();
         var nowMs = AutonomyParseTimeMs(_now());
+        GoalSplitTrackBuilt(projectId);
         var step = Autonomy.NextStep(Text(Store["mode"]), _sessionId, settings, row, alerts, nowMs);
         if (Text(step["type"]) == "none") return;
+        // 74b: part 1 of a split goal finished. The goal is not reached and part 2 is not started here (74d).
+        if (Text(step["type"]) is "evaluate" or "continue" && GoalSplitForMega(projectId, Text(step["megaTaskId"])) is { } part
+            && Text(Bridge.Target(projectId, Text(step["megaTaskId"]))["status"]) == "COMPLETE")
+        {
+            var built = Text(part["stage"]) == "built";
+            Note(projectId, built
+                ? $"Part 1 of the split goal is built at {Text(part["commit"])}. Planwharf stops here until part 1 is merged."
+                : "Part 1 of the split goal finished without a recorded commit. Planwharf stops here; nothing else starts.");
+            AutonomyStop(projectId, settings, built ? "GOAL_PART_BUILT" : "GOAL_PART_NOT_BUILT");
+            return;
+        }
         if (Text(step["type"]) == "limit") { AutonomyStop(projectId, settings, Text(step["reason"])); return; }
         var plan = await _options.ReadPlan!(cancellationToken).ConfigureAwait(false);
         var item = (plan.Projects ?? []).FirstOrDefault(p => p.Id == projectId);
@@ -158,8 +170,8 @@ public sealed partial class Orchestrator
         if (Text(step["type"]) == "approve")
         {
             // Before the failure count, the worker split and its early returns (Gold, one builder).
-            if (!await AutonomyPassesSizeGateAsync(projectId, item, settings, Text(step["megaTaskId"]), cancellationToken).ConfigureAwait(false))
-                return;
+            var target = await AutonomyPassesSizeGateAsync(projectId, item, settings, Text(step["megaTaskId"]), cancellationToken).ConfigureAwait(false);
+            if (target is null) return;
             var checkpointReason = Text((row["checkpoint"] as JsonObject)?["reason"]);
             var failed = checkpointReason == "worker failure" || checkpointReason == "blocked worker";
             if (failed)
@@ -176,10 +188,12 @@ public sealed partial class Orchestrator
                 }
             }
             else settings["failed"] = 0;
-            var megaTaskId = Text(step["megaTaskId"]);
+            // After a split (74b) the target is part 1's proposal, not the cancelled one the step named.
+            var megaTaskId = target;
             if (!failed)
             {
                 var approved = settings["approved"] as JsonArray ?? new JsonArray();
+                if (megaTaskId != Text(step["megaTaskId"])) approved.Add((JsonNode)JsonValue.Create(Text(step["megaTaskId"])));
                 approved.Add((JsonNode)JsonValue.Create(megaTaskId));
                 settings["approved"] = approved;
             }
@@ -249,24 +263,31 @@ public sealed partial class Orchestrator
         }), null, cancellationToken).ConfigureAwait(false);
     }
 
-    // False: do not approve now. An oversized goal also stops autonomy, so later ticks do nothing; a wait
-    // leaves the settings as they are and the next tick comes back.
-    async Task<bool> AutonomyPassesSizeGateAsync(string projectId, NotebookProject item, JsonObject settings,
+    // The MegaTask to approve, or null: do not approve now. An oversized goal that could not be split also stops
+    // autonomy, so later ticks do nothing; a wait leaves the settings as they are and the next tick comes back.
+    // A split goal (74b) returns part 1's proposal, approved through the same checks as any other.
+    async Task<string?> AutonomyPassesSizeGateAsync(string projectId, NotebookProject item, JsonObject settings,
         string megaTaskId, CancellationToken cancellationToken)
     {
         var running = item.Tasks?.FirstOrDefault(task => task.Status == "running");
         var mega = running is null ? null : Bridge.Find(projectId, running.Id);
         // No proposal of the running task: approval behaves as before (Bridge.Approve refuses what it must).
-        if (running is null || mega is null || Text(mega["id"]) != megaTaskId || Text(mega["status"]) != "READY_FOR_APPROVAL")
-            return true;
+        if (running is null || mega is null || Text(mega["id"]) != megaTaskId
+            || (Text(mega["status"]) != "READY_FOR_APPROVAL" && Text(GoalSplitRecord(projectId)?["parentMegaTaskId"]) != megaTaskId))
+            return megaTaskId;
         var size = await GoalSizeGateAsync(projectId, item, running, mega, cancellationToken).ConfigureAwait(false);
         // The owner may have stopped or reset autonomy, or approved by hand, while the lead was answering.
         if (!ReferenceEquals(settings, (Store["autonomy"] as JsonObject)?[projectId]) || !AutonomyActive(projectId)
             || Truthy(settings["stopReason"]))
-            return false;
-        if (size.Proceed) return Text(mega["status"]) == "READY_FOR_APPROVAL";
-        if (size.Message is not null) AutonomyStop(projectId, settings, "GOAL_TOO_BIG");
-        return false;
+            return null;
+        if (size.Proceed)
+        {
+            var target = size.Replacement ?? megaTaskId;
+            try { return Text(Bridge.Target(projectId, target)["status"]) == "READY_FOR_APPROVAL" ? target : null; }
+            catch (InvalidOperationException) { return null; }
+        }
+        if (size.Message is not null) AutonomyStop(projectId, settings, size.StopReason);
+        return null;
     }
 
     // ==================== continueAfterStop ====================
@@ -537,7 +558,10 @@ public sealed partial class Orchestrator
         var asks = (Store["asks"] as JsonArray ?? []).OfType<JsonObject>();
         var said = asks.FirstOrDefault(a => Text(a["projectId"]) == projectId && !Truthy(a["diagnostic"]) && Text(a["answer"])?.Trim().Length > 0)?["answer"] as JsonValue;
         var saidText = said?.TryGetValue<string>(out var sv) == true ? sv?.Trim() ?? "" : "";
-        var goal = AutonomyGoal(item);
+        // Part 1 of a split goal (74b) is planned as its own goal, inside its own scope.
+        var splitPart = GoalSplitForMega(projectId, megaTaskId);
+        var partScope = (splitPart?["scope"] as JsonArray ?? []).Select(node => Text(node)).Where(path => path.Length > 0).ToList();
+        var goal = splitPart is null ? AutonomyGoal(item) : Text(splitPart["partGoal"]);
         var folderPath = ProjectWorkspace.LinkedWorkspace(Text(item["project"]?["folder"]));
         var files = folderPath is not null ? AutonomyProjectFiles(folderPath) : new JsonArray();
         var documents = folderPath is not null && _options.FileSystem is not null
@@ -618,6 +642,7 @@ public sealed partial class Orchestrator
             if (part["size"] is not null) p["size"] = part["size"]?.DeepClone();
             if (part["line"] is not null) p["leadLine"] = part["line"]?.DeepClone();
             if (several && part["files"] is JsonArray scope) p["scope"] = scope.DeepClone();
+            if (partScope.Count > 0) p["scope"] = GoalSplitScope(part["files"] as JsonArray, partScope);
             parts.Add(p);
         }
         parts.Add(new JsonObject

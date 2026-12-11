@@ -339,6 +339,15 @@ that the goal in `plan.md` is this goal (`WriteParts`). The `WithWorkContextAsyn
   (`LIMITS.MaxMegaTasks`) still apply. After the last part merges, the original goal counts as
   reached only if every part is merged.
 
+### 74b: implemented first-part contracts and coverage
+
+- `PlanFile.PrepareFirstPart(folder, parentGoal, partId)` requires the saved assessment and first part to match the current plan. It calls `Prepare` with the part branch, keeps the parent goal and all suggested parts as metadata, and records the part as `building`. A stale goal, unsafe transition, unavailable refreshed base or write failure refuses preparation. `UpdatePartStatus` is idempotent for a matching transition and accepts `built` only with the actual completion commit after Build and Verify; it does not mark the parent goal done.
+- `ExecutionBridge.CancelForGoalSplit(projectId, megaTaskId, expectedTaskId, detail)` cancels only the matching unstarted proposal. It retains history, writes one keyed `MEGATASK_CANCELLED` event, and leaves creation of the distinct replacement to `Propose`. It rejects foreign, stale, approved, attempted and already cancelled proposals.
+- `Orchestrator.GoalSplitting` persists the conversion stages and routes approval to the replacement MegaTask. The notebook task receives part 1's title, detail and scope. Dispatch uses the bounded scope, retains the assigned model IDs and provider/CLI metadata, and schedules Build before the ordinary Verify slice. The recorded part identity bypasses another size assessment while ordinary approval and eligibility checks still apply. Repeated approval or ticks resume the saved stage instead of launching another split. Unsafe saving or preparation stops before any worker launch.
+- Portable tests in `GoalSplittingTests`, `PlanFileTests`, `ExecutionTests` and `OrchestratorGoalSplittingTests` cover saved identity, legacy and CRLF plans, preparation and status failures, cancellation retries and isolation, manual and autonomous conversion, model assignments including Gold, Build-before-Verify order, restart and concurrent calls. The exact integration results and remaining limits are in [74b validation](74b-validation.md).
+
+74c's card/override and 74d's merge-driven continuation remain incomplete.
+
 ## Comparison
 
 No parity cases: nothing is ported, and no ported function changes its result. `Autonomy.NamedDocuments`

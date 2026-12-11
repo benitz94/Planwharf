@@ -6,6 +6,210 @@ namespace Planwharf.Engine.Tests;
 
 public class PlanFileTests
 {
+    static FakeGit PartGit(string branch, Action? beforeSwitch = null, bool failSwitch = false, bool offline = false)
+    {
+        var current = "feat/parent";
+        return new(command =>
+        {
+            if (command == "switch --no-track -c " + branch + " origin/main" || command == "switch -c " + branch)
+            {
+                beforeSwitch?.Invoke();
+                if (failSwitch) return new(false, Stderr: "fixture switch failure");
+                current = branch;
+                return new(true);
+            }
+            return command switch
+            {
+                "rev-parse --is-inside-work-tree" => new(true, "true"),
+                "status --porcelain" => new(true),
+                "fetch origin" => new(!offline),
+                "symbolic-ref --short refs/remotes/origin/HEAD" => new(true, "origin/main"),
+                "rev-parse origin/main" or "rev-parse HEAD" => new(true, "abcdef0123456789"),
+                "merge-base --is-ancestor abcdef0123456789 HEAD" => new(true),
+                "branch --show-current" => new(true, current),
+                _ => new(false)
+            };
+        });
+    }
+
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    public void First_part_preparation_and_completion_preserve_parent_evidence_and_unrelated_text(string newline)
+    {
+        var folder = Folder();
+        try
+        {
+            var parent = "Ship goal\nKeep the original assessment";
+            var assessment = Suggested(parent);
+            var part = assessment.Parts[0];
+            var git = PartGit(part.Branch);
+            var file = new PlanFile(git);
+            file.WritePlan(folder, new(parent, "old base", "feat/parent",
+                [new(Label: "Build (explicit:model)", Done: true, Commit: "1234567"), new(Label: "Verify (other:model)")], "Previous evidence"));
+            Assert.True(file.WriteParts(folder, parent, assessment));
+            var original = PlanFile.Read(folder).Replace("  Detail: Build engine", "  Detail: Build engine\n  Owner field: keep me", StringComparison.Ordinal)
+                .Replace("1. Engine\n", "1. Engine\n  Future field: keep before ID\n", StringComparison.Ordinal)
+                .Replace("## Rules", "## Owner section\n\nUntouched text\n\n## Rules", StringComparison.Ordinal)
+                .Replace("\n", newline, StringComparison.Ordinal);
+            File.WriteAllText(PlanFile.PlanPath(folder), original);
+            var prepared = file.PrepareFirstPart(folder, parent, part.Id);
+            Assert.True(prepared.Ok, prepared.Reason);
+            Assert.Contains("switch --no-track -c " + part.Branch + " origin/main", git.Calls);
+            var building = PlanFile.Read(folder);
+            var parsed = PlanFile.Parse(building);
+            Assert.Equal(GoalSplitting.PartGoal(part), parsed.Goal);
+            Assert.Equal("origin/main abcdef0", parsed.Base);
+            Assert.Equal(part.Branch, parsed.Branch);
+            Assert.Equal(PlanFile.Parse(original).Steps, parsed.Steps);
+            Assert.Equal("Previous evidence", parsed.Done);
+            Assert.Contains("Original goal: ", building);
+            Assert.Contains("  Owner field: keep me" + newline, building);
+            Assert.Contains("  Future field: keep before ID" + newline, building);
+            Assert.Contains("## Owner section" + newline + newline + "Untouched text", building);
+            var saved = PlanFile.ParseParts(parsed.PartsText)!;
+            Assert.Equal(assessment.GoalId, saved.GoalId);
+            Assert.Equal(assessment.Why, saved.Why);
+            Assert.Equal(assessment.AssessedAt, saved.AssessedAt);
+            Assert.Equal(PlanFile.RenderParts(assessment with { Parts = [part with { Status = "building" }, assessment.Parts[1]] }), PlanFile.RenderParts(saved));
+            Assert.Equal("building", saved.Parts[0].Status);
+            Assert.Equal(assessment.Parts[1].Status, saved.Parts[1].Status);
+            Assert.Equal(assessment.Parts[1].Scope, saved.Parts[1].Scope);
+            var calls = git.Calls.Count;
+            Assert.True(new PlanFile(git).PrepareFirstPart(folder, parent, part.Id).Ok);
+            Assert.Equal(calls, git.Calls.Count);
+            Assert.Equal(building, PlanFile.Read(folder));
+            Assert.True(file.UpdatePartStatus(folder, parent, part.Id, "building"));
+            Assert.False(file.UpdatePartStatus(folder, parent, part.Id, "built", "not committed"));
+            Assert.True(file.UpdatePartStatus(folder, parent, part.Id, "built", "fedcba0123456789"));
+            var built = PlanFile.Read(folder);
+            Assert.Equal(building.Replace("  Status: building", "  Status: built", StringComparison.Ordinal)
+                .Replace("  Detail: Build engine", "  Detail: Build engine" + newline + "  Commit: fedcba0123456789", StringComparison.Ordinal), built);
+            var completed = PlanFile.ParseParts(PlanFile.Parse(built).PartsText)!.Parts[0];
+            Assert.Equal("built", completed.Status);
+            Assert.Equal("fedcba0123456789", completed.Commit);
+            Assert.True(file.UpdatePartStatus(folder, parent, part.Id, "built", completed.Commit));
+            Assert.True(new PlanFile(git).PrepareFirstPart(folder, parent, part.Id).Ok);
+            Assert.False(file.UpdatePartStatus(folder, parent, part.Id, "building"));
+            Assert.False(file.UpdatePartStatus(folder, parent, part.Id, "built", "1234567"));
+            Assert.Equal(built, PlanFile.Read(folder));
+            Assert.False(Directory.Exists(Path.Combine(folder, ".planwharf", "done")));
+            if (newline == "\r\n") Assert.DoesNotContain("\n", built.Replace("\r\n", "", StringComparison.Ordinal));
+        }
+        finally { Remove(folder); }
+    }
+
+    [Fact]
+    public void First_part_refuses_legacy_stale_parent_and_nonfirst_part_without_git_or_writes()
+    {
+        var folder = Folder();
+        try
+        {
+            var assessment = Suggested("goal");
+            var git = PartGit(assessment.Parts[0].Branch);
+            var file = new PlanFile(git);
+            Assert.False(file.PrepareFirstPart(folder, "goal", assessment.Parts[0].Id).Ok);
+            file.WritePlan(folder, new("goal"));
+            var legacy = PlanFile.Read(folder);
+            Assert.False(file.PrepareFirstPart(folder, "goal", assessment.Parts[0].Id).Ok);
+            Assert.Equal(legacy, PlanFile.Read(folder));
+            Assert.True(file.WriteParts(folder, "goal", assessment));
+            var before = PlanFile.Read(folder);
+            Assert.False(file.PrepareFirstPart(folder, "different goal", assessment.Parts[0].Id).Ok);
+            Assert.False(file.PrepareFirstPart(folder, "goal", assessment.Parts[1].Id).Ok);
+            Assert.False(file.UpdatePartStatus(folder, "goal", assessment.Parts[0].Id, "built", "abcdef0"));
+            Assert.Equal(before, PlanFile.Read(folder));
+            Assert.Empty(git.Calls);
+        }
+        finally { Remove(folder); }
+    }
+
+    [Theory]
+    [InlineData("switch")]
+    [InlineData("write")]
+    [InlineData("stale")]
+    [InlineData("offline")]
+    public void First_part_preparation_failures_do_not_persist_building(string failure)
+    {
+        var folder = Folder();
+        try
+        {
+            var assessment = Suggested("goal");
+            var part = assessment.Parts[0];
+            var git = PartGit(part.Branch, beforeSwitch: () =>
+            {
+                if (failure == "stale") File.AppendAllText(PlanFile.PlanPath(folder), "Owner edit\n");
+            }, failSwitch: failure == "switch", offline: failure == "offline");
+            var file = new PlanFile(git, replacePartPlan: failure == "write" ? (_, _) => throw new IOException("fixture write failure") : null);
+            file.WritePlan(folder, new("goal"));
+            Assert.True(file.WriteParts(folder, "goal", assessment));
+            var before = PlanFile.Read(folder);
+            var result = file.PrepareFirstPart(folder, "goal", part.Id);
+            Assert.False(result.Ok);
+            Assert.NotEmpty(result.Reason!);
+            if (failure == "offline") Assert.Contains("refreshed remote base", result.Reason);
+            Assert.Equal(failure == "stale" ? before + "Owner edit\n" : before, PlanFile.Read(folder));
+            Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(PlanFile.PlanPath(folder))!, "*.tmp"));
+        }
+        finally { Remove(folder); }
+    }
+
+    [Fact]
+    public async Task Concurrent_first_part_preparation_only_prepares_once()
+    {
+        var folder = Folder();
+        try
+        {
+            var assessment = Suggested("goal");
+            var part = assessment.Parts[0];
+            var git = PartGit(part.Branch);
+            var file = new PlanFile(git);
+            file.WritePlan(folder, new("goal"));
+            Assert.True(file.WriteParts(folder, "goal", assessment));
+            var results = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => Task.Run(() =>
+                new PlanFile(git).PrepareFirstPart(folder, "goal", part.Id))));
+            Assert.All(results, result => Assert.True(result.Ok, result.Reason));
+            Assert.Single(git.Calls, command => command.StartsWith("switch ", StringComparison.Ordinal));
+            Assert.Single(git.Calls, command => command == "fetch origin");
+        }
+        finally { Remove(folder); }
+    }
+
+    [Fact]
+    public void Status_updates_refuse_stale_goal_foreign_parts_and_write_failure()
+    {
+        var folder = Folder();
+        var otherFolder = Folder();
+        try
+        {
+            var assessment = Suggested("goal");
+            var part = assessment.Parts[0];
+            var git = PartGit(part.Branch);
+            var file = new PlanFile(git);
+            file.WritePlan(folder, new("goal"));
+            file.WritePlan(otherFolder, new("another project"));
+            var otherBefore = PlanFile.Read(otherFolder);
+            Assert.True(file.WriteParts(folder, "goal", assessment));
+            Assert.True(file.PrepareFirstPart(folder, "goal", part.Id).Ok);
+            var before = PlanFile.Read(folder);
+            Assert.False(file.UpdatePartStatus(otherFolder, "goal", part.Id, "built", "abcdef0"));
+            Assert.Equal(otherBefore, PlanFile.Read(otherFolder));
+            Assert.False(file.UpdatePartStatus(folder, "stale parent", part.Id, "built", "abcdef0"));
+            Assert.False(file.UpdatePartStatus(folder, "goal", assessment.Parts[1].Id, "built", "abcdef0"));
+            Assert.False(file.UpdatePartStatus(folder, "goal", part.Id, "merged", "abcdef0"));
+            var failing = new PlanFile(git, replacePartPlan: (_, _) => throw new IOException("fixture write failure"));
+            Assert.False(failing.UpdatePartStatus(folder, "goal", part.Id, "built", "abcdef0"));
+            Assert.Equal(before, PlanFile.Read(folder));
+            Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(PlanFile.PlanPath(folder))!, "*.tmp"));
+            File.WriteAllText(PlanFile.PlanPath(folder), before.Replace(GoalSplitting.PartGoal(part), "Changed goal", StringComparison.Ordinal));
+            var stale = PlanFile.Read(folder);
+            Assert.False(file.UpdatePartStatus(folder, "goal", part.Id, "built", "abcdef0"));
+            Assert.False(file.PrepareFirstPart(folder, "goal", part.Id).Ok);
+            Assert.Equal(stale, PlanFile.Read(folder));
+        }
+        finally { Remove(folder); Remove(otherFolder); }
+    }
+
     static SizeAssessment Suggested(string goal) => new(GoalSplitting.GoalId(goal), GoalSplitting.TooBig, "Several areas",
         new SizeEvidence(3, 20, 2, 4, ["docs/work.md"]), "2026-12-11T12:00:00.000Z",
         [new(1, GoalSplitting.GoalId(goal) + "-p1", "Engine", "Build engine", ["native/Engine.cs"], [], "feat/goal-part-1"),
@@ -121,10 +325,10 @@ public class PlanFileTests
             return reply(command);
         }
     }
-    static string Folder() => Directory.CreateTempSubdirectory("pw-plan-test-").FullName;
+    static string Folder() => ProjectWorkspace.LinkedWorkspace(Directory.CreateTempSubdirectory("pw-plan-test-").FullName)!;
     static void Remove(string folder)
     {
-        Assert.StartsWith(Path.GetTempPath(), folder, StringComparison.OrdinalIgnoreCase);
+        Assert.True(ProjectWorkspace.Within(ProjectWorkspace.LinkedWorkspace(Path.GetTempPath())!, folder));
         foreach (var file in Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories)) File.SetAttributes(file, FileAttributes.Normal);
         Directory.Delete(folder, true);
     }
