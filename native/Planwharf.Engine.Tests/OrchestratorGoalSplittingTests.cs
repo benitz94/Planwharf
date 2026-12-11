@@ -1050,4 +1050,29 @@ public sealed class OrchestratorGoalSplittingTests
         Assert.Equal(["engine/size.cs"], ((JsonArray)f.Subs(part)[0]["scope"]!).Select(Text));
         Assert.Equal(1, f.Events("MEGATASK_CANCELLED", original));
     }
+
+    [Fact]
+    public async Task Gold_with_separate_verifier_keeps_gold_for_build_and_verifier_for_verify()
+    {
+        using var f = new Fixture(canSplit: true);
+        const string goldBuilder = "codex:gpt-6-luna";
+        f.Projects["a"] = ("Build a page", Fixture.Job("job-a", new JsonObject
+        {
+            ["goldModel"] = new JsonObject { ["id"] = goldBuilder, ["provider"] = "codex", ["cli"] = "gpt-6-luna" },
+            ["proposedSubTasks"] = new JsonArray(
+                new JsonObject { ["title"] = "Build whole goal", ["detail"] = "Build it.", ["assignedModelId"] = goldBuilder },
+                new JsonObject { ["title"] = OrchestratorJobBuilding.VerifySliceTitle, ["detail"] = OrchestratorJobBuilding.VerifySliceTitle, ["assignedModelId"] = Gold, ["dependsOn"] = new JsonArray(0) })
+        }));
+
+        var (_, part) = await SplitByApprovalAsync(f);
+
+        Assert.Equal(goldBuilder, Text(Assert.Single(f.Prepared).GoldModel?["id"]));
+        var subs = f.Subs(part);
+        var build = Assert.Single(subs, sub => !Text(sub["title"]).StartsWith("Verify", StringComparison.Ordinal));
+        var verify = Assert.Single(subs, sub => Text(sub["title"]).StartsWith(OrchestratorJobBuilding.VerifySliceTitle, StringComparison.Ordinal));
+        Assert.Equal(goldBuilder, Text(build["assignedModelId"]));
+        Assert.Equal(goldBuilder, Text(build["goldModel"]?["id"]));
+        Assert.Equal(Gold, Text(verify["assignedModelId"]));
+        Assert.Equal("codex", Text(Assert.Single(f.Spawned)["worker"]?["provider"]));
+    }
 }

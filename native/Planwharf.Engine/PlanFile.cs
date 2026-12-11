@@ -337,7 +337,7 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
         var section = Regex.Match(text, @"(?m)^## Parts\r?\n[\s\S]*?(?=^## |\z)");
         var block = Regex.Matches(section.Value, @"(?m)^\d+\. [^\r\n]+\r?\n[\s\S]*?(?=^\d+\. |\z)")
             .FirstOrDefault(candidate => Regex.IsMatch(candidate.Value, @"(?m)^  Id: " + Regex.Escape(partId) + @"\r?$"));
-        if (block is null) throw new IOException("The saved part is missing.");
+        if (block is null) throw new IOException(Strings.T("The saved part is missing."));
         var updated = Regex.Replace(block.Value, @"(?m)^  Status: [^\r\n]*", _ => "  Status: " + status);
         if (commit.Length > 0)
         {

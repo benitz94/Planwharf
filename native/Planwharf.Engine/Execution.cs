@@ -771,15 +771,15 @@ public sealed partial class ExecutionBridge
     {
         var mega = Target(projectId, megaTaskId);
         if (expectedTaskId is not null && Execution.Text(mega["taskId"]) != expectedTaskId)
-            throw new InvalidOperationException("The proposal is for a different goal than the one being split.");
+            throw new InvalidOperationException(Strings.T("The proposal is for a different goal than the one being split."));
         if (Execution.Text(mega["status"]) == "CANCELLED")
         {
             if (Execution.Text(mega["cancelledReason"]) == "GOAL_SPLIT") return mega;
-            throw new InvalidOperationException("Only a proposal that has not started can be replaced by a goal split.");
+            throw new InvalidOperationException(Strings.T("Only a proposal that has not started can be replaced by a goal split."));
         }
         if (Execution.Text(mega["status"]) != "READY_FOR_APPROVAL" || Execution.Truthy(mega["approvedAt"]) ||
             Execution.Truthy(mega["approvedMegaTaskId"]) || Execution.Truthy(mega["completedAt"]))
-            throw new InvalidOperationException("Only a proposal that has not started can be replaced by a goal split.");
+            throw new InvalidOperationException(Strings.T("Only a proposal that has not started can be replaced by a goal split."));
         if (SubTasks(mega).Any(sub => Execution.Text(sub["status"]) != "PENDING" || (sub["attemptIds"] as JsonArray)?.Count > 0 ||
                 Execution.Truthy(sub["resultId"])) ||
             Data.Results.OfType<JsonObject>().Any(r => Execution.Text(r["megaTaskId"]) == megaTaskId))
