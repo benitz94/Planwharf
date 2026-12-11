@@ -75,6 +75,17 @@ Use `Directory.CreateTempSubdirectory` or an isolated fake workspace for every c
 
 For **this specification task**, only this sheet and its work records (`docs/NEXT-WORK.md`, `docs/BUILT-WITH-PLANWHARF.md`, `.planwharf/plan.md`). Future implementation may change only the native engine, native route/UI and corresponding tests named in the Port table, with a new focused prerequisite component/test file if justified. Do not edit the JavaScript engine, add dependencies, alter unrelated model/tool discovery, expand the legacy UI, or write runtime data as part of this sheet.
 
+## Review decisions (11 December 2026)
+
+The sheet is approved with these decisions. Where they differ from the text above, they win.
+
+1. **Two builds, in this order.** Job 73a builds the tool check before the crew starts (sections "Tool prerequisites before launch" and cases 1 to 5). Job 73b builds the honest test outcomes (section "Truthful build/test outcomes" and cases 6 to 8). Each is its own branch and pull request.
+2. **Only a missing or too old tool blocks.** An unreadable, malformed or unsupported manifest, a probe error or a scan that hit its budget is shown as one warning line, and the crew still starts. The owner wants no manual steps that are not needed.
+3. **Versions: keep it small.** Check the version only for the .NET SDK (from `global.json`, or the highest `TargetFramework` major) and for an explicit `engines.node` in `package.json`. For Python, Rust and Go, check only that the tool is there.
+4. **Scan depth.** The project root and at most three folder levels below it, with the exclusions listed above.
+5. **Install commands.** Ubuntu/Debian with `apt`, Windows with `winget`, macOS with `brew`, each from a small tested table. Everywhere else, the vendor's download page. Planwharf never runs the command itself.
+6. **Providers without exit codes: confirmed.** A test reported as passed without a recorded exit code is "reported, not observed": the card says so neutrally, never "Tests passed", and it does not block the goal. A clear could-not-run signal (exit 127, "command not found", "not executed", `NOT_RUN`) always blocks the goal and shows "Tests did not run" in orange.
+
 ## Hand over
 
 Hand this sheet to the integration worker for work-record updates and independent review. Mark the sheet done and implementation pending review, not job 73 implemented. Do not launch providers for validation, commit, push or merge from this slice.
