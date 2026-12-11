@@ -278,7 +278,7 @@ public sealed partial class MainWindow : Window
         try
         {
             Show(await api.SnapshotAsync(readOnly, projectId));
-            if (sideMode == "pulls" && pullPayload?["fixing"] is JsonArray { Count: > 0 } && ticks % 4 == 0) _ = LoadPullsAsync(false);
+            if (sideMode == "pulls" && pullPayload?["fixing"] is JsonArray { Count: > 0 } && ticks % 2 == 0) _ = LoadPullsAsync(false);
         }
         catch (Exception error) { hint.Text = Strings.T("Planwharf is not answering: ") + error.Message; }
         finally { refreshing = false; }
@@ -970,7 +970,10 @@ public sealed partial class MainWindow : Window
             if (live is { Activity.Length: > 0 }) card.Children.Add(Explain(Strings.T("Now: ") + live.Activity));
             else if (pr.FixText.Length > 0) card.Children.Add(Explain(pr.FixText));
         }
-        else if (pr.FixStatus == "fixed") card.Children.Add(Line(Strings.T("Planwharf fixed this in the background.") + (pr.FixText.Length > 0 ? " " + pr.FixText : ""), Palette.Accent, 14));
+        else if (pr.FixStatus is "published" or "fixed") card.Children.Add(Line(Strings.T("Planwharf published a fix to the pull request branch.") + (pr.FixText.Length > 0 ? " " + pr.FixText : ""), Palette.Accent, 14));
+        else if (pr.FixStatus == "no-change") card.Children.Add(Line(Strings.T("No code changes were needed.") + (pr.FixText.Length > 0 ? " " + pr.FixText : ""), Palette.Muted, 14));
+        else if (pr.FixStatus == "stopped") card.Children.Add(Line(Strings.T("The fix was stopped.") + (pr.FixText.Length > 0 ? " " + pr.FixText : ""), Palette.Warn, 14));
+        else if (pr.FixStatus == "push-refused") card.Children.Add(Line(Strings.T("GitHub refused the fix push; the local work is saved.") + (pr.FixText.Length > 0 ? " " + pr.FixText : ""), Palette.Danger, 14));
         else if (pr.FixStatus == "failed") card.Children.Add(Line(pr.FixText.Length > 0 ? pr.FixText : Strings.T("The fix failed."), Palette.Danger, 14));
         if (pr.Work != null)
         {

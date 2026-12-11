@@ -57,6 +57,8 @@ public static partial class EngineRoutes
         var projectId = StringOrNull(input, "projectId");
         var number = input is not null && JsInteger(input["number"], out var parsed) ? parsed : 0;
         var result = await services.Orchestrator.FixPullRequestAsync(projectId, number).ConfigureAwait(false);
+        // A 200 means the background request was accepted (or is already active). Completion and
+        // publication arrive later through GET /api/prs; they are not the result of this request.
         return Ok(result, result["ok"]?.GetValue<bool>() == true ? 200 : 409);
     }
 

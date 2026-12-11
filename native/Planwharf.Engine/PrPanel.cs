@@ -349,6 +349,17 @@ public static class PrPanel
             if (TryInteger(item["number"], out var number) && number == pr.Number) { live = item; break; }
         var red = pr.Checks.OfType<JsonObject>().Any(check => Text(check["state"]) is "red" or "cancelled");
         var result = fix is null ? "" : Text(fix["result"]);
+        // Keep publication distinct from a successful run that had nothing to publish.
+        // Older notebooks used "fixed" for a pushed fix; retain that interpretation.
+        var outcome = result switch
+        {
+            "published" or "fixed" => "published",
+            "no-change" or "no_change" => "no-change",
+            "stopped" => "stopped",
+            "push-refused" or "push_refused" or "refused" => "push-refused",
+            "failed" or "worker-failed" or "worker_failed" => "failed",
+            _ => ""
+        };
         var fixText = live is not null && Truthy(live["text"]) ? Text(live["text"]) : fix is not null && Truthy(fix["text"]) ? Text(fix["text"]) : "";
         return new JsonObject
         {
@@ -357,8 +368,8 @@ public static class PrPanel
             ["conflicts"] = pr.Conflicts, ["checks"] = pr.Checks,
             ["durationMs"] = pr.DurationMs is long duration ? JsonNumber(duration) : JsonNull(),
             ["byPlanwharf"] = own, ["work"] = own ? WorkFor(pr, works) : JsonNull(),
-            ["fixed"] = fix is not null && result == "fixed", ["neededFix"] = fix is not null,
-            ["fixStatus"] = live is not null ? JsonValue.Create("running") : result == "fixed" ? JsonValue.Create("fixed") : result == "failed" ? JsonValue.Create("failed") : JsonNull(),
+            ["fixed"] = fix is not null && outcome == "published", ["neededFix"] = fix is not null,
+            ["fixStatus"] = live is not null ? JsonValue.Create("running") : outcome.Length > 0 ? JsonValue.Create(outcome) : JsonNull(),
             ["fixText"] = fixText,
             ["fixProgress"] = live is null ? JsonNull() : new JsonObject
             {

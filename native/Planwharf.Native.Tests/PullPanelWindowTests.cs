@@ -65,7 +65,7 @@ public class PullPanelWindowTests
 
             Click(window, "Merged");
             Assert.True(Has(window, "#8 Fix the legend"));
-            Assert.True(Has(window, "Planwharf fixed this in the background."));
+            Assert.True(Has(window, "Planwharf published a fix to the pull request branch."));
             Assert.False(Has(window, "Add the chart"));
             Assert.False(Has(window, "Fix in the background"));
 
@@ -138,6 +138,34 @@ public class PullPanelWindowTests
             window.UpdateLayout();
             Assert.True(Has(window, "API rate limit exceeded"));
             Assert.False(Has(window, "Fix in the background"));
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void The_panel_distinguishes_no_change_stop_and_a_refused_push_with_recovery_details()
+    {
+        var window = new MainWindow("test") { Height = 1000, Width = 1200 };
+        var recoveryText = "Commit saved locally at " + Path.Combine("recovery", "pr-3") + ".";
+        window.Show();
+        try
+        {
+            window.Show(SampleState.Working());
+            window.OpenSide("pulls");
+            window.ShowPullRequests(JsonNode.Parse("""
+            { "ok": true, "state": "open", "author": "all", "summary": { "merged": 0, "failedChecks": [] },
+              "items": [
+                { "number": 1, "title": "No change", "state": "open", "fixStatus": "no-change", "fixText": "No code changes were needed." },
+                { "number": 2, "title": "Stopped", "state": "open", "fixStatus": "stopped", "fixText": "Stopped before publication." },
+                { "number": 3, "title": "Refused", "state": "open", "fixStatus": "push-refused", "fixText": __RECOVERY_TEXT__ }
+              ] }
+            """.Replace("__RECOVERY_TEXT__", JsonValue.Create(recoveryText).ToJsonString(), StringComparison.Ordinal))!);
+            window.UpdateLayout();
+            Assert.True(Has(window, "No code changes were needed."));
+            Assert.True(Has(window, "The fix was stopped."));
+            Assert.True(Has(window, "GitHub refused the fix push; the local work is saved."));
+            Assert.True(Has(window, recoveryText));
+            Assert.False(Has(window, "Planwharf published a fix"));
         }
         finally { window.Close(); }
     }

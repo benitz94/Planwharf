@@ -60,6 +60,7 @@ public sealed class OrchestratorPullRequestsTests
         string mergeable = "MERGEABLE",
         JsonArray? checks = null) => new()
     {
+        ["headRepository"] = "owner/repo",
         ["headRefName"] = branch,
         ["baseRefName"] = baseBranch,
         ["mergeable"] = mergeable,
@@ -72,6 +73,137 @@ public sealed class OrchestratorPullRequestsTests
 
     static JsonObject CmdFail(string stderr = "failed", int status = 1)
         => new() { ["status"] = status, ["stdout"] = "", ["stderr"] = stderr };
+
+    static void CompleteWorker(JsonObject info, string status = "COMPLETE", int exitCode = 0)
+    {
+        var resultPath = Text(info["structuredResultPath"]);
+        var exitPath = Text(info["exitPath"]);
+        var model = (JsonObject)info["worker"]!;
+        Directory.CreateDirectory(Path.GetDirectoryName(resultPath)!);
+        File.WriteAllText(resultPath, new JsonObject
+        {
+            ["resultId"] = Text(info["resultId"]), ["attemptId"] = Text(info["attemptId"]),
+            ["subTaskId"] = Text(info["subTaskId"]), ["megaTaskId"] = Text(info["megaTaskId"]),
+            ["status"] = status, ["summary"] = "Fixture worker completed.",
+            ["filesChanged"] = new JsonArray(), ["tests"] = new JsonArray(),
+            ["blockers"] = new JsonArray(), ["nextAction"] = "Review the fixture."
+        }.ToJsonString());
+        File.WriteAllText(exitPath, new JsonObject
+        {
+            ["attemptId"] = Text(info["attemptId"]), ["provider"] = Text(model["provider"]),
+            ["model"] = Text(model["cli"]), ["exitCode"] = exitCode
+        }.ToJsonString());
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("malformed")]
+    [InlineData("nonzero")]
+    [InlineData("failed")]
+    [InlineData("wrong-attempt")]
+    [InlineData("wrong-provider")]
+    [InlineData("wrong-model")]
+    [InlineData("wrong-result")]
+    public async Task Worker_completion_must_be_validated_before_publication(string outcome)
+    {
+        var pushes = 0;
+        using var world = new Harness(
+            spawnWorker: info =>
+            {
+                var exitPath = Text(info["exitPath"]);
+                var resultPath = Text(info["structuredResultPath"]);
+                Directory.CreateDirectory(Path.GetDirectoryName(exitPath)!);
+                if (outcome != "missing")
+                {
+                    var worker = (JsonObject)info["worker"]!;
+                    var exit = new JsonObject
+                    {
+                        ["attemptId"] = outcome == "wrong-attempt" ? "another" : Text(info["attemptId"]),
+                        ["provider"] = outcome == "wrong-provider" ? "another" : Text(worker["provider"]),
+                        ["model"] = outcome == "wrong-model" ? "another" : Text(worker["cli"]),
+                        ["exitCode"] = outcome == "nonzero" ? 1 : 0
+                    };
+                    File.WriteAllText(exitPath, outcome == "malformed" ? "{" : exit.ToJsonString());
+                    var result = new JsonObject
+                    {
+                        ["resultId"] = outcome == "wrong-result" ? "another" : Text(info["resultId"]),
+                        ["attemptId"] = Text(info["attemptId"]),
+                        ["subTaskId"] = Text(info["subTaskId"]),
+                        ["megaTaskId"] = Text(info["megaTaskId"]),
+                        ["status"] = outcome == "failed" ? "FAILED" : "COMPLETE",
+                        ["summary"] = "Fixture worker finished.",
+                        ["filesChanged"] = new JsonArray(), ["tests"] = new JsonArray(),
+                        ["blockers"] = new JsonArray(), ["nextAction"] = "Review the fixture."
+                    };
+                    File.WriteAllText(resultPath, result.ToJsonString());
+                }
+                return new JsonObject { ["pid"] = 321 };
+            },
+            isProcessAlive: _ => false,
+            runCommand: (cmd, args, _) =>
+            {
+                if (cmd == "gh" && args.Count > 1 && args[0] == "pr" && args[1] == "view")
+                    return Task.FromResult(CmdOk(OpenPrView(checks: new JsonArray(
+                        new JsonObject { ["name"] = "ci", ["conclusion"] = "FAILURE" })).ToJsonString()));
+                if (cmd == "git" && args.Contains("push")) Interlocked.Increment(ref pushes);
+                if (cmd == "git" && args.Contains("rev-parse")) return Task.FromResult(CmdOk("advanced\n"));
+                return Task.FromResult(CmdOk());
+            });
+
+        Assert.True((await world.Orchestra.FixPullRequestAsync("alpha", 60))["started"]!.GetValue<bool>());
+        var context = await SettleAsync(world.Orchestra, "alpha");
+        Assert.Equal(0, pushes);
+        Assert.Equal("failed", Text(context["fixes"]![0]!["result"]));
+        var reason = Text(context["fixes"]![0]!["text"]);
+        Assert.Contains(outcome switch
+        {
+            "missing" => "missing worker exit record",
+            "malformed" => "malformed worker exit record",
+            "nonzero" => "nonzero worker exit",
+            "failed" => "worker result FAILED",
+            _ => "uncorrelated or invalid worker completion"
+        }, reason);
+    }
+
+    [Fact]
+    public async Task Stop_during_result_inspection_blocks_later_push()
+    {
+        var checking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pushes = 0;
+        var headReads = 0;
+        using var world = new Harness(
+            spawnWorker: info =>
+            {
+                CompleteWorker(info);
+                return new JsonObject { ["pid"] = 332 };
+            },
+            isProcessAlive: _ => false,
+            runCommand: async (cmd, args, _) =>
+            {
+                if (cmd == "gh" && args.Count > 1 && args[0] == "pr" && args[1] == "view")
+                    return CmdOk(OpenPrView(checks: new JsonArray(
+                        new JsonObject { ["name"] = "ci", ["conclusion"] = "FAILURE" })).ToJsonString());
+                if (cmd == "git" && args.FirstOrDefault() == "status")
+                {
+                    checking.TrySetResult();
+                    await release.Task;
+                    return CmdOk();
+                }
+                if (cmd == "git" && args.FirstOrDefault() == "push") Interlocked.Increment(ref pushes);
+                if (cmd == "git" && args.FirstOrDefault() == "rev-parse")
+                    return CmdOk(Interlocked.Increment(ref headReads) == 1 ? "before\n" : "after\n");
+                return CmdOk();
+            });
+
+        Assert.True((await world.Orchestra.FixPullRequestAsync("alpha", 61))["started"]!.GetValue<bool>());
+        await checking.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(world.Orchestra.StopPullRequestFix("alpha", 61)["ok"]!.GetValue<bool>());
+        release.TrySetResult();
+        var context = await SettleAsync(world.Orchestra, "alpha");
+        Assert.Equal(0, pushes);
+        Assert.Equal("stopped", Text(context["fixes"]![0]!["result"]));
+    }
 
     sealed class Harness : IDisposable
     {
@@ -102,7 +234,10 @@ public sealed class OrchestratorPullRequestsTests
                 ]))),
                 Attempts = AttemptEngine.Create(Path.Combine(Dir, "attempts")),
                 Models = models ?? new JsonArray(Model("builder", "Builder", "codex", "premium", cli: "gpt-builder")),
-                RunCommand = runCommand,
+                RunCommand = runCommand is null ? null : (cmd, args, opts) =>
+                    cmd == "git" && args.Count > 1 && args[0] == "remote" && args[1] == "get-url"
+                        ? Task.FromResult(CmdOk("https://github.com/owner/repo.git"))
+                        : runCommand(cmd, args, opts),
                 SpawnWorker = spawnWorker,
                 IsProcessAlive = isProcessAlive,
                 KillWorker = killWorker,
@@ -315,7 +450,7 @@ public sealed class OrchestratorPullRequestsTests
         var completed = TimelineEvents(world.Orchestra, "alpha").Last(e => Text(e["type"]) is "PR_FIX_COMPLETED" or "PR_FIX_FAILED");
         Assert.Equal("PR_FIX_COMPLETED", Text(completed["type"]));
         Assert.Contains("Ran again the check GitHub had cancelled (no free machine, not a fault in the code): build (macos-latest, osx-x64). Nothing in the code needed changing.", Text(completed["summary"]));
-        Assert.Equal("fixed", Text(ctx["fixes"]![0]!["result"]));
+        Assert.Equal("no-change", Text(ctx["fixes"]![0]!["result"]));
 
         allowRerun = false;
         Assert.True((await world.Orchestra.FixPullRequestAsync("alpha", 219))["started"]!.GetValue<bool>());
@@ -337,9 +472,7 @@ public sealed class OrchestratorPullRequestsTests
                 if (spawnMode == "no-pid") return new JsonObject { ["pid"] = 0 };
                 if (spawnMode == "write-exit")
                 {
-                    var exitPath = Text(info["exitPath"]);
-                    Directory.CreateDirectory(Path.GetDirectoryName(exitPath)!);
-                    File.WriteAllText(exitPath, "{}");
+                    CompleteWorker(info);
                 }
                 return new JsonObject { ["pid"] = 9 };
             },
@@ -367,11 +500,12 @@ public sealed class OrchestratorPullRequestsTests
         alive = false;
         Assert.True((await world.Orchestra.FixPullRequestAsync("alpha", 11))["started"]!.GetValue<bool>());
         var stoppedEarly = await SettleAsync(world.Orchestra, "alpha");
-        Assert.Equal("Pull request #11 was not fixed: GPT-6 Luna stopped before it finished. Nothing was pushed.", Text(stoppedEarly["fixes"]![1]!["text"]));
+        Assert.Contains("missing worker exit record", Text(stoppedEarly["fixes"]![1]!["text"]));
 
         spawnMode = "write-exit";
         Assert.True((await world.Orchestra.FixPullRequestAsync("alpha", 12))["started"]!.GetValue<bool>());
         var unchanged = await SettleAsync(world.Orchestra, "alpha");
+        Assert.Equal("failed", Text(unchanged["fixes"]![2]!["result"]));
         Assert.Equal("Pull request #12 was not fixed: GPT-6 Luna changed nothing, and ci/circleci still fails.", Text(unchanged["fixes"]![2]!["text"]));
     }
 
@@ -397,8 +531,7 @@ public sealed class OrchestratorPullRequestsTests
                 File.WriteAllText(logPath, id == "fable"
                     ? "claude CLI failed (provider): Fable 5.2 requires usage credits. Switch to another model, or manage usage credits at https://claude.ai/settings/usage, to continue.\n"
                     : "resolved\n");
-                Directory.CreateDirectory(Path.GetDirectoryName(exitPath)!);
-                File.WriteAllText(exitPath, """{"exitCode":0}""");
+                CompleteWorker(info, id == "fable" ? "FAILED" : "COMPLETE", id == "fable" ? 1 : 0);
                 if (id != "fable") head = "def";
                 return new JsonObject { ["pid"] = 4000 + launched.Count };
             },
@@ -442,8 +575,7 @@ public sealed class OrchestratorPullRequestsTests
                 var exitPath = Text(info["exitPath"]);
                 Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
                 File.WriteAllText(logPath, "claude CLI failed (provider): Fable 5.2 requires usage credits.\n");
-                Directory.CreateDirectory(Path.GetDirectoryName(exitPath)!);
-                File.WriteAllText(exitPath, """{"exitCode":1}""");
+                CompleteWorker(info, "FAILED", 1);
                 return new JsonObject { ["pid"] = 4100 };
             },
             isProcessAlive: _ => false,
@@ -738,7 +870,11 @@ public sealed class OrchestratorPullRequestsTests
                 {
                     var cwd = Text(opts?["cwd"]);
                     if (cmd == "gh")
-                        return CmdOk(OpenPrView(checks: new JsonArray(new JsonObject { ["name"] = "ci", ["conclusion"] = "FAILURE" })).ToJsonString());
+                    {
+                        var view = OpenPrView(checks: new JsonArray(new JsonObject { ["name"] = "ci", ["conclusion"] = "FAILURE" }));
+                        view["headRepository"] = cwd == leftFolder ? leftRemote : rightRemote;
+                        return CmdOk(view.ToJsonString());
+                    }
                     var real = await RunRealGitCommandAsync(cwd, cmd, [.. args]);
                     return new JsonObject { ["status"] = real.Status, ["stdout"] = real.Stdout, ["stderr"] = real.Stderr };
                 },
@@ -758,9 +894,7 @@ public sealed class OrchestratorPullRequestsTests
                         RunGit(otherClone, "commit", "-q", "-am", "race");
                         RunGit(otherClone, "push", "-q", "origin", "feat/x");
                     }
-                    var exitPath = Text(info["exitPath"]);
-                    Directory.CreateDirectory(Path.GetDirectoryName(exitPath)!);
-                    File.WriteAllText(exitPath, "{}");
+                    CompleteWorker(info);
                     return new JsonObject { ["pid"] = 11 };
                 },
                 IsProcessAlive = _ => false
@@ -776,13 +910,13 @@ public sealed class OrchestratorPullRequestsTests
             var rightSettled = await SettleAsync(orchestra, "right", 30000);
 
             var leftFix = leftSettled["fixes"]![0]!;
-            Assert.Equal("failed", Text(leftFix["result"]));
+            Assert.Equal("push-refused", Text(leftFix["result"]));
             Assert.Contains("push was refused", Text(leftFix["text"]));
             Assert.Contains("The commit is saved locally.", Text(leftFix["text"]));
             Assert.NotEqual(leftTipBefore, RunGit(leftRemote, "rev-parse", "feat/x"));
 
             var rightFix = rightSettled["fixes"]![0]!;
-            Assert.Equal("fixed", Text(rightFix["result"]));
+            Assert.Equal("published", Text(rightFix["result"]));
             Assert.NotEqual(rightTipBefore, RunGit(rightRemote, "rev-parse", "feat/x"));
             Assert.Equal("right", RunGit(rightRemote, "show", "feat/x:fixed.md"));
 
@@ -965,7 +1099,7 @@ public sealed class OrchestratorPullRequestsTests
 
         var settled = await SettleAsync(world.Orchestra, "alpha");
         Assert.Equal(0, Volatile.Read(ref commandCount));
-        Assert.Equal("failed", Text(settled["fixes"]![0]!["result"]));
+        Assert.Equal("stopped", Text(settled["fixes"]![0]!["result"]));
         Assert.Equal("Pull request #41: you stopped the fix. Nothing was pushed.", Text(settled["fixes"]![0]!["text"]));
     }
 
@@ -973,17 +1107,14 @@ public sealed class OrchestratorPullRequestsTests
     public async Task RememberPullRequest_concurrent_with_background_fix_and_context_polls_preserves_state()
     {
         var spawnCount = 0;
-        var exitPath = "";
         using var world = new Harness(
             spawnWorker: info =>
             {
                 Interlocked.Increment(ref spawnCount);
                 var logPath = Text(info["logPath"]);
-                exitPath = Text(info["exitPath"]);
                 Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
                 File.WriteAllText(logPath, "{\"item\":{\"type\":\"agent_message\",\"text\":\"Fixing ci failure\"}}\n");
-                Directory.CreateDirectory(Path.GetDirectoryName(exitPath)!);
-                File.WriteAllText(exitPath, "{}");
+                CompleteWorker(info);
                 return new JsonObject { ["pid"] = 808 };
             },
             isProcessAlive: _ => false,
@@ -1026,7 +1157,7 @@ public sealed class OrchestratorPullRequestsTests
         await Task.WhenAll(tasks);
 
         var settled = await SettleAsync(world.Orchestra, "alpha");
-        Assert.Equal("fixed", Text(settled["fixes"]![0]!["result"]));
+        Assert.Equal("published", Text(settled["fixes"]![0]!["result"]));
         Assert.Single((settled["works"] as JsonArray)!);
     }
 }

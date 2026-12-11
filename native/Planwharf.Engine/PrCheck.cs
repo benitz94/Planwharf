@@ -143,6 +143,56 @@ public sealed class PrCheck(PrCommand? command = null)
         return result;
     }
     static JsonArray Strings(IEnumerable<string> values) { var result = new JsonArray(); foreach (var value in values) result.Add((JsonNode?)JsonValue.Create(value)); return result; }
+    static JsonObject CommandError(string operation, PrCommandResult result, bool keep = false)
+    {
+        var detail = FirstLine(result.Stderr.Length > 0 ? result.Stderr : $"{operation} failed.");
+        var error = Error($"Could not {operation}: {detail}");
+        if (keep) error["kept"] = true;
+        return error;
+    }
+    static JsonObject Keep(JsonObject result, string worktree)
+    {
+        result["kept"] = true;
+        result["worktree"] = Path.GetFullPath(worktree);
+        return result;
+    }
+    static bool ValidRef(string text)
+    {
+        return Regex.IsMatch(text, @"^[A-Za-z0-9][A-Za-z0-9._/-]*$", RegexOptions.ECMAScript)
+            && !text.Contains("..", StringComparison.Ordinal)
+            && !text.Contains("@{", StringComparison.Ordinal)
+            && !text.EndsWith('/') && !text.EndsWith('.') && !text.Contains("//", StringComparison.Ordinal);
+    }
+    static string RepositoryName(JsonNode? value)
+    {
+        if (value is JsonValue scalar) return scalar.ToString();
+        if (value is not JsonObject objectValue) return "";
+        var nameWithOwner = Field(value, "nameWithOwner");
+        if (nameWithOwner.Length > 0) return nameWithOwner;
+        var owner = Field(objectValue["owner"], "login");
+        var name = Field(value, "name");
+        return owner.Length > 0 && name.Length > 0 ? owner + "/" + name : "";
+    }
+    static string NormalizeRepositoryUrl(string value)
+    {
+        value = value.Trim();
+        if (value.StartsWith("git@", StringComparison.OrdinalIgnoreCase))
+            value = value[(value.IndexOf(':') + 1)..];
+        else if (Uri.TryCreate(value, UriKind.Absolute, out var uri))
+            value = uri.AbsolutePath.Trim('/');
+        if (value.EndsWith(".git", StringComparison.OrdinalIgnoreCase)) value = value[..^4];
+        return value.Trim('/');
+    }
+    static string RepositoryHost(string value)
+    {
+        value = value.Trim();
+        if (value.StartsWith("git@", StringComparison.OrdinalIgnoreCase))
+        {
+            var colon = value.IndexOf(':');
+            return colon > 4 ? value[4..colon] : value;
+        }
+        return Uri.TryCreate(value, UriKind.Absolute, out var uri) ? uri.Authority : "";
+    }
     Task<PrCommandResult> Run(string folder, string command, params string[] args) => run(folder, command, args);
 
     public async Task<JsonObject> ListPrs(string folder)
@@ -171,24 +221,29 @@ public sealed class PrCheck(PrCommand? command = null)
         if (Field(pr, "mergeable") != "CONFLICTING") return new() { ["ok"] = true, ["changed"] = false, ["reason"] = "No conflicts." };
         var checkout = await Run(folder, "gh", "pr", "checkout", number.ToString(System.Globalization.CultureInfo.InvariantCulture));
         if (checkout.Status != 0) return Error("Could not check out the pull request.");
-        await Run(folder, "git", "fetch", "origin", Field(pr, "baseRefName"));
+        var fetched = await Run(folder, "git", "fetch", "origin", Field(pr, "baseRefName"));
+        if (fetched.Status != 0) return CommandError("fetch the base branch", fetched);
         var merged = await Run(folder, "git", "merge", "origin/" + Field(pr, "baseRefName"), "--no-edit");
         if (merged.Status != 0)
         {
-            await Run(folder, "git", "merge", "--abort");
+            var aborted = await Run(folder, "git", "merge", "--abort");
+            if (aborted.Status != 0) return CommandError("abort the conflicted merge", aborted, keep: true);
             // Source asks for conflicts after abort; Git may already have cleared this list.
             var files = await Run(folder, "git", "diff", "--name-only", "--diff-filter=U");
+            if (files.Status != 0) return CommandError("inspect merge conflicts", files, keep: true);
             return new() { ["ok"] = false, ["reason"] = "Conflicts need a decision.", ["files"] = Lines(files.Stdout) };
         }
         var pushed = await Run(folder, "git", "push");
         return pushed.Status == 0
             ? new() { ["ok"] = true, ["changed"] = true, ["reason"] = "Merged the base branch and pushed." }
-            : Error("Merged, but the push failed. The commit is saved locally.");
+            : new() { ["ok"] = false, ["kept"] = true,
+                ["reason"] = "Merged, but the push failed. The commit is saved locally.",
+                ["error"] = FirstLine(pushed.Stderr.Length > 0 ? pushed.Stderr : "Push failed.") };
     }
 
     public async Task<JsonObject> PrepareFix(string folder, int number, string worktree)
     {
-        var view = await Run(folder, "gh", "pr", "view", number.ToString(System.Globalization.CultureInfo.InvariantCulture), "--json", "headRefName,baseRefName,mergeable,statusCheckRollup,state");
+        var view = await Run(folder, "gh", "pr", "view", number.ToString(System.Globalization.CultureInfo.InvariantCulture), "--json", "headRefName,baseRefName,mergeable,statusCheckRollup,state,headRepository,headRepositoryOwner");
         if (view.Status != 0) return Error("Pull request not found.");
         var pr = Parse(view.Stdout);
         if (pr is not JsonObject) return Error("Pull request was not readable.");
@@ -197,8 +252,29 @@ public sealed class PrCheck(PrCommand? command = null)
         var branch = Field(pr, "headRefName");
         var baseBranch = Field(pr, "baseRefName");
         if (baseBranch.Length == 0) baseBranch = "main";
-        static bool Valid(string text) => Regex.IsMatch(text, @"^[A-Za-z0-9][A-Za-z0-9._/-]*$", RegexOptions.ECMAScript);
-        if (!Valid(branch) || !Valid(baseBranch)) return Error("The pull request branch has an unusual name.");
+        if (!ValidRef(branch) || !ValidRef(baseBranch)) return Error("The pull request branch has an unusual name.");
+        var repository = RepositoryName(pr["headRepository"]);
+        if (repository.Length == 0)
+        {
+            var owner = Field(pr["headRepositoryOwner"], "login");
+            var name = Field(pr["headRepository"], "name");
+            if (owner.Length > 0 && name.Length > 0) repository = owner + "/" + name;
+        }
+        if (repository.Length == 0) return Error("The pull request head repository could not be verified.");
+        if (repository.Length > 0)
+        {
+            var remote = await Run(folder, "git", "remote", "get-url", "origin");
+            if (remote.Status != 0) return CommandError("read the origin repository", remote);
+            if (!string.Equals(NormalizeRepositoryUrl(remote.Stdout), NormalizeRepositoryUrl(repository), StringComparison.OrdinalIgnoreCase))
+                return Error("The pull request is from an unsupported repository; refusing to publish to origin.");
+            var pushRemote = await Run(folder, "git", "remote", "get-url", "--push", "--all", "origin");
+            if (pushRemote.Status != 0) return CommandError("read the publication repository", pushRemote);
+            var pushUrls = Regex.Split(pushRemote.Stdout.Trim(), "\\r?\\n");
+            if (pushUrls.Length != 1
+                || !string.Equals(RepositoryHost(pushUrls[0]), RepositoryHost(remote.Stdout), StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(NormalizeRepositoryUrl(pushUrls[0]), NormalizeRepositoryUrl(repository), StringComparison.OrdinalIgnoreCase))
+                return Error("The origin push destination does not match the pull request repository.");
+        }
         var rollup = ((JsonObject)pr)["statusCheckRollup"];
         var failing = FailingNames(rollup);
         var prepared = await PrepareWorktree(folder, branch, baseBranch, failing, worktree);
@@ -215,9 +291,18 @@ public sealed class PrCheck(PrCommand? command = null)
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(worktree))!);
         var added = await Run(folder, "git", "worktree", "add", "--detach", worktree, "origin/" + branch);
         if (added.Status != 0) return Error("Could not make a copy of the folder for the fix.");
-        var before = (await Run(worktree, "git", "rev-parse", "HEAD")).Stdout.Trim();
+        var beforeRead = await Run(worktree, "git", "rev-parse", "HEAD");
+        if (beforeRead.Status != 0 || beforeRead.Stdout.Trim().Length == 0)
+            return Keep(CommandError("read the pull request HEAD", beforeRead, keep: true), worktree);
+        var before = beforeRead.Stdout.Trim();
         var merged = await Run(worktree, "git", "merge", "origin/" + baseBranch, "--no-edit");
-        var conflicts = merged.Status == 0 ? new JsonArray() : Lines((await Run(worktree, "git", "diff", "--name-only", "--diff-filter=U")).Stdout);
+        var conflicts = new JsonArray();
+        if (merged.Status != 0)
+        {
+            var conflictRead = await Run(worktree, "git", "diff", "--name-only", "--diff-filter=U");
+            if (conflictRead.Status != 0) return Keep(CommandError("inspect merge conflicts", conflictRead, keep: true), worktree);
+            conflicts = Lines(conflictRead.Stdout);
+        }
         if (merged.Status != 0 && conflicts.Count == 0) { await RemoveWorktree(folder, worktree); return Error("The base branch could not be merged."); }
         return new() { ["ok"] = true, ["branch"] = branch, ["base"] = baseBranch, ["before"] = before,
             ["conflicts"] = conflicts, ["failing"] = Strings(failing) };
@@ -226,36 +311,51 @@ public sealed class PrCheck(PrCommand? command = null)
     public async Task<JsonObject> FinishFix(string folder, string worktree, JsonObject fix, int number)
     {
         var conflicts = fix["conflicts"] is JsonArray array ? array.Select(Value).ToArray() : [];
-        var unmerged = Lines((await Run(worktree, "git", "diff", "--name-only", "--diff-filter=U")).Stdout);
-        if (unmerged.Count > 0) return Error("Conflicts are still open in: " + string.Join(", ", unmerged.Select(Value)) + ".");
+        var unmergedRead = await Run(worktree, "git", "diff", "--name-only", "--diff-filter=U");
+        if (unmergedRead.Status != 0) return Keep(CommandError("inspect unresolved conflicts", unmergedRead, keep: true), worktree);
+        var unmerged = Lines(unmergedRead.Stdout);
+        if (unmerged.Count > 0) return Keep(Error("Conflicts are still open in: " + string.Join(", ", unmerged.Select(Value)) + "."), worktree);
         var markerArguments = new[] { "grep", "-l", "-E", "^(<<<<<<< |>>>>>>> )", "--" }.Concat(conflicts.Length > 0 ? conflicts : ["."]).ToArray();
         var markers = await Run(worktree, "git", markerArguments);
+        if (markers.Status is not (0 or 1)) return Keep(CommandError("inspect conflict markers", markers, keep: true), worktree);
         if (markers.Status == 0 && markers.Stdout.Trim().Length > 0)
-            return Error("Conflict markers are left in: " + string.Join(", ", Regex.Split(markers.Stdout.Trim(), "\r?\n")) + ".");
-        var gitDir = (await Run(worktree, "git", "rev-parse", "--git-dir")).Stdout.Trim();
+            return Keep(Error("Conflict markers are left in: " + string.Join(", ", Regex.Split(markers.Stdout.Trim(), "\r?\n")) + "."), worktree);
+        var gitDirRead = await Run(worktree, "git", "rev-parse", "--git-dir");
+        if (gitDirRead.Status != 0 || gitDirRead.Stdout.Trim().Length == 0)
+            return Keep(CommandError("read the worktree Git directory", gitDirRead, keep: true), worktree);
+        var gitDir = gitDirRead.Stdout.Trim();
         if (gitDir.Length > 0 && File.Exists(Path.GetFullPath(Path.Combine(worktree, gitDir, "MERGE_HEAD"))))
         {
-            await Run(worktree, "git", "add", "-A");
+            var staged = await Run(worktree, "git", "add", "-A");
+            if (staged.Status != 0) return Keep(CommandError("stage the merge", staged, keep: true), worktree);
             var committed = await Run(worktree, "git", "commit", "--no-edit");
-            if (committed.Status != 0) return Error("The merge could not be committed.");
+            if (committed.Status != 0) return Keep(CommandError("commit the merge", committed, keep: true), worktree);
         }
-        if ((await Run(worktree, "git", "status", "--porcelain")).Stdout.Trim().Length > 0)
+        var status = await Run(worktree, "git", "status", "--porcelain");
+        if (status.Status != 0) return Keep(CommandError("read the worktree changes", status, keep: true), worktree);
+        if (status.Stdout.Trim().Length > 0)
         {
-            await Run(worktree, "git", "add", "-A");
+            var staged = await Run(worktree, "git", "add", "-A");
+            if (staged.Status != 0) return Keep(CommandError("stage the fix", staged, keep: true), worktree);
             var committed = await Run(worktree, "git", "commit", "-m", $"Fix pull request #{number}");
-            if (committed.Status != 0) return Error("The fix could not be committed.");
+            if (committed.Status != 0) return Keep(CommandError("commit the fix", committed, keep: true), worktree);
         }
-        var head = (await Run(worktree, "git", "rev-parse", "HEAD")).Stdout.Trim();
-        if (head == Field(fix, "before")) return new() { ["ok"] = true, ["changed"] = false, ["reason"] = "Nothing needed changing." };
+        var headRead = await Run(worktree, "git", "rev-parse", "HEAD");
+        if (headRead.Status != 0 || headRead.Stdout.Trim().Length == 0)
+            return Keep(CommandError("read the repaired HEAD", headRead, keep: true), worktree);
+        var head = headRead.Stdout.Trim();
+        if (head == Field(fix, "before")) return new() { ["ok"] = true, ["changed"] = false, ["outcome"] = "no-change", ["reason"] = "Nothing needed changing." };
         // No force push: a concurrent update refuses the push and leaves the local commit intact.
         var branch = Field(fix, "branch");
+        if (!ValidRef(branch)) return Error("The pull request branch is not publishable.");
         var pushed = await Run(worktree, "git", "push", "origin", "HEAD:refs/heads/" + branch);
         if (pushed.Status != 0)
         {
             var why = Regex.Split(pushed.Stderr.Trim(), "\r?\n").Where(line => line.Length > 0).LastOrDefault() ?? "the remote refused it";
-            return new() { ["ok"] = false, ["kept"] = true, ["reason"] = "The push was refused: " + why + " The commit is saved locally." };
+            return new() { ["ok"] = false, ["kept"] = true, ["worktree"] = Path.GetFullPath(worktree),
+                ["outcome"] = "push-refused", ["reason"] = "The push was refused: " + why + " The commit is saved locally." };
         }
-        return new() { ["ok"] = true, ["changed"] = true, ["reason"] = "Pushed to " + branch + "." };
+        return new() { ["ok"] = true, ["changed"] = true, ["outcome"] = "published", ["reason"] = "Pushed to " + branch + "." };
     }
 
     public async Task RemoveWorktree(string folder, string worktree)
