@@ -46,6 +46,8 @@ public sealed partial class Orchestrator
                 if (mega is null) return new(false, "No MegaTask proposal is available.");
                 if (string.IsNullOrEmpty(megaTaskId)) return new(false, "Approve requires the explicit proposed MegaTask ID.");
                 if (megaTaskId != Text(mega["id"])) return new(false, "Approval targets a different MegaTask from the current proposal.");
+                var size = await GoalSizeGateAsync(projectId, item, running, mega, cancellationToken).ConfigureAwait(false);
+                if (!size.Proceed) return WorkHeldBySize(size);
                 if (Text(running.Raw?["kind"]) != "research" && mega["detached"]?.GetValueKind() != System.Text.Json.JsonValueKind.True)
                 {
                     var opened = WorkOpenPlan(projectId, item, row["subTasks"] as JsonArray);
@@ -64,6 +66,11 @@ public sealed partial class Orchestrator
                 }
                 return new(true, Snapshot: snapshot, MegaTaskId: Text(mega["id"]));
             }
+            if (!(Truthy(row["approved"]) && Text(row["jobId"]) == running.Id))
+            {
+                var size = await GoalSizeGateAsync(projectId, item, running, null, cancellationToken).ConfigureAwait(false);
+                if (!size.Proceed) return WorkHeldBySize(size);
+            }
             if (Text(running.Raw?["kind"]) != "research")
             {
                 var opened = WorkOpenPlan(projectId, item, row["dispatch"] as JsonArray);
@@ -79,6 +86,13 @@ public sealed partial class Orchestrator
         catch (Exception error) when (error is InvalidOperationException or ArgumentException or IOException)
         { return new(false, error.Message); }
     }, cancellationToken);
+
+    // The size gate refused or asked to wait: nothing was approved and nothing starts.
+    OrchestratorWorkResult WorkHeldBySize(GoalSizeDecision size)
+    {
+        Persist();
+        return new(false, size.Message ?? "Planwharf has not finished judging the size of this goal. Nothing was started; approve again.");
+    }
 
     public Task<OrchestratorWorkResult> StartAutoTaskAsync(string projectId, JsonObject? request = null,
         string? goldModel = null, CancellationToken cancellationToken = default)
