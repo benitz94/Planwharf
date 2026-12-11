@@ -337,8 +337,9 @@ public sealed partial class MainWindow : Window
         RepoView? repo = null;
         if (work.Status == "COMPLETE")
         {
-            // Read again for each finished piece of work: the folder changed.
-            if (!repos.TryGetValue(view.Id + "|" + work.Id, out repo)) _ = LoadRepoAsync(view.Id, work.Id, false);
+            // Read again for each finished piece of work: the folder changed. Forced, because the engine keeps a
+            // read for a minute, and one taken while the crew worked has none of its commits (no Push button).
+            if (!repos.TryGetValue(view.Id + "|" + work.Id, out repo)) _ = LoadRepoAsync(view.Id, work.Id, true);
         }
         var changed = repo is { Git: true } ? repo.Uncommitted : null;
         return new CardData(
