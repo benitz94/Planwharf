@@ -242,6 +242,13 @@ public static class Repository
                         }
                         localObj["originRepository"] = remoteUrl.Ok ? GithubRepo(remoteUrl.Stdout.Trim()) : null;
                         localObj["shallow"] = shallowCheck.Stdout.Trim() == "true";
+                        // Commits on no remote branch, known without GitHub: the Push button needs them even when the
+                        // project has no linked repository or GitHub cannot be read (owner, 11 December 2026).
+                        if (revParseHead.Ok)
+                        {
+                            var unpushed = await GitAsync("rev-list", "--count", "HEAD", "--not", "--remotes");
+                            localObj["unpushed"] = unpushed.Ok && int.TryParse(unpushed.Stdout.Trim(), out var count) ? count : null;
+                        }
                     }
                 }
             }

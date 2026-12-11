@@ -56,6 +56,51 @@ public class RepositoryTests
     }
 
     [Fact]
+    public async Task Inspector_counts_commits_on_no_remote_without_a_linked_github_repository()
+    {
+        // Owner, 11 December 2026: a project with no linked GitHub repository never showed Push for the crew's commits.
+        var tempDir = Path.Combine(Path.GetTempPath(), "pw-repo-unpushed-" + Guid.NewGuid().ToString("N"));
+        var work = Path.Combine(tempDir, "work");
+        var remote = Path.Combine(tempDir, "remote.git");
+        Directory.CreateDirectory(work);
+        async Task GitAsync(string folder, params string[] args)
+        {
+            var result = await Repository.DefaultExecuteAsync("git", new[] { "-C", folder }.Concat(args).ToArray());
+            Assert.True(result.Ok, result.Error);
+        }
+        async Task CommitAsync(string name)
+        {
+            File.WriteAllText(Path.Combine(work, name), name);
+            await GitAsync(work, "add", name);
+            await GitAsync(work, "-c", "user.name=Planwharf Test", "-c", "user.email=test@example.invalid",
+                "-c", "commit.gpgsign=false", "-c", "core.hooksPath=" + Path.Combine(tempDir, "no-hooks"), "commit", "-m", name);
+        }
+
+        try
+        {
+            await GitAsync(tempDir, "init", "--bare", "--initial-branch=main", remote);
+            await GitAsync(work, "init", "--initial-branch=main");
+            await CommitAsync("first.txt");
+            await GitAsync(work, "remote", "add", "origin", remote);
+            await GitAsync(work, "push", "origin", "main");
+            await GitAsync(work, "switch", "-c", "planwharf/job");
+            await CommitAsync("second.txt");
+            await CommitAsync("third.txt");
+
+            var inspector = Repository.CreateRepositoryInspector();
+            var result = await inspector(new JsonObject { ["folder"] = work }, true);
+            Assert.Equal(2, result["local"]!["unpushed"]!.GetValue<int>());
+            Assert.Equal("No repository linked.", result["remote"]!["error"]!.GetValue<string>());
+        }
+        finally
+        {
+            foreach (var file in Directory.EnumerateFiles(tempDir, "*", SearchOption.AllDirectories))
+                File.SetAttributes(file, FileAttributes.Normal);
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
     public async Task CreateRepositoryInspector_PreservesPorcelainLeadingSpacesAndSkipsEmptyLines()
     {
         var tempDir = Path.Combine(Path.GetTempPath(), "pw-repo-status-" + Guid.NewGuid().ToString("N"));

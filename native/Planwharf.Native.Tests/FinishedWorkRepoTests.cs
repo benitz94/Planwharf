@@ -34,6 +34,15 @@ public class FinishedWorkRepoTests
         finally { window.Close(); }
     }
 
+    [Fact]
+    public void Without_a_github_comparison_the_commits_on_no_remote_count_for_push()
+    {
+        var local = JsonNode.Parse("""{ "local": { "git": true, "uncommitted": 0, "changes": [], "unpushed": 2 }, "remote": { "error": "No repository linked." }, "comparison": { "status": "unknown" } }""");
+        Assert.Equal(2, WorkDetails.Repo(local).Ahead);
+        var compared = JsonNode.Parse("""{ "local": { "git": true, "uncommitted": 0, "changes": [], "unpushed": 3 }, "comparison": { "ahead": 1 } }""");
+        Assert.Equal(1, WorkDetails.Repo(compared).Ahead);
+    }
+
     static bool HasButton(Window window, string text) =>
         window.GetVisualDescendants().OfType<Button>().Any(button => button.GetVisualDescendants().OfType<TextBlock>().Any(block => block.Text == text));
 
