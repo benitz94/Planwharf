@@ -1,10 +1,10 @@
-# Job 73: project tools and truthful checks
+# Job 75 (first numbered 73): project tools and truthful checks
 
 **Goal.** Specify the native C# fix for checking project tool prerequisites before crew launch and for reporting test/build outcomes only from execution evidence. This sheet awaits review; it authorizes no implementation.
 
 ## Port
 
-This is a native C# behavior fix, not a new JavaScript module port. Job 73 in `docs/NEXT-WORK.md` records that job 60 ran on a Linux machine without the .NET SDK, workers reported `dotnet: command not found`, and the card still said “Tests passed and verification confirmed the goal.” The pending owner live trial of PR #291 is separate from this job. The acceptance target is: a linked project with missing required tools cannot launch a crew, and an unmet runtime check cannot yield a goal-reached or successful tests card.
+This is a native C# behavior fix, not a new JavaScript module port. Job 75 (then 73) in `docs/NEXT-WORK.md` records that job 60 ran on a Linux machine without the .NET SDK, workers reported `dotnet: command not found`, and the card still said “Tests passed and verification confirmed the goal.” The pending owner live trial of PR #291 is separate from this job. The acceptance target is: a linked project with missing required tools cannot launch a crew, and an unmet runtime check cannot yield a goal-reached or successful tests card.
 
 | Future owner | Current behavior to change | Acceptance tests |
 | --- | --- | --- |
@@ -67,7 +67,7 @@ Use `Directory.CreateTempSubdirectory` or an isolated fake workspace for every c
 
 **Proposed future commands, not run here:** `dotnet test native/Planwharf.Engine.Tests`, `dotnet test native/Planwharf.Native.Tests`, and relevant focused filters on all three CI systems; `dotnet build native/Planwharf.Engine` and `dotnet build native/Planwharf.Native` with the repository's configured warnings policy. A future implementer must record real outputs and failures; an unavailable SDK is a did-not-run check, never a pass.
 
-**Commands actually executed while preparing this sheet:** branch/HEAD/status reads; required documentation and source/test reads; `python .agents/check-updates.py` (unavailable: `python` not found); `python3 .agents/check-updates.py` (exit 0, upstream ECC and Matt updates available, no local differences reported); `git diff --check` and `test -s native/porting/jobs/73-project-tools-check.md` after the first two edits (exit 0). No application build or test was run for this documentation-only slice.
+**Commands actually executed while preparing this sheet:** branch/HEAD/status reads; required documentation and source/test reads; `python .agents/check-updates.py` (unavailable: `python` not found); `python3 .agents/check-updates.py` (exit 0, upstream ECC and Matt updates available, no local differences reported); `git diff --check` and `test -s native/porting/jobs/75-project-tools-check.md` after the first two edits (exit 0). No application build or test was run for this documentation-only slice.
 
 **Checks actually executed at integration:** `git fetch origin` (HEAD and `origin/main` both `6edffa4`; no remote `fix/project-tools-check`); source reads of the launch, evidence and card paths named above; a script check of relative Markdown links in the sheet, `docs/NEXT-WORK.md`, `docs/BUILT-WITH-PLANWHARF.md` and `.planwharf/plan.md` and of the source file names and paths in this sheet (none broken or missing); `git diff --check` (exit 0, tracked files; trailing whitespace in the new sheet checked by the script). The coordinator's read-only skills check reported upstream ECC and Matt changes and no local differences; nothing was installed. None of the acceptance cases or proposed commands above has been run.
 
@@ -77,4 +77,4 @@ For **this specification task**, only this sheet and its work records (`docs/NEX
 
 ## Hand over
 
-Hand this sheet to the integration worker for work-record updates and independent review. Mark the sheet done and implementation pending review, not job 73 implemented. Do not launch providers for validation, commit, push or merge from this slice.
+Hand this sheet to the integration worker for work-record updates and independent review. Mark the sheet done and implementation pending review, not job 75 implemented. Do not launch providers for validation, commit, push or merge from this slice.
