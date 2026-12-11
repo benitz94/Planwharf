@@ -500,4 +500,47 @@ public sealed class OrchestratorGoalSplittingTests
         Assert.NotEqual(true, root.EntryRow("a")["approved"]?.GetValue<bool>());
         Assert.Empty(f.Spawned);
     }
+
+    [Fact]
+    public async Task Paused_or_stopped_autonomy_during_assessment_launches_nothing_and_heading_goals_keep_their_branch()
+    {
+        using var pausedFixture = new Fixture();
+        var megaId = await pausedFixture.ProposeAsync();
+        var plan = pausedFixture.PlanText();
+        pausedFixture.Lead.Reply = _ =>
+        {
+            pausedFixture.Root.Bridge.Target("a", megaId)["status"] = "PAUSED";
+            return Task.FromResult(FakeLead.Say(TooBigReply));
+        };
+        var paused = await pausedFixture.Root.ApproveAsync("a", megaId);
+        Assert.False(paused.Ok);
+        Assert.DoesNotContain("Too big", paused.Reason);
+        Assert.Null(pausedFixture.Size());
+        Assert.Equal(plan, pausedFixture.PlanText());
+        Assert.Empty(pausedFixture.Spawned);
+
+        using var autonomyFixture = new Fixture();
+        var autoMega = await autonomyFixture.ProposeAsync();
+        var settings = await autonomyFixture.EnableAutonomyAsync();
+        autonomyFixture.Lead.Reply = async _ =>
+        {
+            await autonomyFixture.Root.SetAutonomyAsync("a", false);
+            return FakeLead.Say(FitsReply);
+        };
+        await autonomyFixture.Root.AutonomyTickAsync();
+        Assert.Empty(autonomyFixture.Spawned);
+        Assert.Equal("READY_FOR_APPROVAL", autonomyFixture.Status(autoMega));
+        Assert.Equal("", Text(settings["stopReason"]));
+
+        using var headingFixture = new Fixture();
+        headingFixture.Projects["a"] = ("# Ship goal", Fixture.Job("job-a"));
+        headingFixture.Lead.Answer(TooBigReply);
+        var headedMega = await headingFixture.ProposeAsync();
+        new PlanFile().WritePlan(headingFixture.Folder(), new("# Ship goal", Branch: "feat/headed"));
+        var result = await headingFixture.Root.ApproveAsync("a", headedMega);
+        Assert.False(result.Ok);
+        var parts = PlanFile.ParseParts(PlanFile.Parse(headingFixture.PlanText()).PartsText);
+        Assert.NotNull(parts);
+        Assert.Equal("feat/headed-part-1", parts.Parts[0].Branch);
+    }
 }

@@ -85,11 +85,34 @@ public sealed partial class EngineComparisonTests
         Assert.Equal("needs_approval", JsonNode.Parse(nSnapshot.Body)!["projects"]![0]!["status"]!.GetValue<string>());
         var nId = JsonNode.Parse(nSnapshot.Body)!["projects"]![0]!["megaTaskId"]!.DeepClone();
         var cId = JsonNode.Parse(cSnapshot.Body)!["projects"]![0]!["megaTaskId"]!.DeepClone();
-        var (approved, _) = await CompareCall(node, csharp, pair.N, pair.C, "POST", "/api/orchestrator/approve",
-            new JsonObject { ["projectId"] = "alpha", ["megaTaskId"] = nId }.ToJsonString(),
+        var nTask = node.SendAsync("POST", "/api/orchestrator/approve",
+            new JsonObject { ["projectId"] = "alpha", ["megaTaskId"] = nId }.ToJsonString());
+        var cTask = csharp.SendAsync("POST", "/api/orchestrator/approve",
             new JsonObject { ["projectId"] = "alpha", ["megaTaskId"] = cId }.ToJsonString());
-        Assert.Equal(200, approved.StatusCode);
-        Assert.Equal("watching", JsonNode.Parse(approved.Body)!["projects"]![0]!["status"]!.GetValue<string>());
+        await Task.WhenAll(nTask, cTask);
+        var nReply = await nTask;
+        var cReply = await cTask;
+        Assert.Equal(nReply.StatusCode, cReply.StatusCode);
+        Assert.Equal(200, cReply.StatusCode);
+        var nJson = JsonNode.Parse(nReply.Body)!;
+        var cJson = JsonNode.Parse(cReply.Body)!;
+        CheckIdentities(nJson);
+        CheckIdentities(cJson);
+        var nNorm = pair.N.NormalizeJson(nJson, "$")!.AsObject();
+        var cNorm = pair.C.NormalizeJson(cJson, "$")!.AsObject();
+        // Job 74a asks the lead to assess goal size in C# before approval; Node stays frozen without 74a.
+        Assert.Empty(nNorm["aiUsage"]!["orchestrator"]!.AsArray());
+        var cOrch = cNorm["aiUsage"]!["orchestrator"]!.AsArray();
+        Assert.Single(cOrch);
+        Assert.Equal(1, cOrch[0]!["calls"]!.GetValue<int>());
+        var nRecent = nNorm["aiUsage"]!["recent"]!.AsArray();
+        var cRecent = cNorm["aiUsage"]!["recent"]!.AsArray();
+        Assert.Equal(nRecent.Count + 1, cRecent.Count);
+        Assert.Single(cRecent, entry => entry?["role"]?.GetValue<string>() == "orchestrator");
+        cNorm["aiUsage"]!["orchestrator"] = new JsonArray();
+        cNorm["aiUsage"]!["recent"] = new JsonArray(cRecent.Where(entry => entry?["role"]?.GetValue<string>() != "orchestrator").Select(entry => entry?.DeepClone()).ToArray());
+        AssertJsonEquivalent(nNorm, cNorm, "POST /api/orchestrator/approve", "$");
+        Assert.Equal("watching", cJson["projects"]![0]!["status"]!.GetValue<string>());
         Assert.Equal(Planwharf.Engine.PlanFile.Read(nr), Planwharf.Engine.PlanFile.Read(cr));
     }
 }

@@ -92,7 +92,7 @@ public sealed partial class Orchestrator
                 [.. files.Take(GoalSizePromptFiles)], documents, GoalSizeSlices(projectId, mega), measured));
             // The branch is only this goal's when plan.md is for this goal.
             var plan = PlanFile.Parse(PlanFile.Read(folder));
-            var branch = GoalSplitting.GoalId(plan.Goal) == goalId ? plan.Branch : "";
+            var branch = plan.Goal == PlanFile.Block(goal) ? plan.Branch : "";
             context = new AssessContext(goalId, branch, _now(), measured);
         }
         catch (Exception error) when (error is InvalidOperationException or ArgumentException or IOException or UnauthorizedAccessException)

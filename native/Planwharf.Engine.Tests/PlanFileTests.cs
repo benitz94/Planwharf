@@ -44,6 +44,7 @@ public class PlanFileTests
             Assert.True(file.WriteParts(folder, "goal", assessment));
             var after = PlanFile.Read(folder);
             Assert.Contains("## Parts" + newline, after);
+            if (newline == "\r\n") Assert.DoesNotContain("\n", after.Replace("\r\n", "", StringComparison.Ordinal));
             Assert.Contains("## Rules", after);
             Assert.Contains("Historical evidence", after);
             Assert.Equal(before, System.Text.RegularExpressions.Regex.Replace(after, @"(?m)^## Parts\r?\n[\s\S]*?(?=^## Rules)", ""));
@@ -412,6 +413,57 @@ public class PlanFileTests
             Assert.Contains(git.Calls, command => command.StartsWith("stash push -u", StringComparison.Ordinal));
             Assert.DoesNotContain(git.Calls, command => command.StartsWith("switch ", StringComparison.Ordinal));
             Assert.Equal("personal", File.ReadAllText(Path.Combine(folder, "draft.txt")));
+        }
+        finally { Remove(folder); }
+    }
+
+    [Fact]
+    public void Parts_round_trip_all_fields_and_write_parts_keeps_single_eof_newline_without_rules()
+    {
+        var goal = "Ship goal";
+        var assessment = new SizeAssessment(GoalSplitting.GoalId(goal), GoalSplitting.TooBig, "Spans areas",
+            new SizeEvidence(3, 21, 10, 0, []), "2026-12-11T12:00:00.000Z",
+            [new(1, GoalSplitting.GoalId(goal) + "-p1", "Engine", "Build engine", ["native/foo..bar.cs"], [], "feat/goal-part-1"),
+             new(2, GoalSplitting.GoalId(goal) + "-p2", "Card", "Build card", ["native/Card.cs"], [1], "feat/goal-part-2", "building")]);
+        var roundTripped = PlanFile.ParseParts(PlanFile.RenderParts(assessment));
+        Assert.NotNull(roundTripped);
+        Assert.Equal(assessment.GoalId, roundTripped.GoalId);
+        Assert.Equal(assessment.Verdict, roundTripped.Verdict);
+        Assert.Equal(assessment.Why, roundTripped.Why);
+        Assert.Equal(assessment.AssessedAt, roundTripped.AssessedAt);
+        Assert.Equal(assessment.Evidence.Areas, roundTripped.Evidence.Areas);
+        Assert.Equal(assessment.Evidence.Files, roundTripped.Evidence.Files);
+        Assert.Equal(assessment.Evidence.Steps, roundTripped.Evidence.Steps);
+        Assert.Equal(assessment.Evidence.Cases, roundTripped.Evidence.Cases);
+        Assert.Empty(roundTripped.Evidence.Documents);
+        Assert.Equal(2, roundTripped.Parts.Count);
+        Assert.Equal(assessment.Parts[0].Scope, roundTripped.Parts[0].Scope);
+        Assert.Equal(assessment.Parts[1].Status, roundTripped.Parts[1].Status);
+
+        var folder = Folder();
+        try
+        {
+            var file = new PlanFile();
+            var path = PlanFile.PlanPath(folder);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, $"# Work plan\n\n## Goal\n\n{goal}\n\n## Steps\n\n- [ ] Build (Grok): Part one\n- [ ] Verify (Astra)\n");
+            Assert.True(file.WriteParts(folder, goal, assessment));
+            Assert.True(file.WriteParts(folder, goal, assessment));
+            var text = PlanFile.Read(folder);
+            Assert.EndsWith("\n", text);
+            Assert.False(text.EndsWith("\n\n", StringComparison.Ordinal));
+            Assert.True(file.TickStep(folder, new(Title: "Part one", Commit: "aaa1111")));
+            Assert.True(file.TickStep(folder, new(Role: "Verify", Model: "Astra", Commit: "bbb2222")));
+            Assert.Equal(PlanFile.RenderParts(assessment), PlanFile.Parse(PlanFile.Read(folder)).PartsText);
+
+            var legacyFolder = Folder();
+            try
+            {
+                var legacyInitial = file.WritePlan(legacyFolder, new("legacy goal", "origin/main abc1234", "fix/legacy", [new(Role: "Build", Model: "Grok")]));
+                var legacyUpdated = file.WritePlan(legacyFolder, new("legacy goal"));
+                Assert.Equal(legacyInitial, legacyUpdated);
+            }
+            finally { Remove(legacyFolder); }
         }
         finally { Remove(folder); }
     }

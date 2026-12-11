@@ -142,7 +142,8 @@ public static class GoalSplitting
 
     static bool ValidScope(string path)
     {
-        if (string.IsNullOrWhiteSpace(path) || path.Length > MaxPath || path.Contains('\0') || Path.IsPathRooted(path)
+        if (string.IsNullOrWhiteSpace(path) || path.Length > MaxPath || path.Contains('\0')
+            || path.Contains('\n') || path.Contains('\r') || Path.IsPathRooted(path)
             || path.StartsWith('/') || path.StartsWith('\\') || Regex.IsMatch(path, @"^[A-Za-z]:")) return false;
         return !path.Replace('\\', '/').Split('/').Contains("..");
     }

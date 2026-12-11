@@ -171,4 +171,49 @@ public class GoalSplittingTests
         Assert.True(message.Length <= 1900);
         foreach (var part in parts) Assert.Contains($"{part.Number}. {part.Title} (branch {part.Branch})", message);
     }
+
+    [Fact]
+    public void Edge_cases_for_identities_case_counting_and_validation_hold()
+    {
+        Assert.Equal("", GoalSplitting.GoalId(null));
+        var id = GoalSplitting.GoalId("Ship goal");
+        Assert.True(GoalSplitting.ValidBranch("feat/goal-1"));
+        foreach (var invalid in new[] { "feat/.", "-feat", "feat/..", "feat//a", "feat/", "a.lock", "a b", new string('a', 121) })
+        {
+            Assert.False(GoalSplitting.ValidBranch(invalid));
+            Assert.Equal($"planwharf/{id}-part-2", GoalSplitting.PartBranch(invalid, id, 2));
+        }
+
+        Assert.Equal(2, GoalSplitting.CountCases("# Acceptance\r\n1. one\r\n    2. indented code\r\n   3) two\r\n## Summary\r\n4. ignored"));
+
+        var fitsWithParts = GoalSplitting.ParseAssessment(Reply("fits", null, 1), Context());
+        Assert.True(fitsWithParts.Ok);
+        Assert.Empty(fitsWithParts.Assessment!.Parts);
+
+        var measuredContext = new AssessContext(id, "feat/goal", "2026-12-11T12:00:00.000Z", new SizeEvidence(0, 0, 0, 15, ["docs/spec.md"]));
+        var threeParts = """
+            {"verdict":"too-big","why":"Three standalone PRs.","areas":1,"files":1,"steps":1,"cases":0,"parts":[
+            {"title":"Core","detail":"Core.","files":["native/foo..bar.cs"],"dependsOn":[]},
+            {"title":"API","detail":"API.","files":["native/api.cs"],"dependsOn":[0]},
+            {"title":"UI","detail":"UI.","files":["native/ui.cs"],"dependsOn":[0,1]}]}
+            """;
+        var parsedThree = GoalSplitting.ParseAssessment(threeParts, measuredContext);
+        Assert.True(parsedThree.Ok, parsedThree.Problem);
+        Assert.Equal(3, parsedThree.Assessment!.Parts.Count);
+        Assert.Equal(15, parsedThree.Assessment.Evidence.Cases);
+        Assert.Equal([1, 2], parsedThree.Assessment.Parts[2].DependsOn);
+
+        static JsonObject Base() => JsonNode.Parse(Reply())!.AsObject();
+        var emptyTitle = Base(); emptyTitle["parts"]![0]!["title"] = "   ";
+        var caseDupTitle = Base(); caseDupTitle["parts"]![1]!["title"] = "engine";
+        var emptyFiles = Base(); emptyFiles["parts"]![0]!["files"] = new JsonArray();
+        var newlineFile = Base(); newlineFile["parts"]![0]!["files"]![0] = "native/a.cs\nb.cs";
+        var laterDep = Base(); laterDep["parts"]![1]!["dependsOn"] = new JsonArray(2);
+        foreach (var bad in new[] { emptyTitle, caseDupTitle, emptyFiles, newlineFile, laterDep })
+        {
+            var res = GoalSplitting.ParseAssessment(bad.ToJsonString(), Context());
+            Assert.False(res.Ok, bad.ToJsonString());
+            Assert.NotEmpty(res.Problem);
+        }
+    }
 }

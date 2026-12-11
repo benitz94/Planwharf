@@ -223,7 +223,7 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
             if (id != $"{goalId}-p{number}" || !GoalSplitting.ValidBranch(branch) || scopeText is null || depsText is null
                 || string.IsNullOrWhiteSpace(status) || string.IsNullOrWhiteSpace(detail)) return null;
             var scopes = scopeText.Split(", ", StringSplitOptions.None);
-            if (scopes.Length is < 1 or > GoalSplitting.MaxScope || scopes.Any(path => path.Length == 0 || path.StartsWith('/') || path.Contains("..", StringComparison.Ordinal))) return null;
+            if (scopes.Length is < 1 or > GoalSplitting.MaxScope || scopes.Any(path => path.Length == 0 || path.Contains('\0') || path.StartsWith('/') || path.Replace('\\', '/').Split('/').Contains(".."))) return null;
             var dependencies = new List<int>();
             if (depsText != "none")
             {
@@ -248,9 +248,13 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
         if (Parse(original).Goal != Block(goal)) return false;
         var newline = original.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
         var section = "## Parts" + newline + newline + RenderParts(assessment).Replace("\n", newline, StringComparison.Ordinal) + newline + newline;
-        var existing = Regex.Match(original, @"(?m)^## Parts\r?\n[\s\S]*?(?=^## [^\r\n]+|\z)");
+        var existing = Regex.Match(original, @"(?m)^## Parts\s*\r?\n[\s\S]*?(?=^## [^\r\n]+|\z)");
         string updated;
-        if (existing.Success) updated = original.Remove(existing.Index, existing.Length).Insert(existing.Index, section);
+        if (existing.Success)
+        {
+            var replacement = existing.Index + existing.Length == original.Length ? section.TrimEnd('\r', '\n') + newline : section;
+            updated = original.Remove(existing.Index, existing.Length).Insert(existing.Index, replacement);
+        }
         else
         {
             var rules = Regex.Match(original, @"(?m)^## Rules\s*\r?\n");

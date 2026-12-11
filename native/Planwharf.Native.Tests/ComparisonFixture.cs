@@ -145,7 +145,10 @@ internal static class ComparisonFixture
         public ValueTask<Planwharf.Engine.OrchestratorLeadQuestions.LeadSpokenResponse> AskModelAsync(
             Planwharf.Engine.OrchestratorLeadQuestions.LeadAskInvocation invocation, CancellationToken cancellationToken = default)
             => ValueTask.FromResult(new Planwharf.Engine.OrchestratorLeadQuestions.LeadSpokenResponse(
-                "Fixture reply.\n\nSuggested next goal: Build the fixture.", Ms: 1));
+                (invocation.AskKey ?? "").StartsWith("size:", StringComparison.Ordinal)
+                    ? """{"verdict":"fits","why":"Isolated fixture fits one pull request.","areas":1,"files":1,"steps":1,"cases":0,"parts":[]}"""
+                    : "Fixture reply.\n\nSuggested next goal: Build the fixture.",
+                Ms: 1));
     }
 
     static JsonObject Discover(JsonObject provider)
