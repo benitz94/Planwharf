@@ -322,6 +322,36 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
         }
     }
 
+    // Restore on the current branch: never switch, stash, reset or discard source work.
+    // The orchestrator must first prove that no part has execution evidence.
+    public bool RestoreWholeGoal(string folder, string goal)
+    {
+        lock (PartUpdates)
+        {
+            try
+            {
+                var original = File.ReadAllText(PlanPath(folder));
+                var parsed = Parse(original);
+                var assessment = ParseParts(parsed.PartsText);
+                if (assessment is null || assessment.GoalId != GoalSplitting.GoalId(goal)
+                    || assessment.Parts.Any(part => part.Status is not ("suggested" or "building" or "dropped") || part.Commit.Length > 0)
+                    || (parsed.Goal != Block(goal) && !assessment.Parts.Any(part => parsed.Goal == Block(GoalSplitting.PartGoal(part)))))
+                    return false;
+                if (IsGit(folder))
+                {
+                    var status = Git(folder, "status", "--porcelain", "--untracked-files=all");
+                    if (!status.Ok || CurrentBranch(folder) != parsed.Branch || status.Stdout.Split('\n')
+                        .Any(line => line.Trim().Length > 0 && !IsNoise(line) && DirtyName(line).Replace('\\', '/') != ".planwharf/plan.md"))
+                        return false;
+                }
+                var updated = ReplaceSection(original, "Goal", Block(goal));
+                foreach (var part in assessment.Parts) updated = ChangePart(updated, part.Id, "dropped", "");
+                return updated == original || ReplaceUnchanged(folder, original, updated);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
+        }
+    }
+
     static readonly object PartUpdates = new();
     static string Newline(string text) => text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
     static string ReplaceSection(string text, string heading, string body)

@@ -6,6 +6,57 @@ namespace Planwharf.Engine.Tests;
 
 public class PlanFileTests
 {
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    public void Whole_goal_restoration_preserves_history_line_endings_and_is_idempotent(string newline)
+    {
+        var folder = Folder();
+        try
+        {
+            var assessment = Suggested("goal");
+            var file = new PlanFile(new FakeGit(_ => new(false)));
+            file.WritePlan(folder, new("goal", "base", "branch", [new(Label: "Past step", Done: true, Commit: "1234567")], "Past evidence"));
+            Assert.True(file.WriteParts(folder, "goal", assessment));
+            var original = PlanFile.Read(folder).Replace("  Detail: Build engine", "  Detail: Build engine\n  Owner field: keep me", StringComparison.Ordinal)
+                .Replace("\n", newline, StringComparison.Ordinal);
+            File.WriteAllText(PlanFile.PlanPath(folder), original);
+            Assert.True(file.RestoreWholeGoal(folder, "goal"));
+            var restored = PlanFile.Read(folder);
+            Assert.Equal(original.Replace("Status: suggested", "Status: dropped", StringComparison.Ordinal), restored);
+            Assert.Equal("Past evidence", PlanFile.Parse(restored).Done);
+            Assert.True(new PlanFile(new FakeGit(_ => new(false))).RestoreWholeGoal(folder, "goal"));
+            Assert.Equal(restored, PlanFile.Read(folder));
+            Assert.False(file.RestoreWholeGoal(folder, "another goal"));
+            Assert.Equal(restored, PlanFile.Read(folder));
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
+    [Theory]
+    [InlineData("write")]
+    [InlineData("built")]
+    [InlineData("missing")]
+    public void Whole_goal_restoration_fails_without_losing_evidence(string failure)
+    {
+        var folder = Folder();
+        try
+        {
+            var assessment = Suggested("goal");
+            var git = new FakeGit(_ => new(false));
+            var file = new PlanFile(git);
+            file.WritePlan(folder, new("goal", "base", "branch"));
+            if (failure != "missing") Assert.True(file.WriteParts(folder, "goal", assessment));
+            if (failure == "built")
+                File.WriteAllText(PlanFile.PlanPath(folder), PlanFile.Read(folder).Replace("Status: suggested", "Status: built", StringComparison.Ordinal));
+            var before = PlanFile.Read(folder);
+            var failing = new PlanFile(git, replacePartPlan: (_, _) => throw new IOException("fixture write failure"));
+            Assert.False(failing.RestoreWholeGoal(folder, "goal"));
+            Assert.Equal(before, PlanFile.Read(folder));
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
     static FakeGit PartGit(string branch, Action? beforeSwitch = null, bool failSwitch = false, bool offline = false)
     {
         var current = "feat/parent";

@@ -15,6 +15,7 @@ public sealed class EngineRoutesTests
         Assert.Contains("GET /api/orchestrator", EngineRoutes.Table.Keys);
         Assert.Contains("POST /api/focus", EngineRoutes.Table.Keys);
         Assert.Contains("POST /api/orchestrator/ask", EngineRoutes.Table.Keys);
+        Assert.Contains("POST /api/orchestrator/goal-split/whole", EngineRoutes.Table.Keys);
         Assert.Contains("GET /api/plan", EngineRoutes.Table.Keys);
         string[] part3Routes =
         [
@@ -252,6 +253,52 @@ public sealed class EngineRoutesTests
         var crew = await world.Send("POST", "/api/orchestrator/crew", """{"projectId":"alpha"}""");
         Assert.Equal(400, crew.StatusCode);
         Assert.Contains("Invalid data.", crew.Body, StringComparison.Ordinal);
+
+        var missingIdentity = await world.Send("POST", "/api/orchestrator/goal-split/whole", """{"projectId":"alpha","goalId":"g-1"}""");
+        Assert.Equal(400, missingIdentity.StatusCode);
+        Assert.Contains("Invalid data.", missingIdentity.Body, StringComparison.Ordinal);
+
+        var extraField = await world.Send("POST", "/api/orchestrator/goal-split/whole", """{"projectId":"alpha","goalId":"g-1","taskId":"task-1","override":true}""");
+        Assert.Equal(400, extraField.StatusCode);
+        Assert.Contains("Invalid data.", extraField.Body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Whole_goal_route_refuses_stale_identity_without_mutating_the_notebook()
+    {
+        using var world = new World();
+        world.WriteNotebook(running: true);
+        var before = File.ReadAllText(world.PlanFile);
+        var reply = await world.Send("POST", "/api/orchestrator/goal-split/whole",
+            """{"projectId":"alpha","goalId":"g-stale","taskId":"task-stale"}""");
+        Assert.Equal(400, reply.StatusCode);
+        Assert.Contains("split goal is no longer current", reply.Body, StringComparison.Ordinal);
+        Assert.Equal(before, File.ReadAllText(world.PlanFile));
+    }
+
+    [Fact]
+    public async Task Snapshot_carries_saved_split_history_after_restart()
+    {
+        using var world = new World();
+        world.WriteNotebook(running: true);
+        world.Orchestrator.Store["projects"] = new JsonObject
+        {
+            ["alpha"] = new JsonObject
+            {
+                ["goalSize"] = new JsonObject
+                {
+                    ["goalId"] = "g-original", ["verdict"] = "too-big", ["override"] = "whole",
+                    ["parts"] = new JsonArray(new JsonObject { ["title"] = "Part one", ["status"] = "dropped", ["branch"] = "feature/one" })
+                },
+                ["goalSplit"] = new JsonObject { ["goalId"] = "g-original", ["stage"] = "built" }
+            }
+        };
+        var reply = await world.Send("GET", "/api/orchestrator?readOnly=1");
+        Assert.Equal(200, reply.StatusCode);
+        var project = JsonNode.Parse(reply.Body)!["projects"]!.AsArray().Single()!;
+        Assert.Equal("whole", project["goalSize"]!["override"]!.GetValue<string>());
+        Assert.Equal("dropped", project["goalSize"]!["parts"]![0]!["status"]!.GetValue<string>());
+        Assert.Equal("built", project["goalSplit"]!["stage"]!.GetValue<string>());
     }
 
     [Fact]
