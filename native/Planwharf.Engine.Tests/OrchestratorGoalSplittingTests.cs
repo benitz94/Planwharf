@@ -20,6 +20,8 @@ public sealed class OrchestratorGoalSplittingTests
     sealed class FakeLead : OrchestratorLeadQuestions.ILeadModelAdapter
     {
         public List<OrchestratorLeadQuestions.LeadAskInvocation> SizeCalls { get; } = [];
+        public string? WorkerSplit { get; set; }
+        public List<string> SplitQuestions { get; } = [];
         public Func<CancellationToken, Task<OrchestratorLeadQuestions.LeadSpokenResponse>> Reply { get; set; }
             = _ => Task.FromResult(Say(FitsReply));
         public static OrchestratorLeadQuestions.LeadSpokenResponse Say(string text) => new(text);
@@ -28,10 +30,57 @@ public sealed class OrchestratorGoalSplittingTests
         public async ValueTask<OrchestratorLeadQuestions.LeadSpokenResponse> AskModelAsync(
             OrchestratorLeadQuestions.LeadAskInvocation invocation, CancellationToken cancellationToken = default)
         {
-            // Other lead questions (the worker split, the crew choice) get an unusable answer.
+            // Other lead questions (the worker split, the crew choice) get an unusable answer unless a test sets one.
+            if ((invocation.AskKey ?? "").StartsWith("auto:", StringComparison.Ordinal) && WorkerSplit is not null)
+            {
+                SplitQuestions.Add(invocation.Question);
+                return Say(WorkerSplit);
+            }
             if (!(invocation.AskKey ?? "").StartsWith("size:", StringComparison.Ordinal)) return Say("no");
             SizeCalls.Add(invocation);
             return await Reply(cancellationToken);
+        }
+    }
+
+    // 74b: a git that keeps its branch and head in memory. Nothing touches a real repository or remote.
+    sealed class FakeGit : IPlanGit
+    {
+        public const string Base = "aaaaaaa1111111111111111111111111111111aa";
+        public string Current = "main";
+        public string Head = Base;
+        public readonly HashSet<string> Branches = new(StringComparer.Ordinal) { "main" };
+        public readonly List<string> Calls = [];
+        public bool FailSwitch, FailMergeBase;
+
+        public PlanGitResult Run(string folder, IReadOnlyList<string> args, int timeoutMs = 20000)
+        {
+            var command = string.Join(" ", args);
+            lock (Calls) Calls.Add(command);
+            if (command.StartsWith("show-ref --verify --quiet refs/heads/", StringComparison.Ordinal))
+                return new(Branches.Contains(command["show-ref --verify --quiet refs/heads/".Length..]));
+            if (command.StartsWith("switch --no-track -c ", StringComparison.Ordinal) || command.StartsWith("switch -c ", StringComparison.Ordinal))
+            {
+                if (FailSwitch) return new(false, Stderr: "fixture switch failure");
+                var name = args[args[1] == "--no-track" ? 3 : 2];
+                Branches.Add(name);
+                Current = name;
+                return new(true);
+            }
+            if (args.Count == 2 && args[0] == "switch" && Branches.Contains(args[1])) { Current = args[1]; return new(true); }
+            return command switch
+            {
+                "rev-parse --is-inside-work-tree" => new(true, "true"),
+                "status --porcelain" or "status --porcelain --untracked-files=all" => new(true),
+                "fetch origin" => new(true),
+                "symbolic-ref --short refs/remotes/origin/HEAD" => new(true, "origin/main"),
+                "rev-parse origin/main" => new(true, Base),
+                "merge-base HEAD origin/main" => FailMergeBase ? new(false) : new(true, Base),
+                "merge-base --is-ancestor " + Base + " HEAD" => new(true),
+                "branch --show-current" => new(true, Current),
+                "rev-parse HEAD" => new(true, Head),
+                "rev-parse --short=7 HEAD" => new(true, Head[..7]),
+                _ => new(false)
+            };
         }
     }
 
@@ -44,9 +93,18 @@ public sealed class OrchestratorGoalSplittingTests
         public Orchestrator Root;
         readonly JsonArray _models;
         readonly bool _withLead;
+        // 74b: with canSplit the fixture can create the part task and prepare branches (fake git).
+        readonly bool _canSplit;
+        public readonly FakeGit Git = new();
+        public readonly List<OrchestratorLeadQuestions.TaskPreparationRequest> Prepared = [];
+        public readonly HashSet<int> Finished = [];
+        public bool FailPrepare;
+        public Func<Task>? BeforePrepare;
+        public bool LoseReply;
 
-        public Fixture(bool oneModel = false, bool withLead = true, params string[] projects)
+        public Fixture(bool oneModel = false, bool withLead = true, bool canSplit = false, params string[] projects)
         {
+            _canSplit = canSplit;
             _dir = Path.Combine(ScenarioParityTests.RealRootForTests(Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar)),
                 "planwharf-size-" + Guid.NewGuid().ToString("N"));
             _withLead = withLead;
@@ -92,7 +150,9 @@ public sealed class OrchestratorGoalSplittingTests
             ReadPlan = _ => Task.FromResult(new NotebookPlan([.. Projects.Select(pair => new NotebookProject(
                 pair.Key, pair.Key, Folder(pair.Key), Revisions: [new NotebookRevision(pair.Value.Goal, Id: "1")],
                 Tasks: [pair.Value.Task]))])),
-            Now = () => "2026-01-01T00:00:00.000Z", IsProcessAlive = _ => true, KillWorker = _ => true,
+            Now = () => "2026-01-01T00:00:00.000Z", IsProcessAlive = pid => !Finished.Contains(pid), KillWorker = _ => true,
+            PrepareTask = _canSplit ? PrepareAsync : null,
+            WorkPlan = _canSplit ? new PlanFile(Git) : null,
             SpawnWorker = info => { Spawned.Add(info); return new JsonObject { ["pid"] = 4000 + Spawned.Count }; },
             InspectFolder = _ => new JsonObject { ["git"] = false, ["dirty"] = new JsonArray(), ["fileCount"] = 0, ["names"] = new JsonArray() }
         };
@@ -108,6 +168,48 @@ public sealed class OrchestratorGoalSplittingTests
             Assert.True(mega is not null, Text(Root.EntryRow(id)["doing"]));
             return Text(mega!["id"]);
         }
+
+        // As CSharpEngineConnection.PrepareTaskAsync: a new running chat task replaces the running one.
+        async ValueTask<JsonObject> PrepareAsync(OrchestratorLeadQuestions.TaskPreparationRequest request, CancellationToken _)
+        {
+            Prepared.Add(request);
+            if (BeforePrepare is not null) await BeforePrepare();
+            if (FailPrepare) return new JsonObject { ["ok"] = false, ["reason"] = "fixture refused" };
+            var raw = new JsonObject { ["kind"] = "implementation" };
+            if (request.GoldModel is not null) raw["goldModel"] = request.GoldModel.DeepClone();
+            var task = new NotebookTask("chat-part-" + Prepared.Count, request.Question.Split('\n')[0], Detail: request.Question,
+                Status: "running", RevisionId: "1", ExecutionVersion: 2, Raw: raw, Source: "chat");
+            Projects[request.ProjectId] = (Projects[request.ProjectId].Goal, task);
+            // The task was written, but the caller never hears so (a crash or a lost reply).
+            if (LoseReply) return new JsonObject { ["ok"] = false, ["reason"] = "reply lost" };
+            return new JsonObject { ["ok"] = true, ["task"] = new JsonObject { ["id"] = task.Id } };
+        }
+
+        // A fake worker ends with a valid structured result and exit evidence, as a real one writes them.
+        public void Complete(JsonObject info, string status = "COMPLETE")
+        {
+            var model = (JsonObject)info["worker"]!;
+            Directory.CreateDirectory(Path.GetDirectoryName(Text(info["structuredResultPath"]))!);
+            Directory.CreateDirectory(Path.GetDirectoryName(Text(info["exitPath"]))!);
+            File.WriteAllText(Text(info["structuredResultPath"]), new JsonObject
+            {
+                ["resultId"] = Text(info["resultId"]), ["attemptId"] = Text(info["attemptId"]),
+                ["subTaskId"] = Text(info["subTaskId"]), ["megaTaskId"] = Text(info["megaTaskId"]),
+                ["status"] = status, ["summary"] = "Fixture worker finished.", ["filesChanged"] = new JsonArray(),
+                ["tests"] = new JsonArray(), ["blockers"] = new JsonArray(), ["nextAction"] = "Review the fixture."
+            }.ToJsonString());
+            File.WriteAllText(Text(info["exitPath"]), new JsonObject
+            {
+                ["attemptId"] = Text(info["attemptId"]), ["provider"] = Text(model["provider"]),
+                ["model"] = Text(model["cli"]), ["exitCode"] = status == "COMPLETE" ? 0 : 1
+            }.ToJsonString());
+            Finished.Add(Spawned.IndexOf(info) + 4001);
+        }
+
+        public JsonObject? Split(string id = "a") => Root.EntryRow(id)["goalSplit"] as JsonObject;
+        public SizeAssessment SavedParts(string id = "a") => PlanFile.ParseParts(PlanFile.Parse(PlanText(id)).PartsText)!;
+        public int Events(string type, string megaId, string id = "a") => (Root.Store["execution"]?["timeline"] as JsonArray ?? [])
+            .OfType<JsonObject>().Count(e => Text(e["type"]) == type && Text(e["projectId"]) == id && Text(e["megaTaskId"] ?? e["reference"]?["megaTaskId"]) == megaId);
 
         public string Status(string megaId, string id = "a") => Text(Root.Bridge.Target(id, megaId)["status"]);
         public JsonObject? Size(string id = "a") => Root.EntryRow(id)["goalSize"] as JsonObject;
@@ -160,6 +262,8 @@ public sealed class OrchestratorGoalSplittingTests
         Assert.Equal(1, without.Notes("Planwharf could not judge the size of this goal (no lead model)"));
     }
 
+    // 74a stops below remain for an unsafe split (74b): here the fixture cannot create a part task or a branch,
+    // so part 1 cannot start and nothing starts. The successful split is covered by the 74b tests further down.
     [Fact]
     public async Task An_oversized_goal_starts_nothing_and_saves_the_suggested_parts()
     {
@@ -542,5 +646,433 @@ public sealed class OrchestratorGoalSplittingTests
         var parts = PlanFile.ParseParts(PlanFile.Parse(headingFixture.PlanText()).PartsText);
         Assert.NotNull(parts);
         Assert.Equal("feat/headed-part-1", parts.Parts[0].Branch);
+    }
+
+    // ==================== 74b: part 1 runs by itself ====================
+
+    static string Build(Fixture f, string megaId) => Text(f.Subs(megaId).First(sub => !Text(sub["title"]).StartsWith("Verify", StringComparison.Ordinal))["id"]);
+
+    async Task<(string Original, string Part)> SplitByApprovalAsync(Fixture f, string id = "a")
+    {
+        f.Lead.Answer(TooBigReply);
+        var original = await f.ProposeAsync(id);
+        var result = await f.Root.ApproveAsync(id, original);
+        Assert.True(result.Ok, result.Reason);
+        Assert.NotNull(result.MegaTaskId);
+        Assert.NotEqual(original, result.MegaTaskId);
+        return (original, result.MegaTaskId!);
+    }
+
+    [Fact]
+    public async Task An_approved_oversized_goal_runs_part_one_on_its_branch_build_then_verify()
+    {
+        using var f = new Fixture(canSplit: true);
+        var (original, part) = await SplitByApprovalAsync(f);
+        Assert.Equal(1, f.Notes("Too big for one pull request: split into 2 parts"));
+        Assert.Equal(0, f.Notes("Too big for one pull request: Planwharf suggests"));
+        var parentBuilders = f.Subs(original).Select(sub => (Text(sub["title"]).StartsWith("Verify", StringComparison.Ordinal), Text(sub["assignedModelId"]))).ToList();
+
+        // The whole-goal proposal is cancelled once, kept as history, and never ran.
+        Assert.Equal("CANCELLED", f.Status(original));
+        Assert.Equal("GOAL_SPLIT", Text(f.Root.Bridge.Target("a", original)["cancelledReason"]));
+        Assert.Equal(1, f.Events("MEGATASK_CANCELLED", original));
+        Assert.All(f.Subs(original), sub => Assert.Empty((JsonArray)sub["attemptIds"]!));
+
+        // The notebook task, the proposal and plan.md are part 1's, on part 1's branch.
+        var task = f.Projects["a"].Task;
+        Assert.Equal("Assess the size", task.Title);
+        Assert.Contains("Scope: engine/size.cs", task.Detail);
+        var mega = f.Root.Bridge.Target("a", part);
+        Assert.Equal(task.Id, Text(mega["taskId"]));
+        Assert.Equal("RUNNING", Text(mega["status"]));
+        var saved = f.SavedParts();
+        Assert.Equal(GoalSplitting.GoalId("Build a page"), saved.GoalId);
+        Assert.Equal("building", saved.Parts[0].Status);
+        Assert.Equal("suggested", saved.Parts[1].Status);
+        var plan = PlanFile.Parse(f.PlanText());
+        Assert.Equal(GoalSplitting.PartGoal(saved.Parts[0]), plan.Goal);
+        Assert.Equal(saved.Parts[0].Branch, plan.Branch);
+        Assert.Equal(saved.Parts[0].Branch, f.Git.Current);
+        Assert.Equal(1, f.Git.Calls.Count(call => call.StartsWith("switch --no-track -c " + saved.Parts[0].Branch, StringComparison.Ordinal)));
+
+        // Same crew and roles; every build step is held to part 1's scope.
+        var subs = f.Subs(part);
+        Assert.Equal(parentBuilders.Select(pair => pair.Item2).Distinct().Order(), subs.Select(sub => Text(sub["assignedModelId"])).Distinct().Order());
+        var build = subs.Single(sub => !Text(sub["title"]).StartsWith("Verify", StringComparison.Ordinal));
+        Assert.Equal("Assess the size", Text(build["title"]));
+        Assert.Equal(["engine/size.cs"], ((JsonArray)build["scope"]!).Select(Text));
+        var verify = Assert.Single(subs, sub => Text(sub["title"]).StartsWith(OrchestratorJobBuilding.VerifySliceTitle, StringComparison.Ordinal));
+        Assert.Equal(parentBuilders.First(pair => pair.Item1).Item2, Text(verify["assignedModelId"]));
+
+        // Build first; Verify only after it; built only after both, with the real commit.
+        var first = Assert.Single(f.Spawned);
+        Assert.Equal(Text(build["id"]), Text(first["subTaskId"]));
+        f.Git.Head = "bbbbbbb2222222222222222222222222222222bb";
+        f.Complete(first);
+        await f.Root.TickAsync("a");
+        Assert.Equal(2, f.Spawned.Count);
+        Assert.Equal(Text(verify["id"]), Text(f.Spawned[1]["subTaskId"]));
+        Assert.Equal("building", f.SavedParts().Parts[0].Status);
+        f.Complete(f.Spawned[1]);
+        await f.Root.TickAsync("a");
+        await f.Root.TickAsync("a");
+        Assert.Equal("COMPLETE", f.Status(part));
+        var done = f.SavedParts();
+        Assert.Equal("built", done.Parts[0].Status);
+        Assert.Equal(f.Git.Head[..7], done.Parts[0].Commit);
+        Assert.Equal("suggested", done.Parts[1].Status);
+        Assert.Equal("built", Text(f.Split()?["stage"]));
+
+        // One judgement, one part task; nothing for part 2.
+        Assert.Single(f.Lead.SizeCalls);
+        Assert.Single(f.Prepared);
+        Assert.Equal(2, f.Spawned.Count);
+    }
+
+    [Fact]
+    public async Task The_cancelled_id_names_its_replacement_and_nothing_splits_or_launches_twice()
+    {
+        using var f = new Fixture(canSplit: true);
+        var (original, part) = await SplitByApprovalAsync(f);
+        var spawned = f.Spawned.Count;
+
+        var old = await f.Root.ApproveAsync("a", original);
+        var again = await f.Root.ApproveAsync("a", part);
+        await f.Root.TickAsync("a");
+
+        Assert.False(old.Ok);
+        Assert.Contains(part, old.Reason);
+        Assert.Equal(part, old.MegaTaskId);
+        Assert.False(again.Ok);
+        Assert.Equal(spawned, f.Spawned.Count);
+        Assert.Single(f.Prepared);
+        Assert.Single(f.Lead.SizeCalls);
+        Assert.Equal(1, f.Events("MEGATASK_CANCELLED", original));
+        Assert.Equal(1, f.Events("MEGATASK_APPROVED", part));
+        Assert.Equal(1, f.Git.Calls.Count(call => call.StartsWith("switch --no-track -c ", StringComparison.Ordinal) && call.Contains("-part-1")));
+    }
+
+    [Fact]
+    public async Task A_branch_that_cannot_be_prepared_starts_nothing_and_may_be_tried_again()
+    {
+        using var f = new Fixture(canSplit: true);
+        f.Lead.Answer(TooBigReply);
+        var original = await f.ProposeAsync();
+        f.Git.FailSwitch = true;
+
+        var failed = await f.Root.ApproveAsync("a", original);
+
+        Assert.False(failed.Ok);
+        Assert.StartsWith("Too big for one pull request", failed.Reason);
+        Assert.Contains("Part 1 could not start", failed.Reason);
+        AssertHeld(f, original);
+        Assert.Empty(f.Prepared);
+        Assert.Null(f.Split());
+        Assert.Equal("suggested", f.SavedParts().Parts[0].Status);
+        Assert.Equal(0, f.Events("MEGATASK_CANCELLED", original));
+
+        f.Git.FailSwitch = false;
+        var retried = await f.Root.ApproveAsync("a", original);
+        Assert.True(retried.Ok, retried.Reason);
+        Assert.Single(f.Lead.SizeCalls);
+        Assert.Equal("CANCELLED", f.Status(original));
+        Assert.Single(f.Spawned);
+    }
+
+    [Fact]
+    public async Task A_failure_after_cancelling_resumes_after_a_restart_without_a_second_split()
+    {
+        using var f = new Fixture(canSplit: true);
+        f.Lead.Answer(TooBigReply);
+        var original = await f.ProposeAsync();
+        f.FailPrepare = true;
+
+        var failed = await f.Root.ApproveAsync("a", original);
+
+        Assert.False(failed.Ok);
+        Assert.Contains("fixture refused", failed.Reason);
+        Assert.Empty(f.Spawned);
+        Assert.Equal("CANCELLED", f.Status(original));
+        Assert.Equal("cancelled", Text(f.Split()?["stage"]));
+        await f.Root.TickAsync("a");
+        Assert.Empty(f.Spawned);
+
+        f.Root.Persist();
+        f.Root = f.Open();
+        f.FailPrepare = false;
+        var resumed = await f.Root.ApproveAsync("a", original);
+
+        Assert.True(resumed.Ok, resumed.Reason);
+        Assert.Single(f.Spawned);
+        Assert.Equal(2, f.Prepared.Count);
+        Assert.Single(f.Lead.SizeCalls);
+        Assert.Equal(1, f.Events("MEGATASK_CANCELLED", original));
+        Assert.Equal(1, f.Git.Calls.Count(call => call.StartsWith("switch --no-track -c ", StringComparison.Ordinal) && call.Contains("-part-1")));
+        Assert.Equal("proposed", Text(f.Split()?["stage"]));
+    }
+
+    [Fact]
+    public async Task A_part_goal_is_not_judged_again_but_still_passes_the_normal_approval_checks()
+    {
+        using var f = new Fixture(canSplit: true);
+        f.Lead.Answer(TooBigReply);
+        var original = await f.ProposeAsync();
+        // The part branch exists after the split, so opening it reads its merge base: refuse that once.
+        f.Git.FailMergeBase = true;
+
+        var refused = await f.Root.ApproveAsync("a", original);
+
+        Assert.False(refused.Ok);
+        Assert.Empty(f.Spawned);
+        var part = Text(f.Split()?["replacementMegaTaskId"]);
+        Assert.Equal("READY_FOR_APPROVAL", f.Status(part));
+        Assert.Equal(part, Text(f.Root.Bridge.Find("a", f.Projects["a"].Task.Id)?["id"]));
+
+        f.Git.FailMergeBase = false;
+        var approved = await f.Root.ApproveAsync("a", part);
+        Assert.True(approved.Ok, approved.Reason);
+        Assert.Single(f.Lead.SizeCalls);
+        Assert.Equal("RUNNING", f.Status(part));
+        Assert.Single(f.Spawned);
+    }
+
+    [Fact]
+    public async Task Gold_with_one_builder_keeps_exactly_its_model_through_the_split()
+    {
+        using var f = new Fixture(oneModel: true, canSplit: true);
+        f.Projects["a"] = ("Build a page", Fixture.Job("job-a", new JsonObject
+        {
+            ["goldModel"] = new JsonObject { ["id"] = Gold, ["provider"] = "claude", ["cli"] = "claude-opus-5-5" }
+        }));
+        var (_, part) = await SplitByApprovalAsync(f);
+
+        Assert.Equal(Gold, Text(Assert.Single(f.Prepared).GoldModel?["id"]));
+        Assert.All(f.Subs(part), sub =>
+        {
+            Assert.Equal(Gold, Text(sub["assignedModelId"]));
+            Assert.Equal(Gold, Text(sub["goldModel"]?["id"]));
+        });
+        Assert.Equal("claude", Text(Assert.Single(f.Spawned)["worker"]?["provider"]));
+    }
+
+    [Fact]
+    public async Task Autonomy_runs_part_one_instead_of_stopping_and_stops_once_it_is_built()
+    {
+        using var f = new Fixture(canSplit: true);
+        f.Lead.Answer(TooBigReply);
+        var original = await f.ProposeAsync();
+        var settings = await f.EnableAutonomyAsync();
+
+        await f.Root.AutonomyTickAsync();
+        await f.Root.AutonomyTickAsync();
+        await f.Root.TickAsync("a");
+
+        Assert.Equal("", Text(settings["stopReason"]));
+        var part = Text(f.Split()?["replacementMegaTaskId"]);
+        Assert.Equal("RUNNING", f.Status(part));
+        Assert.Equal("CANCELLED", f.Status(original));
+        var approved = (settings["approved"] as JsonArray ?? []).Select(Text).ToList();
+        Assert.Contains(part, approved);
+        Assert.Single(f.Spawned);
+        Assert.Equal("autonomy", Text(f.Root.Bridge.Target("a", part)["approvedBy"]));
+
+        f.Git.Head = "ccccccc3333333333333333333333333333333cc";
+        f.Complete(f.Spawned[0]);
+        await f.Root.TickAsync("a");
+        f.Complete(f.Spawned[1]);
+        await f.Root.TickAsync("a");
+        await f.Root.AutonomyTickAsync();
+        await f.Root.AutonomyTickAsync();
+
+        Assert.Equal("GOAL_PART_BUILT", Text(settings["stopReason"]));
+        Assert.Equal("built", f.SavedParts().Parts[0].Status);
+        Assert.Equal("suggested", f.SavedParts().Parts[1].Status);
+        Assert.Single(f.Prepared);
+        Assert.Equal(2, f.Spawned.Count);
+    }
+
+    [Fact]
+    public async Task Part_one_finishing_without_a_commit_is_not_marked_built()
+    {
+        using var f = new Fixture(canSplit: true);
+        var (_, part) = await SplitByApprovalAsync(f);
+        f.Complete(f.Spawned[0]);
+        await f.Root.TickAsync("a");
+        f.Complete(f.Spawned[1]);
+        await f.Root.TickAsync("a");
+        await f.Root.TickAsync("a");
+
+        Assert.Equal("COMPLETE", f.Status(part));
+        Assert.Equal("building", f.SavedParts().Parts[0].Status);
+        Assert.Equal("proposed", Text(f.Split()?["stage"]));
+        Assert.Equal(1, f.Notes("Part 1 finished, but no new commit was found"));
+    }
+
+    [Fact]
+    public async Task A_failed_part_is_never_marked_built_or_split_again()
+    {
+        using var f = new Fixture(canSplit: true);
+        var (_, part) = await SplitByApprovalAsync(f);
+        f.Git.Head = "ddddddd4444444444444444444444444444444dd";
+        f.Complete(f.Spawned[0], "FAILED");
+        await f.Root.TickAsync("a");
+        await f.Root.TickAsync("a");
+
+        Assert.NotEqual("COMPLETE", f.Status(part));
+        Assert.Single(f.Spawned);
+        Assert.Equal("building", f.SavedParts().Parts[0].Status);
+        Assert.Single(f.Prepared);
+        Assert.Single(f.Lead.SizeCalls);
+    }
+
+    [Fact]
+    public async Task Another_task_for_a_split_goal_is_held_until_the_goal_is_started_again()
+    {
+        using var f = new Fixture(canSplit: true);
+        await SplitByApprovalAsync(f);
+        var spawned = f.Spawned.Count;
+        f.Projects["a"] = ("Build a page", Fixture.Job("job-next"));
+        await f.Root.TickAsync("a");
+        var next = Text(f.Root.Bridge.Find("a", "job-next")?["id"]);
+
+        var held = await f.Root.ApproveAsync("a", next);
+
+        Assert.False(held.Ok);
+        Assert.Contains("already split", held.Reason);
+        Assert.Single(f.Lead.SizeCalls);
+        Assert.Single(f.Prepared);
+        Assert.Equal(spawned, f.Spawned.Count);
+        Assert.Equal("READY_FOR_APPROVAL", f.Status(next));
+
+        // Reset by the owner (once no worker is alive) ends the split; the goal is judged anew.
+        for (var index = 0; index < f.Spawned.Count; index++) f.Finished.Add(4001 + index);
+        var reset = await f.Root.ResetWorkAsync("a");
+        Assert.True(reset.Ok, reset.Reason);
+        Assert.Null(f.Split());
+    }
+
+    [Fact]
+    public async Task Splitting_one_project_leaves_another_untouched()
+    {
+        using var f = new Fixture(canSplit: true, projects: ["a", "b"]);
+        f.Lead.Answer(FitsReply);
+        var other = await f.ProposeAsync("b");
+        var otherPlan = f.PlanText("b");
+        var (_, part) = await SplitByApprovalAsync(f, "a");
+
+        Assert.Null(f.Split("b"));
+        Assert.Equal(otherPlan, f.PlanText("b"));
+        Assert.Equal("READY_FOR_APPROVAL", f.Status(other, "b"));
+        Assert.Equal("Create index.html", f.Projects["b"].Task.Title);
+        Assert.All(f.Prepared, request => Assert.Equal("a", request.ProjectId));
+        Assert.Throws<InvalidOperationException>(() => f.Root.Bridge.Target("b", part));
+    }
+
+    [Fact]
+    public async Task Concurrent_approvals_and_autonomy_during_the_split_make_one_part_and_one_launch()
+    {
+        using var f = new Fixture(canSplit: true);
+        f.Lead.Answer(TooBigReply);
+        var original = await f.ProposeAsync();
+        var settings = await f.EnableAutonomyAsync();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        f.BeforePrepare = () => { entered.TrySetResult(); return release.Task; };
+
+        var first = f.Root.ApproveAsync("a", original);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        var second = f.Root.ApproveAsync("a", original);
+        var tick = f.Root.AutonomyTickAsync();
+        release.SetResult();
+        var results = await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(30));
+        await tick.WaitAsync(TimeSpan.FromSeconds(30));
+        await f.Root.TickAsync("a");
+
+        Assert.Single(results, result => result.Ok);
+        var part = Text(f.Split()?["replacementMegaTaskId"]);
+        Assert.Equal("RUNNING", f.Status(part));
+        Assert.Single(f.Prepared);
+        Assert.Single(f.Spawned);
+        Assert.Single(f.Lead.SizeCalls);
+        Assert.Equal(1, f.Events("MEGATASK_CANCELLED", original));
+        Assert.Equal(1, f.Events("MEGATASK_APPROVED", part));
+        Assert.Equal("", Text(settings["stopReason"]));
+    }
+
+    [Fact]
+    public async Task Parallel_planning_within_part_one_is_held_to_its_scope()
+    {
+        using var f = new Fixture(canSplit: true);
+        f.Lead.Answer(TooBigReply);
+        f.Lead.WorkerSplit = """
+            {"why":"Two builders.","verify":"codex:gpt-6-luna","parts":[
+            {"title":"Engine","detail":"Size code.","files":["engine/size.cs","app/card.cs"],"dependsOn":[],"size":"normal","model":"claude:claude-opus-5-5"},
+            {"title":"Elsewhere","detail":"Out of scope.","files":["app/other.cs"],"dependsOn":[],"size":"normal","model":"codex:gpt-6-luna"}]}
+            """;
+        await f.ProposeAsync();
+        await f.EnableAutonomyAsync();
+
+        await f.Root.AutonomyTickAsync();
+        await f.Root.AutonomyTickAsync();
+
+        var part = Text(f.Split()?["replacementMegaTaskId"]);
+        Assert.Equal("RUNNING", f.Status(part));
+        var question = Assert.Single(f.Lead.SplitQuestions);
+        Assert.Contains("Assess the size: Judge before launch.", question);
+        var builds = f.Subs(part).Where(sub => !Text(sub["title"]).StartsWith("Verify", StringComparison.Ordinal)).ToList();
+        Assert.Equal(["Engine", "Elsewhere"], builds.Select(sub => Text(sub["title"])));
+        Assert.All(builds, sub => Assert.Equal(["engine/size.cs"], ((JsonArray)sub["scope"]!).Select(Text)));
+        Assert.Single(f.Subs(part), sub => Text(sub["title"]).StartsWith("Verify", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_part_task_made_before_a_lost_reply_is_adopted_not_made_again()
+    {
+        using var f = new Fixture(canSplit: true);
+        f.Lead.Answer(TooBigReply);
+        var original = await f.ProposeAsync();
+        f.LoseReply = true;
+
+        Assert.False((await f.Root.ApproveAsync("a", original)).Ok);
+        f.Root.Persist();
+        f.Root = f.Open();
+        f.LoseReply = false;
+        // The tick proposes the part from the task it finds; the owner approves that proposal.
+        await f.Root.TickAsync("a");
+        var part = Text(f.Root.Bridge.Find("a", f.Projects["a"].Task.Id)?["id"]);
+        var approved = await f.Root.ApproveAsync("a", part);
+
+        Assert.True(approved.Ok, approved.Reason);
+        Assert.Single(f.Prepared);
+        Assert.Single(f.Lead.SizeCalls);
+        Assert.Equal("proposed", Text(f.Split()?["stage"]));
+        Assert.Equal(part, Text(f.Split()?["replacementMegaTaskId"]));
+        Assert.Equal(["engine/size.cs"], ((JsonArray)f.Subs(part)[0]["scope"]!).Select(Text));
+        Assert.Equal(1, f.Events("MEGATASK_CANCELLED", original));
+    }
+
+    [Fact]
+    public async Task Gold_with_separate_verifier_keeps_gold_for_build_and_verifier_for_verify()
+    {
+        using var f = new Fixture(canSplit: true);
+        const string goldBuilder = "codex:gpt-6-luna";
+        f.Projects["a"] = ("Build a page", Fixture.Job("job-a", new JsonObject
+        {
+            ["goldModel"] = new JsonObject { ["id"] = goldBuilder, ["provider"] = "codex", ["cli"] = "gpt-6-luna" },
+            ["proposedSubTasks"] = new JsonArray(
+                new JsonObject { ["title"] = "Build whole goal", ["detail"] = "Build it.", ["assignedModelId"] = goldBuilder },
+                new JsonObject { ["title"] = OrchestratorJobBuilding.VerifySliceTitle, ["detail"] = OrchestratorJobBuilding.VerifySliceTitle, ["assignedModelId"] = Gold, ["dependsOn"] = new JsonArray(0) })
+        }));
+
+        var (_, part) = await SplitByApprovalAsync(f);
+
+        Assert.Equal(goldBuilder, Text(Assert.Single(f.Prepared).GoldModel?["id"]));
+        var subs = f.Subs(part);
+        var build = Assert.Single(subs, sub => !Text(sub["title"]).StartsWith("Verify", StringComparison.Ordinal));
+        var verify = Assert.Single(subs, sub => Text(sub["title"]).StartsWith(OrchestratorJobBuilding.VerifySliceTitle, StringComparison.Ordinal));
+        Assert.Equal(goldBuilder, Text(build["assignedModelId"]));
+        Assert.Equal(goldBuilder, Text(build["goldModel"]?["id"]));
+        Assert.Equal(Gold, Text(verify["assignedModelId"]));
+        Assert.Equal("codex", Text(Assert.Single(f.Spawned)["worker"]?["provider"]));
     }
 }

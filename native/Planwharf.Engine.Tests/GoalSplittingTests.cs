@@ -6,6 +6,16 @@ namespace Planwharf.Engine.Tests;
 
 public class GoalSplittingTests
 {
+    [Fact]
+    public void Part_goal_identity_is_independent_of_lifecycle_and_commit()
+    {
+        var suggested = new GoalPart(1, "g-123456789abc-p1", "Engine", "Build engine", ["Engine.cs"], [], "feat/part-1");
+        var built = suggested with { Status = "built", Commit = "abcdef0123456789" };
+        Assert.Equal("Engine: Build engine", GoalSplitting.PartGoal(suggested));
+        Assert.Equal(GoalSplitting.GoalId(GoalSplitting.PartGoal(suggested)), GoalSplitting.GoalId(GoalSplitting.PartGoal(built)));
+        Assert.Equal("", suggested.Commit);
+    }
+
     static AssessContext Context(string branch = "feat/goal") =>
         new(GoalSplitting.GoalId("Ship goal"), branch, "2026-12-11T12:00:00.000Z", new SizeEvidence(0, 0, 0, 4, ["docs/work.md"]));
 

@@ -10,7 +10,7 @@ public sealed class ExecutionTests
 {
     static string Text(JsonNode? node) => node?.ToString() ?? "";
     static JsonObject Obj(string json) => JsonNode.Parse(json)!.AsObject();
-    static (ExecutionBridge Bridge, JsonObject Row, List<string> Calls) ProposedBridge(bool launcher = true)
+    static (ExecutionBridge Bridge, JsonObject Row, List<string> Calls) ProposedBridge(bool launcher = true, Func<string>? newId = null)
     {
         var row = new JsonObject(); var calls = new List<string>();
         var models = new List<JsonObject> { Obj("""{"id":"codex:model-a","provider":"codex","cli":"model-a","label":"A","enabled":true,"available":true}"""),
@@ -24,7 +24,7 @@ public sealed class ExecutionTests
             Models = () => models, Now = () => "2026-01-01T00:00:00.000Z", LeadId = () => "codex:lead",
             SessionId = "session-1", Persist = () => calls.Add("persist"),
             SpawnWorker = launcher ? _ => { calls.Add("spawn"); return new JsonObject { ["pid"] = 123 }; } : null,
-            Files = new MemoryFiles(), NewId = () => "stable"
+            Files = new MemoryFiles(), NewId = newId ?? (() => "stable")
         });
         return (bridge, row, calls);
     }
@@ -88,6 +88,92 @@ public sealed class ExecutionTests
         Assert.Equal("Only a proposed MegaTask can be reassigned.", Assert.Throws<InvalidOperationException>(() =>
             bridge.Reassign("p", "MT-stable", ["codex:model-a", "codex:model-b"])).Message);
         Assert.Equal("RUNNING", mega["status"]!.GetValue<string>());
+    }
+
+    static JsonObject SplitJob(string id) => Obj("{\"id\":\"" + id + "\",\"title\":\"Part 1\",\"detail\":\"Only part one\",\"revision_id\":1,\"kind\":\"implementation\"}");
+    static int Cancelled(ExecutionBridge b) => b.Data.Timeline.OfType<JsonObject>().Count(e => Text(e["type"]) == "MEGATASK_CANCELLED");
+
+    [Fact]
+    public void GoalSplitCancelKeepsHistoryAllowsDistinctReplacementAndIsIdempotent()
+    {
+        var n = 0;
+        var (bridge, row, calls) = ProposedBridge(newId: () => n++ == 0 ? "stable" : "next" + n);
+        var gold = Obj("""{"id":"codex:model-b","provider":"codex","cli":"model-b"}""");
+        var job = ProposalJob(); job["goldModel"] = gold;
+        var mega = bridge.Propose(ProposalItem(), job, [ProposalPart()]);
+        var firstId = Text(mega["id"]);
+        var cancelled = bridge.CancelForGoalSplit("p", firstId, "job", "Part 1 of 3 follows.");
+        Assert.Equal("CANCELLED", Text(cancelled["status"]));
+        Assert.Equal("GOAL_SPLIT", Text(cancelled["cancelledReason"]));
+        Assert.Equal(1, Cancelled(bridge));
+        var cancellation = bridge.Data.Timeline.OfType<JsonObject>().Single(e => Text(e["type"]) == "MEGATASK_CANCELLED");
+        Assert.Contains("split", Text(cancellation["summary"]));
+        Assert.Equal(firstId, Text(cancellation["reference"]!["megaTaskId"]));
+        Assert.DoesNotContain("spawn", calls);
+        Assert.Contains("persist", calls);
+        Assert.Same(cancelled, bridge.CancelForGoalSplit("p", firstId, "job"));
+        Assert.Equal(1, Cancelled(bridge));
+        Assert.Single(bridge.Data.MegaTasks);
+        var sub = Assert.Single(bridge.Data.SubTasks.OfType<JsonObject>());
+        Assert.Equal("codex:model-a", Text(sub["assignedModelId"]));
+        Assert.Equal("model-a", Text(sub["proposedCli"]));
+        Assert.Equal("codex:model-b", Text(sub["goldModel"]!["id"]));
+        Assert.Null(row["megaTaskId"]);
+
+        var replacement = bridge.Propose(ProposalItem(), SplitJob("job-part-1"), [ProposalPart()]);
+        Assert.NotEqual(firstId, Text(replacement["id"]));
+        Assert.Equal("job-part-1", Text(replacement["taskId"]));
+        Assert.Equal("READY_FOR_APPROVAL", Text(replacement["status"]));
+        Assert.Equal(2, bridge.Data.MegaTasks.Count);
+        Assert.Equal("CANCELLED", Text(bridge.Target("p", firstId)["status"]));
+        Assert.Equal(Text(replacement["id"]), Text(row["megaTaskId"]));
+        Assert.Equal(1, Cancelled(bridge));
+    }
+
+    [Fact]
+    public void GoalSplitCancelRejectsStaleForeignApprovedAttemptedAndOtherCancelled()
+    {
+        var (bridge, _, calls) = ProposedBridge();
+        bridge.Propose(ProposalItem(), ProposalJob(), [ProposalPart()]);
+        Assert.Throws<InvalidOperationException>(() => bridge.CancelForGoalSplit("p", "MT-missing"));
+        Assert.Throws<InvalidOperationException>(() => bridge.CancelForGoalSplit("other", "MT-stable"));
+        Assert.Throws<InvalidOperationException>(() => bridge.CancelForGoalSplit("p", "MT-stable", "another-job"));
+        Assert.Equal("READY_FOR_APPROVAL", Text(bridge.Target("p", "MT-stable")["status"]));
+        Assert.Equal(0, Cancelled(bridge));
+
+        bridge.Data.SubTasks[0]!["attemptIds"]!.AsArray().Add("attempt-1");
+        Assert.Equal("A step of this proposal already ran.", Assert.Throws<InvalidOperationException>(() =>
+            bridge.CancelForGoalSplit("p", "MT-stable", "job")).Message);
+        bridge.Data.SubTasks[0]!["attemptIds"]!.AsArray().Clear();
+        bridge.Data.SubTasks[0]!["status"] = "RUNNING";
+        Assert.Throws<InvalidOperationException>(() => bridge.CancelForGoalSplit("p", "MT-stable"));
+        bridge.Data.SubTasks[0]!["status"] = "PENDING";
+
+        bridge.Approve("p", "MT-stable");
+        Assert.Throws<InvalidOperationException>(() => bridge.CancelForGoalSplit("p", "MT-stable", "job"));
+        Assert.Equal("RUNNING", Text(bridge.Target("p", "MT-stable")["status"]));
+        Assert.Equal(0, Cancelled(bridge));
+        Assert.DoesNotContain("spawn", calls);
+
+        var (second, _, _) = ProposedBridge();
+        second.Propose(ProposalItem(), ProposalJob(), [ProposalPart()]);
+        second.Target("p", "MT-stable")["status"] = "CANCELLED";
+        Assert.Throws<InvalidOperationException>(() => second.CancelForGoalSplit("p", "MT-stable"));
+        Assert.Equal(0, Cancelled(second));
+    }
+
+    [Fact]
+    public void GoalSplitCancelNeverTouchesAnotherProjectsOrProposalsMegaTask()
+    {
+        var n = 0;
+        var (bridge, _, _) = ProposedBridge(newId: () => n++ == 0 ? "stable" : "next" + n);
+        bridge.Propose(ProposalItem(), ProposalJob(), [ProposalPart()]);
+        var foreign = Obj("""{"project":{"id":"q","folder":"synthetic"},"revisions":[{"id":1,"direction":"x"}]}""");
+        var otherMega = bridge.Propose(foreign, ProposalJob(), [ProposalPart()]);
+        bridge.CancelForGoalSplit("p", "MT-stable", "job");
+        Assert.Equal("READY_FOR_APPROVAL", Text(otherMega["status"]));
+        Assert.Throws<InvalidOperationException>(() => bridge.CancelForGoalSplit("p", Text(otherMega["id"])));
+        Assert.Equal(1, Cancelled(bridge));
     }
 
     [Fact]

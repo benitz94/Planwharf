@@ -45,12 +45,31 @@ public sealed partial class Orchestrator
                 var mega = Bridge.Find(projectId, running.Id);
                 if (mega is null) return new(false, "No MegaTask proposal is available.");
                 if (string.IsNullOrEmpty(megaTaskId)) return new(false, "Approve requires the explicit proposed MegaTask ID.");
-                if (megaTaskId != Text(mega["id"])) return new(false, "Approval targets a different MegaTask from the current proposal.");
+                if (megaTaskId != Text(mega["id"]))
+                {
+                    // 74b: the goal was split; the old ID is cancelled and never approved.
+                    if (GoalSplitReplacementFor(projectId, megaTaskId) is { } replaced)
+                        return new(false, $"This proposal was replaced by part 1 of the split goal. Approve {replaced} instead.",
+                            MegaTaskId: replaced);
+                    return new(false, "Approval targets a different MegaTask from the current proposal.");
+                }
                 var size = await GoalSizeGateAsync(projectId, item, running, mega, cancellationToken).ConfigureAwait(false);
                 if (!size.Proceed) return WorkHeldBySize(size);
+                var steps = row["subTasks"] as JsonArray;
+                if (size.Replacement is { } replacement)
+                {
+                    // The owner approved the goal; its first part goes on through the same checks below.
+                    (item, running) = await WorkFindAsync(projectId, cancellationToken).ConfigureAwait(false);
+                    if (item is null || running is null) return new(false, "no running job");
+                    if (GoalSplitForTask(projectId, running) is null || Bridge.Find(projectId, running.Id)?["id"]?.ToString() != replacement)
+                        return new(false, "The task for part 1 is not the running job. Nothing was started.");
+                    mega = Bridge.Target(projectId, replacement);
+                    megaTaskId = replacement;
+                    steps = Bridge.Paint(mega)["subTasks"] as JsonArray;
+                }
                 if (Text(running.Raw?["kind"]) != "research" && mega["detached"]?.GetValueKind() != System.Text.Json.JsonValueKind.True)
                 {
-                    var opened = WorkOpenPlan(projectId, item, row["subTasks"] as JsonArray);
+                    var opened = WorkOpenPlan(projectId, item, steps, running);
                     if (!opened.Ok) { Persist(); return new(false, opened.Reason); }
                 }
                 Bridge.Approve(projectId, megaTaskId, policy);
@@ -124,6 +143,8 @@ public sealed partial class Orchestrator
             ["goldModel"] = string.IsNullOrEmpty(gold) ? null : gold
         };
         row["facts"] = facts.DeepClone();
+        // Starting the goal again ends a split of it (74b): the new start is judged anew.
+        row.Remove("goalSplit");
         if (!continuing) row["grillAsked"] = false;
         var sessionGrill = Store["grillPropose"]?.GetValueKind() != System.Text.Json.JsonValueKind.False
             && Text(Store["grillKind"]) != "off"
@@ -232,14 +253,17 @@ public sealed partial class Orchestrator
         return new(true, Timing: "deadline", DeadlineAt: at.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ"));
     }
 
-    (bool Ok, string? Reason) WorkOpenPlan(string projectId, NotebookProject item, JsonArray? steps)
+    (bool Ok, string? Reason) WorkOpenPlan(string projectId, NotebookProject item, JsonArray? steps, NotebookTask? task = null)
     {
         var folder = ProjectWorkspace.LinkedWorkspace(item.Folder);
         if (string.IsNullOrEmpty(folder)) return (true, null);
         try
         {
-            var planFile = new PlanFile(null);
+            var planFile = GoalSplitPlanFile();
             var goal = item.Revisions?.LastOrDefault()?.Direction?.Trim() ?? "";
+            // A part of a split goal (74b) works on the part's goal and on the part's own branch.
+            var part = task is null ? null : GoalSplitForTask(projectId, task);
+            if (part is not null) goal = Text(part["partGoal"]);
             var roster = RosterRows(projectId);
             var crewSteps = (steps ?? []).OfType<JsonObject>().Select(sub =>
             {
@@ -252,7 +276,8 @@ public sealed partial class Orchestrator
                     : title.StartsWith("Verify the work independently", StringComparison.Ordinal) ? "Verify" : "Build";
                 return new PlanStep(Role: role, Model: label, Title: title);
             }).ToArray();
-            var prepared = planFile.Prepare(folder, new PlanPrepareOptions(Goal: goal, Steps: crewSteps, KeepWorkPlan: Options.KeepWorkPlan?.Invoke() ?? false));
+            var prepared = planFile.Prepare(folder, new PlanPrepareOptions(Goal: goal, Steps: crewSteps,
+                KeepWorkPlan: Options.KeepWorkPlan?.Invoke() ?? false, Branch: part is null ? null : Text(part["branch"])));
             if (!prepared.Ok) return (false, prepared.Reason);
             return (true, null);
         }
@@ -420,6 +445,7 @@ public sealed partial class Orchestrator
             row["jobId"] = null; row["attemptId"] = null; row["megaTaskId"] = null; row["megaTask"] = null;
             row["subTasks"] = new JsonArray(); row["dispatch"] = new JsonArray(); row["approved"] = false;
             row["checkpoint"] = null; row["pendingAutoStart"] = null; row["resumeRequested"] = false; row["holdApproval"] = false;
+            row.Remove("goalSplit");
             Note(projectId, "Work reset by the user. Files in the project folder were left as they are.");
             Persist();
             return new(true);
@@ -433,10 +459,26 @@ public sealed partial class Orchestrator
     // stopped with "No eligible workers for the proposed MegaTask" whatever the team (owner, 5 December 2026).
     IReadOnlyList<JsonObject> DispatchPartsFor(NotebookProject item, NotebookTask task)
     {
+        GoalSplitTrackBuilt(item.Id);
         var job = CoreTaskJson(task);
         if (!job.ContainsKey("timing") && task.Timing is not null) job["timing"] = task.Timing;
         if (!job.ContainsKey("source") && !string.IsNullOrEmpty(task.Source)) job["source"] = task.Source;
         var goldId = Text(job["goldModel"]?["id"]) is { Length: > 0 } stored ? stored : task.GoldModel?.Id ?? "";
+        // Part 1 of a split goal (74b): the crew of the replaced proposal, every build step held to the part's scope.
+        if (GoalSplitForTask(item.Id, task) is { } split)
+        {
+            var partScope = (split["scope"] as JsonArray ?? []).Select(node => Text(node)).Where(path => path.Length > 0).ToList();
+            var crew = (split["crew"] as JsonArray ?? []).OfType<JsonObject>().Select(member => (JsonObject)member.DeepClone()).ToList();
+            if (crew.Count == 0) crew = [.. DispatchTeamFor(item, job)];
+            foreach (var member in crew)
+            {
+                var worker = ModelRoles.AssignmentRole(member) == "worker";
+                if (goldId.Length > 0 && worker) member["modelId"] = goldId;
+                if (worker && Text(member["type"]) is "" or "IMPLEMENTATION" && partScope.Count > 0)
+                    member["scope"] = GoalSplitScope(member["scope"] as JsonArray, partScope);
+            }
+            return crew;
+        }
         if (job["proposedSubTasks"] is JsonArray { Count: > 0 } proposed)
             return [.. proposed.OfType<JsonObject>().Select(sub =>
             {
@@ -445,6 +487,11 @@ public sealed partial class Orchestrator
                 part["slice"] = sub["title"]?.DeepClone();
                 return part;
             })];
+        return DispatchTeamFor(item, job);
+    }
+
+    IReadOnlyList<JsonObject> DispatchTeamFor(NotebookProject item, JsonObject job)
+    {
         var facts = EntryRow(item.Id)["facts"] as JsonObject;
         var roster = new JsonArray(RosterRows(item.Id).Select(model => (JsonNode?)model.DeepClone()).ToArray());
         var options = new JsonObject

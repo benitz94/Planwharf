@@ -10,7 +10,7 @@ public sealed record PlanSpec(string Goal = "", string Base = "", string Branch 
 { public string? PartsText { get; init; } }
 public sealed record ParsedPlan(string Goal, string Base, string Branch, string Rules, string Done, IReadOnlyList<PlanStep> Steps)
 { public string PartsText { get; init; } = ""; }
-public sealed record PlanPrepareOptions(string Goal = "", string? Branch = null, IReadOnlyList<PlanStep>? Steps = null, bool KeepWorkPlan = false);
+public sealed record PlanPrepareOptions(string Goal = "", string? Branch = null, IReadOnlyList<PlanStep>? Steps = null, bool KeepWorkPlan = false, bool WriteWorkPlan = true);
 public sealed record PlanPrepareResult(bool Ok, bool Git = false, string? Branch = null, string? Base = null, bool Offline = false, string? Chat = null, string? Reason = null);
 public sealed record PlanGitResult(bool Ok, string Stdout = "", string Stderr = "", string? Error = null);
 public interface IPlanGit
@@ -47,7 +47,7 @@ public sealed class ProcessPlanGit : IPlanGit
     }
 }
 
-public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock = null)
+public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock = null, Action<string, string>? replacePartPlan = null)
 {
     public const string ExcludeLine = "/.planwharf/";
     public const string Rules = "No push or merge. Files outside the goal are not touched.";
@@ -186,6 +186,7 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
             lines.Add("  Depends on: " + (part.DependsOn.Count == 0 ? "none" : string.Join(", ", part.DependsOn)));
             lines.Add("  Status: " + part.Status);
             lines.Add("  Detail: " + part.Detail);
+            if (part.Commit.Length > 0) lines.Add("  Commit: " + part.Commit);
         }
         return string.Join("\n", lines);
     }
@@ -210,16 +211,23 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
         for (var index = 5; index < lines.Length;)
         {
             if (lines[index].Length == 0) { index++; continue; }
-            if (index + 6 >= lines.Length) return null;
+            if (Regex.IsMatch(lines[index], @"^[A-Za-z][^:]*: ")) { index++; continue; }
             var title = Regex.Match(lines[index], @"^(\d+)\. (.+)$");
             if (!title.Success || !int.TryParse(title.Groups[1].Value, out var number) || number != parts.Count + 1) return null;
-            string? Field(int offset, string prefix) => lines[index + offset].StartsWith(prefix, StringComparison.Ordinal) ? lines[index + offset][prefix.Length..] : null;
-            var id = Field(1, "  Id: ");
-            var branch = Field(2, "  Branch: ");
-            var scopeText = Field(3, "  Scope: ");
-            var depsText = Field(4, "  Depends on: ");
-            var status = Field(5, "  Status: ");
-            var detail = Field(6, "  Detail: ");
+            var fields = new Dictionary<string, string>(StringComparer.Ordinal);
+            index++;
+            while (index < lines.Length && !Regex.IsMatch(lines[index], @"^\d+\. "))
+            {
+                var field = Regex.Match(lines[index], @"^  ([^:]+): (.*)$");
+                if (field.Success && !fields.TryAdd(field.Groups[1].Value, field.Groups[2].Value)) return null;
+                index++;
+            }
+            var id = fields.GetValueOrDefault("Id");
+            var branch = fields.GetValueOrDefault("Branch");
+            var scopeText = fields.GetValueOrDefault("Scope");
+            var depsText = fields.GetValueOrDefault("Depends on");
+            var status = fields.GetValueOrDefault("Status");
+            var detail = fields.GetValueOrDefault("Detail");
             if (id != $"{goalId}-p{number}" || !GoalSplitting.ValidBranch(branch) || scopeText is null || depsText is null
                 || string.IsNullOrWhiteSpace(status) || string.IsNullOrWhiteSpace(detail)) return null;
             var scopes = scopeText.Split(", ", StringSplitOptions.None);
@@ -233,11 +241,125 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
                     dependencies.Add(dependency);
                 }
             }
-            parts.Add(new(number, id, title.Groups[2].Value, detail, scopes, dependencies, branch!, status));
-            index += 7;
+            var commit = fields.GetValueOrDefault("Commit", "");
+            parts.Add(new(number, id, title.Groups[2].Value, detail, scopes, dependencies, branch!, status, commit));
         }
         if (parts.Count is < GoalSplitting.MinParts or > GoalSplitting.MaxParts) return null;
         return new(goalId, GoalSplitting.TooBig, lines[3][5..], new(areas, files, steps, cases, documents), lines[2][10..], parts);
+    }
+
+    // Runtime contract for 74b: call only after WriteParts succeeds. The parent goal and
+    // first part ID must match the persisted assessment. Success prepares the explicit
+    // branch through Prepare, changes Goal/Base/Branch and marks part 1 building in one
+    // atomic plan replacement. No steps or Done history are reset. The original goal is
+    // retained as a JSON string in Parts; the assessment Goal remains the parent ID.
+    // A retry of an already building/built part is a no-op (including after restart).
+    // Failure must prevent proposal launch; git may have switched before a write fails.
+    // Callers still own notebook/proposal authorization, launch deduplication and recovery.
+    public PlanPrepareResult PrepareFirstPart(string folder, string parentGoal, string partId)
+    {
+        lock (PartUpdates)
+        {
+            try
+            {
+                var original = File.ReadAllText(PlanPath(folder));
+                var parsed = Parse(original);
+                var assessment = ParseParts(parsed.PartsText);
+                var part = assessment?.Parts.FirstOrDefault();
+                if (assessment?.GoalId != GoalSplitting.GoalId(parentGoal) || part is null || part.Id != partId)
+                    return new(false, Reason: "The saved first part does not match this goal.");
+                var partGoal = Block(GoalSplitting.PartGoal(part));
+                if (parsed.Goal == partGoal && parsed.Branch == part.Branch && part.Status is "building" or "built")
+                    return new(true, Git: true, Branch: parsed.Branch, Base: parsed.Base);
+                if (parsed.Goal != Block(parentGoal) || part.Status != "suggested")
+                    return new(false, Reason: "The work plan changed before the first part could start.");
+                var prepared = Prepare(folder, new(Goal: GoalSplitting.PartGoal(part), Branch: part.Branch, WriteWorkPlan: false));
+                if (!prepared.Ok) return prepared;
+                if (!prepared.Git || prepared.Offline || prepared.Branch != part.Branch)
+                    return new(false, Reason: "The first part requires a branch from the refreshed remote base.");
+                var updated = ReplaceSection(original, "Goal", partGoal);
+                updated = ReplaceSection(updated, "Base", prepared.Base ?? "");
+                updated = ReplaceSection(updated, "Branch", part.Branch);
+                var newline = Newline(original);
+                var partsHeading = Regex.Match(updated, @"(?m)^## Parts\r?\n[\s\S]*?^Evidence: [^\r\n]*\r?\n");
+                var insertion = partsHeading.Index + partsHeading.Length;
+                updated = updated.Insert(insertion, "Original goal: " +
+                    System.Text.Json.Nodes.JsonValue.Create(parentGoal)!.ToJsonString() + newline);
+                updated = ChangePart(updated, partId, "building", "");
+                if (!ReplaceUnchanged(folder, original, updated))
+                    return new(false, Reason: "The work plan changed before the first part could be saved.");
+                return prepared;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            { return new(false, Reason: "Could not save the first part: " + error.Message); }
+        }
+    }
+
+    // Runtime calls built only after Build AND independent Verify succeed, supplying the
+    // actual completion commit. This API records that evidence; it does not infer success
+    // or mark the parent complete. Only suggested -> building -> built is accepted.
+    // Same-state retries are no-ops; built cannot be downgraded or given another commit.
+    // Unknown fields, other parts, steps, Done and line endings remain byte-identical.
+    public bool UpdatePartStatus(string folder, string parentGoal, string partId, string status, string commit = "")
+    {
+        lock (PartUpdates)
+        {
+            try
+            {
+                if (status is not ("building" or "built") ||
+                    (status == "built" ? !Regex.IsMatch(commit, @"\A[0-9a-fA-F]{7,40}\z") : commit.Length > 0)) return false;
+                var original = File.ReadAllText(PlanPath(folder));
+                var parsed = Parse(original);
+                var assessment = ParseParts(parsed.PartsText);
+                var part = assessment?.Parts.FirstOrDefault(item => item.Id == partId);
+                if (assessment?.GoalId != GoalSplitting.GoalId(parentGoal) || part is null || part.Number != 1 ||
+                    parsed.Goal != Block(GoalSplitting.PartGoal(part)) || parsed.Branch != part.Branch) return false;
+                if (part.Status == status) return part.Commit == commit;
+                if (part.Status != "building" || status != "built") return false;
+                return ReplaceUnchanged(folder, original, ChangePart(original, partId, status, commit));
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
+        }
+    }
+
+    static readonly object PartUpdates = new();
+    static string Newline(string text) => text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+    static string ReplaceSection(string text, string heading, string body)
+    {
+        var newline = Newline(text);
+        var pattern = new Regex(@"(?m)^## " + Regex.Escape(heading) + @"\r?\n[\s\S]*?(?=^## |\z)");
+        var replacement = "## " + heading + newline + newline + body.Replace("\n", newline, StringComparison.Ordinal) + newline + newline;
+        return pattern.IsMatch(text) ? pattern.Replace(text, _ => replacement, 1)
+            : text.Insert(Regex.Match(text, @"(?m)^## Parts\r?\n").Index, replacement);
+    }
+    static string ChangePart(string text, string partId, string status, string commit)
+    {
+        var section = Regex.Match(text, @"(?m)^## Parts\r?\n[\s\S]*?(?=^## |\z)");
+        var block = Regex.Matches(section.Value, @"(?m)^\d+\. [^\r\n]+\r?\n[\s\S]*?(?=^\d+\. |\z)")
+            .FirstOrDefault(candidate => Regex.IsMatch(candidate.Value, @"(?m)^  Id: " + Regex.Escape(partId) + @"\r?$"));
+        if (block is null) throw new IOException(Strings.T("The saved part is missing."));
+        var updated = Regex.Replace(block.Value, @"(?m)^  Status: [^\r\n]*", _ => "  Status: " + status);
+        if (commit.Length > 0)
+        {
+            if (Regex.IsMatch(updated, @"(?m)^  Commit: "))
+                updated = Regex.Replace(updated, @"(?m)^  Commit: [^\r\n]*", _ => "  Commit: " + commit);
+            else updated = Regex.Replace(updated, @"(?m)^  Detail: [^\r\n]*", match => match.Value + Newline(text) + "  Commit: " + commit);
+        }
+        var offset = section.Index + block.Index;
+        return text.Remove(offset, block.Length).Insert(offset, updated);
+    }
+    bool ReplaceUnchanged(string folder, string original, string updated)
+    {
+        var path = PlanPath(folder);
+        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(temporary, updated);
+            if (File.ReadAllText(path) != original) return false;
+            AtomicRename.RenameWithRetry(temporary, path, rename: replacePartPlan);
+            return true;
+        }
+        finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
 
     public bool WriteParts(string folder, string goal, SizeAssessment assessment)
@@ -422,7 +544,7 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
         if (!IsGit(folder))
         {
             var goal = options.Goal.Trim();
-            if (goal.Length > 0 || options.Steps is { Count: > 0 }) WritePlan(folder, new(goal, "Not a git repository.", "(none)", options.Steps, ""));
+            if (options.WriteWorkPlan && (goal.Length > 0 || options.Steps is { Count: > 0 })) WritePlan(folder, new(goal, "Not a git repository.", "(none)", options.Steps, ""));
             return new(true, Git: false);
         }
         if (!options.KeepWorkPlan) EnsureExclude(folder);
@@ -481,7 +603,7 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
             return new(false, Reason: $"Branch {name} does not contain {baseText}. Start again from that commit, or delete the branch and press Let the crew do it again.");
         var current = Git(folder, "branch", "--show-current").Stdout.Trim();
         if (current.Length == 0) current = name;
-        WritePlan(folder, new(goalText, baseText, current, options.Steps ?? []));
+        if (options.WriteWorkPlan) WritePlan(folder, new(goalText, baseText, current, options.Steps ?? []));
         if (setAside.Length > 0) chat = chat is null ? setAside : setAside + " " + chat;
         return new(true, true, current, baseText, chat is not null, chat);
     }

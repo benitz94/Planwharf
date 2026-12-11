@@ -755,6 +755,45 @@ public sealed partial class ExecutionBridge
         return Paint(mega);
     }
 
+    /// <summary>
+    /// Job 74b contract: cancels an unstarted proposal whose whole goal was judged too big, so the caller can
+    /// propose a distinct replacement (a different job id, e.g. part 1) through <see cref="Propose"/>.
+    /// Unlike <see cref="Replan"/>, which only rewrites the SubTasks of the same goal, this ends the MegaTask.
+    /// Requirements: the MegaTask belongs to <paramref name="projectId"/>, is READY_FOR_APPROVAL, was never approved,
+    /// and none of its SubTasks has an attempt, a result or a non-PENDING status; when
+    /// <paramref name="expectedTaskId"/> is given it must equal the proposal's job id (stale guard).
+    /// Effects: status CANCELLED, <c>cancelledReason</c> = "GOAL_SPLIT", exactly one MEGATASK_CANCELLED event naming the
+    /// split (keyed, so a retry adds nothing); the MegaTask, SubTasks (with model ids, provider/CLI, Gold) and older
+    /// events stay as history. A repeat call on a MegaTask already cancelled by this operation returns it unchanged.
+    /// It never launches anything and never touches another MegaTask.
+    /// </summary>
+    public JsonObject CancelForGoalSplit(string projectId, string megaTaskId, string? expectedTaskId = null, string detail = "")
+    {
+        var mega = Target(projectId, megaTaskId);
+        if (expectedTaskId is not null && Execution.Text(mega["taskId"]) != expectedTaskId)
+            throw new InvalidOperationException(Strings.T("The proposal is for a different goal than the one being split."));
+        if (Execution.Text(mega["status"]) == "CANCELLED")
+        {
+            if (Execution.Text(mega["cancelledReason"]) == "GOAL_SPLIT") return mega;
+            throw new InvalidOperationException(Strings.T("Only a proposal that has not started can be replaced by a goal split."));
+        }
+        if (Execution.Text(mega["status"]) != "READY_FOR_APPROVAL" || Execution.Truthy(mega["approvedAt"]) ||
+            Execution.Truthy(mega["approvedMegaTaskId"]) || Execution.Truthy(mega["completedAt"]))
+            throw new InvalidOperationException(Strings.T("Only a proposal that has not started can be replaced by a goal split."));
+        if (SubTasks(mega).Any(sub => Execution.Text(sub["status"]) != "PENDING" || (sub["attemptIds"] as JsonArray)?.Count > 0 ||
+                Execution.Truthy(sub["resultId"])) ||
+            Data.Results.OfType<JsonObject>().Any(r => Execution.Text(r["megaTaskId"]) == megaTaskId))
+            throw new InvalidOperationException("A step of this proposal already ran.");
+        mega["status"] = "CANCELLED"; mega["cancelledReason"] = "GOAL_SPLIT";
+        mega["nextAction"] = "Replaced by the first part of the split goal.";
+        Event(projectId, "MEGATASK_CANCELLED",
+            $"Replaced {Execution.Text(mega["title"])} because the goal was split into parts.{(detail.Length > 0 ? " " + detail : "")}",
+            new JsonObject { ["megaTaskId"] = megaTaskId }, $"goal-split-cancel:{projectId}:{megaTaskId}");
+        Paint(mega);
+        Options.Persist();
+        return mega;
+    }
+
     public JsonObject Reassign(string projectId, string megaTaskId, IReadOnlyList<string> modelIds, string why = "")
     {
         var mega = Target(projectId, megaTaskId);
