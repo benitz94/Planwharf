@@ -68,6 +68,8 @@ public static partial class OrchestratorLeadQuestions
         public Func<string?, JsonObject, JsonObject>? AttachWorkPlan { get; init; }
         // Whether the work the lead just reviewed finished (status COMPLETE), for the review-loop stop.
         public Func<string, string, bool>? WorkFinished { get; init; }
+        // Derived CheckOutcomes aggregate for (projectId, evalMegaTaskId) used to gate done=true decisions.
+        public Func<string, string?, JsonObject?>? CheckOutcomesFor { get; init; }
         public Func<JsonObject, JsonObject?, JsonObject>? CompactState { get; init; }
         public Action<LeadEffect>? OnEffect { get; init; }
         public Action<LeadAskProgress>? OnProgress { get; init; }
@@ -90,7 +92,8 @@ public static partial class OrchestratorLeadQuestions
         string? Reason = null, IReadOnlyList<LeadEffect>? Effects = null, JsonObject? Metadata = null);
     public sealed record LeadDecisionRequest(
         string ProjectId, Item Item, JsonObject Settings, string Question,
-        IReadOnlyList<Model> Roster, string? EvalMegaTaskId = null, Func<bool>? IsCurrent = null);
+        IReadOnlyList<Model> Roster, string? EvalMegaTaskId = null, Func<bool>? IsCurrent = null,
+        JsonObject? CheckOutcomes = null);
     public sealed record LeadDecisionResult(
         bool Ok, JsonObject? Decision, string? FailureReason = null, string? StopReason = null,
         JsonObject? Settings = null, IReadOnlyList<LeadEffect>? Effects = null);
@@ -1179,7 +1182,15 @@ public static partial class OrchestratorLeadQuestions
             });
         }
 
-        if (Truth(Field(decision, "done"))) return Stop("GOAL_REACHED", ok: true, parsed: decision);
+        if (Truth(Field(decision, "done")))
+        {
+            if (TryGetUnmetChecksNote(request, services) is { } unmetNote)
+            {
+                EmitEffect(services, effects, "note", request.ProjectId, new JsonObject { ["text"] = unmetNote });
+                return Stop("CHECKS_UNMET", ok: false, parsed: decision, failureReason: "CHECKS_UNMET");
+            }
+            return Stop("GOAL_REACHED", ok: true, parsed: decision);
+        }
         if (!Truth(Field(decision, "next"))) return new LeadDecisionResult(true, decision, Settings: nextSettings, Effects: effects);
 
         // Finished work the lead sends back again and again is a loop (job 52 on 2026-11-28, job 53 on 2026-11-29: each
@@ -1230,6 +1241,15 @@ public static partial class OrchestratorLeadQuestions
             });
         }
         return new LeadDecisionResult(true, decision, Settings: nextSettings, Effects: effects);
+    }
+
+    static string? TryGetUnmetChecksNote(LeadDecisionRequest request, LeadServices services)
+    {
+        var outcomes = request.CheckOutcomes ?? services.CheckOutcomesFor?.Invoke(request.ProjectId, request.EvalMegaTaskId);
+        if (!CheckOutcomes.HasUnmetRequiredChecks(outcomes)) return null;
+        var summary = CheckOutcomes.FormatUnmetSummary(outcomes)
+            ?? "Required checks are unmet. Run the required check(s) directly so an observed exit code 0 is recorded.";
+        return "Completion blocked because required checks are unmet: " + summary;
     }
 
     static readonly Regex TypedGrillMeRegex = new(@"^grill me[.!?]*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);

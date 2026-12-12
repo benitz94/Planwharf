@@ -725,6 +725,18 @@ public sealed partial class Orchestrator
         var subs = (Store["execution"]?["subTasks"] as JsonArray ?? []).OfType<JsonObject>()
             .Where(sub => Text(sub["megaTaskId"]) == megaId).ToList();
         if (subs.Count == 0 || subs.Any(sub => Text(sub["status"]) != "COMPLETE")) return false;
+        var checkOutcomes = GoalSplitMegaCheckOutcomes(mega);
+        if (CheckOutcomes.HasUnmetRequiredChecks(checkOutcomes))
+        {
+            var partNumberForChecks = (int?)record["partNumber"] ?? 1;
+            var summary = CheckOutcomes.FormatUnmetSummary(checkOutcomes) ?? "Required checks have not passed with an observed exit code 0.";
+            GoalSplitPause(projectId, "CHECKS_UNMET",
+                $"Part {partNumberForChecks} finished, but required checks are unmet and it is not marked built. {summary}");
+            if (Store["autonomy"]?[projectId] is JsonObject settings && Truthy(settings["enabled"])
+                && Text(settings["stopReason"]) != "CHECKS_UNMET")
+                AutonomyStop(projectId, settings, "CHECKS_UNMET");
+            return false;
+        }
         var folder = Text(record["folder"]);
         var partId = Text(record["partId"]);
         var partNumber = (int?)record["partNumber"] ?? 1;
@@ -755,6 +767,9 @@ public sealed partial class Orchestrator
         Persist();
         return true;
     }
+    JsonObject? GoalSplitMegaCheckOutcomes(JsonObject mega) =>
+        PaintMegaCheckOutcomes(mega);
+
     void GoalSplitPartStatus(string projectId, string partId, string status, string commit)
     {
         var parts = EntryRow(projectId)["goalSize"]?["parts"] as JsonArray;
@@ -782,7 +797,7 @@ public sealed partial class Orchestrator
         record.Remove("pauseReason");
         if (Store["autonomy"]?[projectId] is JsonObject settings && Truthy(settings["enabled"])
             && Text(settings["stopReason"]) is { Length: > 0 } stopReason
-            && (stopReason == pauseReason || stopReason is "GOAL_PART_PR_CLOSED" or "GOAL_SPLIT_PAUSED" or "GOAL_PART_FAILED"))
+            && (stopReason == pauseReason || stopReason is "GOAL_PART_PR_CLOSED" or "GOAL_SPLIT_PAUSED" or "GOAL_PART_FAILED" or "CHECKS_UNMET"))
             settings["stopReason"] = null;
         Persist();
     }
@@ -872,6 +887,22 @@ public sealed partial class Orchestrator
                 {
                     if (!GoalSplitting.AllPartsMerged(assessment))
                     { Fail("DEPENDENCIES", "No next part is ready. Review the unmerged parts and their dependencies."); return false; }
+                    var latestMegaId = Text(record["replacementMegaTaskId"]);
+                    var latestMega = latestMegaId.Length == 0 ? null : (Store["execution"]?["megaTasks"] as JsonArray ?? []).OfType<JsonObject>()
+                        .FirstOrDefault(candidate => Text(candidate["id"]) == latestMegaId && Text(candidate["projectId"]) == projectId);
+                    if (latestMega is not null)
+                    {
+                        var latestChecks = GoalSplitMegaCheckOutcomes(latestMega);
+                        if (CheckOutcomes.HasUnmetRequiredChecks(latestChecks))
+                        {
+                            var unmetSummary = CheckOutcomes.FormatUnmetSummary(latestChecks)
+                                ?? "Required checks have not passed with an observed exit code 0.";
+                            Fail("CHECKS_UNMET",
+                                $"All parts are merged, but required checks on the latest part are unmet. {unmetSummary}",
+                                "CHECKS_UNMET");
+                            return false;
+                        }
+                    }
                     var key = "goal-merged:" + assessment.GoalId;
                     var message = GoalSplitting.AllPartsMergedMessage(assessment.Parts.Count);
                     record["stage"] = "complete";

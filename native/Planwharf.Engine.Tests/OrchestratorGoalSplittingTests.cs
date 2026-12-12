@@ -207,17 +207,22 @@ public sealed class OrchestratorGoalSplittingTests
         }
 
         // A fake worker ends with a valid structured result and exit evidence, as a real one writes them.
-        public void Complete(JsonObject info, string status = "COMPLETE")
+        public void Complete(JsonObject info, string status = "COMPLETE", JsonArray? tests = null, string? logContent = null)
         {
             var model = (JsonObject)info["worker"]!;
             Directory.CreateDirectory(Path.GetDirectoryName(Text(info["structuredResultPath"]))!);
             Directory.CreateDirectory(Path.GetDirectoryName(Text(info["exitPath"]))!);
+            if (logContent is not null && Text(info["logPath"]) is { Length: > 0 } logPath)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
+                File.WriteAllText(logPath, logContent);
+            }
             File.WriteAllText(Text(info["structuredResultPath"]), new JsonObject
             {
                 ["resultId"] = Text(info["resultId"]), ["attemptId"] = Text(info["attemptId"]),
                 ["subTaskId"] = Text(info["subTaskId"]), ["megaTaskId"] = Text(info["megaTaskId"]),
                 ["status"] = status, ["summary"] = "Fixture worker finished.", ["filesChanged"] = new JsonArray(),
-                ["tests"] = new JsonArray(), ["blockers"] = new JsonArray(), ["nextAction"] = "Review the fixture."
+                ["tests"] = (JsonArray?)tests?.DeepClone() ?? new JsonArray(), ["blockers"] = new JsonArray(), ["nextAction"] = "Review the fixture."
             }.ToJsonString());
             File.WriteAllText(Text(info["exitPath"]), new JsonObject
             {
@@ -2067,5 +2072,186 @@ public sealed class OrchestratorGoalSplittingTests
         Assert.Null(settings["stopReason"]);
         Assert.Contains((JsonArray)f.Split()!["startedKeys"]!, key => Text(key) == "part-started:" + f.SavedParts().Parts[1].Id);
         Assert.Equal(1, f.Notes("Part 1 of 2 was merged"));
+    }
+
+    static string ObservedCommandLog(string command, int exitCode, string status = "completed") =>
+        new JsonObject
+        {
+            ["type"] = "item.completed",
+            ["item"] = new JsonObject
+            {
+                ["type"] = "command_execution",
+                ["command"] = command,
+                ["exit_code"] = exitCode,
+                ["status"] = status
+            }
+        }.ToJsonString() + "\n";
+
+    static JsonArray CheckTestsArray(string command, string status, string evidence) =>
+        new(new JsonObject { ["command"] = command, ["status"] = status, ["evidence"] = evidence });
+
+    [Theory]
+    [InlineData("failed")]
+    [InlineData("timed-out")]
+    [InlineData("unknown-reported")]
+    [InlineData("did-not-run")]
+    public async Task Unmet_required_checks_prevent_part_from_being_marked_built_or_reaching_goal(string kind)
+    {
+        using var f = new Fixture(canSplit: true);
+        await SplitByApprovalAsync(f);
+        var settings = await f.EnableAutonomyAsync();
+        f.Git.Head = "bbbbbbb2222222222222222222222222222222bb";
+
+        var (tests, logContent) = kind switch
+        {
+            "failed" => (CheckTestsArray("dotnet test", "FAILED", "1 failed"), ObservedCommandLog("dotnet test", 1)),
+            "timed-out" => (CheckTestsArray("dotnet test", "FAILED", "Command timed out after 30s"), null),
+            "unknown-reported" => (CheckTestsArray("dotnet test", "PASSED", "Claimed pass without stream execution"), null),
+            "did-not-run" => (CheckTestsArray("dotnet test", "NOT_RUN", "exit code 127"), ObservedCommandLog("dotnet test", 127)),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        };
+
+        for (var i = 0; i < 10 && f.Spawned.Count > 0; i++)
+        {
+            var pending = f.Spawned.Where(w => !f.Finished.Contains(f.Spawned.IndexOf(w) + 4001)).ToList();
+            if (pending.Count == 0) break;
+            foreach (var worker in pending)
+                f.Complete(worker, "COMPLETE", tests, logContent);
+            await f.Root.TickAsync("a");
+        }
+        await f.Root.GoalSplitTickAsync();
+
+        Assert.Equal("proposed", Text(f.Split()?["stage"]));
+        Assert.Equal("building", f.SavedParts().Parts[0].Status);
+        Assert.True((bool)f.Split()!["chainPaused"]!);
+        Assert.Equal("CHECKS_UNMET", Text(f.Split()?["pauseReason"]));
+        Assert.Equal("CHECKS_UNMET", Text(settings["stopReason"]));
+        Assert.NotEqual("GOAL_REACHED", Text(settings["stopReason"]));
+        Assert.Contains("dotnet test", Text(f.Split()?["chainAlert"]?["text"]));
+    }
+
+    [Fact]
+    public async Task GoalSplitContinue_blocks_goal_reached_when_all_parts_merged_but_latest_megatask_has_unmet_checks()
+    {
+        using var f = new Fixture(canSplit: true);
+        await SplitByApprovalAsync(f);
+        await BuildPartAsync(f);
+        var settings = await f.EnableAutonomyAsync();
+        f.Git.PrState = "MERGED";
+        await f.Root.GoalSplitTickAsync();
+        await f.Root.TickAsync("a");
+        Assert.Equal(2, f.Prepared.Count);
+        await BuildPartAsync(f);
+
+        var latestMegaId = Text(f.Split()?["replacementMegaTaskId"]);
+        var latestResult = (f.Root.Store["execution"]?["results"] as JsonArray ?? [])
+            .OfType<JsonObject>()
+            .Last(r => Text(r["megaTaskId"]) == latestMegaId);
+        latestResult["tests"] = CheckTestsArray("dotnet test", "PASSED", "Reported only");
+        latestResult.Remove("checkOutcomes");
+
+        await f.Root.GoalSplitTickAsync();
+
+        Assert.NotEqual("complete", Text(f.Split()?["stage"]));
+        Assert.True((bool)f.Split()!["chainPaused"]!);
+        Assert.Equal("CHECKS_UNMET", Text(f.Split()?["pauseReason"]));
+        Assert.Equal("CHECKS_UNMET", Text(settings["stopReason"]));
+        Assert.NotEqual("GOAL_REACHED", Text(settings["stopReason"]));
+    }
+
+    [Fact]
+    public async Task Observed_passing_checks_mark_part_built_and_reach_goal()
+    {
+        using var f = new Fixture(canSplit: true);
+        await SplitByApprovalAsync(f);
+        var settings = await f.EnableAutonomyAsync();
+
+        async Task BuildWithObservedPassAsync(string head)
+        {
+            f.Git.Head = head;
+            for (var i = 0; i < 10; i++)
+            {
+                foreach (var worker in f.Spawned.Where(w => !f.Finished.Contains(f.Spawned.IndexOf(w) + 4001)).ToList())
+                    f.Complete(worker, "COMPLETE",
+                        CheckTestsArray("dotnet test", "PASSED", "10 passed"),
+                        ObservedCommandLog("dotnet test", 0));
+                await f.Root.TickAsync("a");
+                if (Text(f.Split()?["stage"]) == "built") return;
+            }
+            Assert.Equal("built", Text(f.Split()?["stage"]));
+        }
+
+        await BuildWithObservedPassAsync("bbbbbbb2222222222222222222222222222222bb");
+        f.Git.PrState = "MERGED";
+        await f.Root.GoalSplitTickAsync();
+        await f.Root.TickAsync("a");
+        Assert.Equal(2, f.Prepared.Count);
+
+        await BuildWithObservedPassAsync("ccccccc3333333333333333333333333333333cc");
+        await f.Root.GoalSplitTickAsync();
+
+        Assert.Equal("complete", Text(f.Split()?["stage"]));
+        Assert.Equal("GOAL_REACHED", Text(settings["stopReason"]));
+    }
+
+    [Fact]
+    public async Task Zero_runtime_check_doc_only_work_marks_part_built_and_reaches_goal()
+    {
+        using var f = new Fixture(canSplit: true);
+        await SplitByApprovalAsync(f);
+        var settings = await f.EnableAutonomyAsync();
+
+        await BuildPartAsync(f);
+        Assert.Equal("built", Text(f.Split()?["stage"]));
+
+        f.Git.PrState = "MERGED";
+        await f.Root.GoalSplitTickAsync();
+        await f.Root.TickAsync("a");
+        Assert.Equal(2, f.Prepared.Count);
+
+        await BuildPartAsync(f);
+        await f.Root.GoalSplitTickAsync();
+
+        Assert.Equal("complete", Text(f.Split()?["stage"]));
+        Assert.Equal("GOAL_REACHED", Text(settings["stopReason"]));
+    }
+
+    [Fact]
+    public async Task Synthetic_zero_entry_unknown_checks_on_megatask_still_block_goal_splitting()
+    {
+        using var f = new Fixture(canSplit: true);
+        await SplitByApprovalAsync(f);
+        var settings = await f.EnableAutonomyAsync();
+        f.Git.Head = "bbbbbbb2222222222222222222222222222222bb";
+
+        for (var i = 0; i < 10 && f.Spawned.Count > 0; i++)
+        {
+            var pending = f.Spawned.Where(w => !f.Finished.Contains(f.Spawned.IndexOf(w) + 4001)).ToList();
+            if (pending.Count == 0) break;
+            foreach (var worker in pending)
+                f.Complete(worker, "COMPLETE");
+            await f.Root.TickAsync("a");
+        }
+
+        // Remove raw results and attach a synthetic unknown checkOutcomes with requiredChecks > 0 and empty entries.
+        var megaId = Text(f.Split()?["replacementMegaTaskId"]);
+        var results = (JsonArray)f.Root.Store["execution"]!["results"]!;
+        for (var i = results.Count - 1; i >= 0; i--)
+            if (results[i] is JsonObject r && Text(r["megaTaskId"]) == megaId) results.RemoveAt(i);
+        var mega = f.Root.Bridge.Target("a", megaId);
+        mega["checkOutcomes"] = new JsonObject
+        {
+            ["outcome"] = CheckOutcomes.Unknown,
+            ["requiredChecks"] = 2,
+            ["runtimeChecks"] = 2,
+            ["entries"] = new JsonArray()
+        };
+
+        await f.Root.GoalSplitTickAsync();
+
+        Assert.Equal("proposed", Text(f.Split()?["stage"]));
+        Assert.True((bool)f.Split()!["chainPaused"]!);
+        Assert.Equal("CHECKS_UNMET", Text(f.Split()?["pauseReason"]));
+        Assert.Equal("CHECKS_UNMET", Text(settings["stopReason"]));
     }
 }
