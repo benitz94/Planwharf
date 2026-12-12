@@ -1003,6 +1003,35 @@ public sealed class OrchestratorGoalSplittingTests
     }
 
     [Fact]
+    public async Task Resume_with_no_choice_takes_the_current_works_checkpoint_when_older_ones_wait()
+    {
+        // Owner, 13 December 2026: an older stopped part kept its checkpoint, so Resume on the current work answered
+        // only "Choose an explicit MegaTask and checkpoint for this project."
+        using var f = new Fixture(canSplit: true);
+        await SplitByApprovalAsync(f);
+        f.Complete(f.Spawned[0], "BLOCKED");
+        await f.Root.TickAsync("a");
+        await f.Root.TickAsync("a");
+        f.Projects["a"] = ("Build a page", Fixture.Job("job-finish"));
+        await f.Root.TickAsync("a");
+        var finish = Text(f.Root.Bridge.Find("a", "job-finish")?["id"]);
+        Assert.True((await f.Root.ApproveAsync("a", finish)).Ok);
+        f.Complete(f.Spawned[^1], "BLOCKED");
+        await f.Root.TickAsync("a");
+        await f.Root.TickAsync("a");
+
+        // As the app's Resume button: no MegaTask and no checkpoint named. The folder changed since the stop, so the
+        // first answer asks to confirm, about the current work; the confirmed one resumes it.
+        var asked = await f.Root.ResumeAsync("a");
+        Assert.False(asked.Ok);
+        Assert.Equal(finish, Text(asked.Details?["megaTaskId"]));
+        var resumed = await f.Root.ResumeAsync("a", new JsonObject { ["confirmChanges"] = true });
+
+        Assert.True(resumed.Ok, resumed.Reason);
+        Assert.Equal(finish, resumed.MegaTaskId);
+    }
+
+    [Fact]
     public async Task Splitting_one_project_leaves_another_untouched()
     {
         using var f = new Fixture(canSplit: true, projects: ["a", "b"]);

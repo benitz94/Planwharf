@@ -1643,6 +1643,12 @@ public sealed partial class ExecutionBridge
         Paint(mega); Options.Persist(); return mega;
     }
 
+    // A plan revision ID is stored as a number, or as its digits in a string by older notebooks.
+    static int? RevisionNumber(JsonNode? node) => node is JsonValue value
+        ? value.TryGetValue<int>(out var number) ? number
+        : value.TryGetValue<string>(out var text) && int.TryParse(text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var parsed) ? parsed : null
+        : null;
+
     public JsonObject Resume(JsonObject item, JsonObject job, JsonObject request)
     {
         var projectId = Execution.Text(item["project"]?["id"]);
@@ -1666,7 +1672,7 @@ public sealed partial class ExecutionBridge
         var facts = linked is null ? new JsonObject { ["error"] = "Relink a real local project folder before implementation.", ["git"] = false, ["dirty"] = new JsonArray() } : Options.Inspect(linked);
         var current = Execution.RepoState(folder, facts, Options.Files);
         var revisions = item["revisions"] as JsonArray ?? [];
-        var lastRevisionId = revisions.LastOrDefault()?["id"]?.GetValue<int>() ?? 0;
+        var lastRevisionId = RevisionNumber(revisions.LastOrDefault()?["id"]) ?? 0;
         var completedSubIds = new JsonArray(SubTasks(mega).Where(sub => Execution.Text(sub["status"]) == "COMPLETE").Select(sub => (JsonNode?)sub["id"]?.DeepClone()).ToArray());
         var diff = ProjectHistory.CheckpointDiff(cp, current, lastRevisionId, completedSubIds);
         var currentComparable = current["comparable"]?.GetValue<bool>() == true;
@@ -1674,7 +1680,7 @@ public sealed partial class ExecutionBridge
         var cpComparable = cpRepo["comparable"]?.GetValue<bool>() == true;
         var currentFingerprint = Execution.Text(current["fingerprint"]);
         var cpFingerprint = Execution.Text(cpRepo["fingerprint"]);
-        var cpRevisionId = cp["planRevisionId"]?.GetValue<int>() ?? -1;
+        var cpRevisionId = RevisionNumber(cp["planRevisionId"]) ?? -1;
         var confirmChanges = request["confirmChanges"]?.GetValue<bool>() == true;
         if ((!currentComparable || !cpComparable || currentFingerprint != cpFingerprint || lastRevisionId != cpRevisionId) && !confirmChanges)
         {
