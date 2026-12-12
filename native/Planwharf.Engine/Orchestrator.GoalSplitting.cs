@@ -754,8 +754,13 @@ public sealed partial class Orchestrator
     void GoalSplitUnpause(string projectId)
     {
         if (GoalSplitRecord(projectId) is not { } record) return;
+        var pauseReason = Text(record["pauseReason"]);
         record["chainPaused"] = false;
         record.Remove("pauseReason");
+        if (Store["autonomy"]?[projectId] is JsonObject settings && Truthy(settings["enabled"])
+            && Text(settings["stopReason"]) is { Length: > 0 } stopReason
+            && (stopReason == pauseReason || stopReason is "GOAL_PART_PR_CLOSED" or "GOAL_SPLIT_PAUSED" or "GOAL_PART_FAILED"))
+            settings["stopReason"] = null;
         Persist();
     }
 

@@ -2015,4 +2015,32 @@ public sealed class OrchestratorGoalSplittingTests
         Assert.Equal("Part 1 of 2 was merged: Planwharf started part 2, Show the card.", Text(f.Split()?["chainAlert"]?["text"]));
         Assert.Equal(1, f.Notes("Part 1 of 2 was merged"));
     }
+
+    [Fact]
+    public async Task Closed_pr_under_autonomy_resumes_via_resume_once_replacement_merges()
+    {
+        using var f = new Fixture(canSplit: true);
+        await SplitByApprovalAsync(f);
+        var settings = await f.EnableAutonomyAsync();
+        await BuildPartAsync(f);
+        await f.Root.AutonomyTickAsync();
+        Assert.Equal("GOAL_PART_BUILT", Text(settings["stopReason"]));
+
+        f.Git.PrState = "CLOSED";
+        await f.Root.GoalSplitTickAsync();
+        Assert.True((bool)f.Split()!["chainPaused"]!);
+        Assert.Equal("GOAL_PART_PR_CLOSED", Text(settings["stopReason"]));
+
+        f.Git.PrState = "MERGED";
+        var resumed = await f.Root.ResumeAsync("a");
+        Assert.True(resumed.Ok, resumed.Reason);
+        Assert.False((bool)f.Split()!["chainPaused"]!);
+        Assert.Equal(2, f.Prepared.Count);
+        var second = Text(f.Split()?["replacementMegaTaskId"]);
+        Assert.Equal("RUNNING", f.Status(second));
+        Assert.Equal(1, f.Events("MEGATASK_APPROVED", second));
+        Assert.Null(settings["stopReason"]);
+        Assert.Contains((JsonArray)f.Split()!["startedKeys"]!, key => Text(key) == "part-started:" + f.SavedParts().Parts[1].Id);
+        Assert.Equal(1, f.Notes("Part 1 of 2 was merged"));
+    }
 }
