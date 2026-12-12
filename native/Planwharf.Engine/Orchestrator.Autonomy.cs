@@ -162,6 +162,16 @@ public sealed partial class Orchestrator
         {
             if (Text(part["stage"]) == "complete")
             {
+                var splitMegaId = Text(step["megaTaskId"]);
+                var splitOutcomes = AutonomyMegaCheckOutcomes(projectId, splitMegaId);
+                if (CheckOutcomes.HasUnmetRequiredChecks(splitOutcomes))
+                {
+                    var summary = CheckOutcomes.FormatUnmetSummary(splitOutcomes)
+                        ?? "Required checks have not passed with an observed exit code 0.";
+                    Note(projectId, "Completion blocked because required checks are unmet: " + summary);
+                    AutonomyStop(projectId, settings, "CHECKS_UNMET");
+                    return;
+                }
                 AutonomyStop(projectId, settings, "GOAL_REACHED");
                 return;
             }
@@ -297,20 +307,45 @@ public sealed partial class Orchestrator
                     var label = Text(checks["label"]);
                     var timedOut = Truthy(checks["timedOut"]);
                     var exitCode = AutonomyNum(checks["exitCode"]);
-                    var seconds = Text(checks["seconds"]);
-                    Note(projectId, $"Planwharf ran {label}: {(timedOut ? "timed out" : exitCode == 0 ? "passed" : "failed, exit " + (int)exitCode!)} in {seconds} s.");
+                    var seconds = Text(checks["seconds"]) is { Length: > 0 } secText
+                        ? secText
+                        : AutonomyNum(checks["seconds"])?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "0";
+                    var checksOutcomes = checks["checkOutcomes"] as JsonObject;
+                    var outcomeState = CheckOutcomes.CanonicalState(Text(checksOutcomes?["outcome"]));
+                    var verdict = timedOut || outcomeState == CheckOutcomes.TimedOut
+                        ? "timed out"
+                        : exitCode == 127
+                            ? "did not run (exit 127)"
+                            : outcomeState == CheckOutcomes.DidNotRun
+                                ? (exitCode.HasValue ? $"did not run (exit {(int)exitCode.Value})" : "did not run")
+                                : exitCode == 0 && !CheckOutcomes.HasUnmetRequiredChecks(checksOutcomes)
+                                    ? "passed"
+                                    : exitCode.HasValue
+                                        ? "failed, exit " + (int)exitCode.Value
+                                        : CheckOutcomes.HasUnmetRequiredChecks(checksOutcomes)
+                                            ? "did not run"
+                                            : "failed";
+                    Note(projectId, $"Planwharf ran {label}: {verdict} in {seconds} s.");
                 }
             }
-            if (Autonomy.CleanFinish(results, checks))
+            var megaOutcomes = AutonomyMegaCheckOutcomes(projectId, evalMegaId);
+            var derivedOutcomes = AutonomyMergeCheckOutcomes(megaOutcomes, checks, evalMegaId);
+            if (Autonomy.CleanFinish(results, checks, derivedOutcomes))
             {
                 Note(projectId, "Goal accepted without a lead call: every slice finished without blockers and the fresh test run passed.");
                 AutonomyStop(projectId, settings, "GOAL_REACHED");
                 return;
             }
-            await AutonomyAskLeadAsync(projectId, itemJson, settings, Autonomy.EvaluationPrompt(new JsonObject
+            var promptOptions = new JsonObject
             {
-                ["name"] = item.Name, ["goal"] = goal ?? (JsonNode?)null, ["results"] = results, ["checks"] = checks
-            }), evalMegaId, cancellationToken).ConfigureAwait(false);
+                ["name"] = item.Name,
+                ["goal"] = goal ?? (JsonNode?)null,
+                ["results"] = results,
+                ["checks"] = checks
+            };
+            if (derivedOutcomes is not null) promptOptions["checkOutcomes"] = derivedOutcomes.DeepClone();
+            await AutonomyAskLeadAsync(projectId, itemJson, settings, Autonomy.EvaluationPrompt(promptOptions),
+                evalMegaId, cancellationToken, derivedOutcomes).ConfigureAwait(false);
             return;
         }
         // nudge
@@ -436,7 +471,7 @@ public sealed partial class Orchestrator
     // ==================== askLeadDecision (via OrchestratorLeadQuestions) ====================
 
     async Task AutonomyAskLeadAsync(string projectId, JsonObject item, JsonObject settings, string question,
-        string? evalMegaTaskId, CancellationToken cancellationToken)
+        string? evalMegaTaskId, CancellationToken cancellationToken, JsonObject? checkOutcomes = null)
     {
         var rosterRows = RosterRows(projectId);
         var roster = rosterRows.Select(m => new OrchestratorLeadQuestions.Model(m)).ToList();
@@ -448,7 +483,8 @@ public sealed partial class Orchestrator
             question,
             roster,
             evalMegaTaskId,
-            IsCurrent: () => AutonomyActive(projectId));
+            IsCurrent: () => AutonomyActive(projectId),
+            CheckOutcomes: checkOutcomes);
         var result = await OrchestratorLeadQuestions.AskLeadDecisionAsync(req, _options.AskModel, leadServices, cancellationToken).ConfigureAwait(false);
         // Apply effects from the result.
         AutonomyApplyDecisionEffects(projectId, settings, result);
@@ -550,6 +586,7 @@ public sealed partial class Orchestrator
                 try { return string.Equals(Text(Bridge.Target(pid, megaId)?["status"]), "COMPLETE", StringComparison.OrdinalIgnoreCase); }
                 catch { return false; }
             },
+            CheckOutcomesFor = (pid, megaId) => AutonomyMegaCheckOutcomes(pid, megaId),
             AttachWorkPlan = _options.FileSystem is not null ? (folder, state) =>
             {
                 try
@@ -867,9 +904,23 @@ public sealed partial class Orchestrator
         var previous = (Store["autonomy"] as JsonObject)?[projectId] as JsonObject ?? new JsonObject();
         var autonomy = Store["autonomy"] as JsonObject ?? new JsonObject();
         Store["autonomy"] = autonomy;
-        // Accepting work the lead kept sending back ends it: the goal is reached as the owner says.
+        // Accepting work the lead kept sending back ends it: the goal is reached as the owner says,
+        // unless derived required checks for the MegaTask/row are unmet.
         if (Text(decision["id"]).StartsWith("review-loop-", StringComparison.Ordinal) && Text(decision["answer"]) == Text(decision["suggestion"]))
         {
+            var megaId = Text(decision["megaTaskId"]);
+            var outcomes = AutonomyMegaCheckOutcomes(projectId, string.IsNullOrEmpty(megaId) ? null : megaId);
+            if (CheckOutcomes.HasUnmetRequiredChecks(outcomes))
+            {
+                var summary = CheckOutcomes.FormatUnmetSummary(outcomes)
+                    ?? "Required checks have not passed with an observed exit code 0.";
+                Note(projectId, "Cannot accept work as GOAL_REACHED because required checks are unmet: " + summary);
+                var blocked = (JsonObject)previous.DeepClone();
+                blocked["enabled"] = true;
+                autonomy[projectId] = blocked;
+                AutonomyStop(projectId, blocked, "CHECKS_UNMET");
+                return;
+            }
             Note(projectId, "You accepted the work as it is.");
             var accepted = (JsonObject)previous.DeepClone();
             accepted["enabled"] = true;
@@ -1093,12 +1144,142 @@ public sealed partial class Orchestrator
         return new JsonObject { ["ok"] = true };
     }
 
-    // Run checks in the project folder (optional; returns null if no runner is available).
-    Task<JsonObject?> AutonomyRunChecksAsync(string folder, CancellationToken cancellationToken)
+    JsonObject? PaintMegaCheckOutcomes(JsonObject mega)
     {
-        // The project-checks runner calls a live process; it is not injected in OrchestratorOptions.
-        // Return null to let the caller use the lead for evaluation instead.
-        return Task.FromResult<JsonObject?>(null);
+        var megaId = Text(mega["id"]);
+        var hasResults = (Store["execution"]?["results"] as JsonArray ?? []).OfType<JsonObject>()
+            .Any(r => Text(r["megaTaskId"]) == megaId);
+        var subs = (Store["execution"]?["subTasks"] as JsonArray ?? []).OfType<JsonObject>()
+            .Where(s => Text(s["megaTaskId"]) == megaId)
+            .ToList();
+        var hasHistorical = subs.Any(s => s["historicalCheckEntries"] is JsonArray { Count: > 0 });
+        var storedMega = mega["checkOutcomes"] as JsonObject;
+        var hasEntries = storedMega?["entries"] is JsonArray { Count: > 0 };
+        if (hasResults || hasHistorical || hasEntries)
+        {
+            Bridge.Paint(mega);
+            storedMega = mega["checkOutcomes"] as JsonObject;
+        }
+        if (storedMega is null) return null;
+        var filtered = CheckOutcomes.WithoutSupersededWorkerProcessEntries(storedMega, subs);
+        return ReferenceEquals(filtered, storedMega) ? (JsonObject)storedMega.DeepClone() : filtered;
+    }
+
+    JsonObject? AutonomyMegaCheckOutcomes(string projectId, string? megaTaskId)
+    {
+        JsonObject? mega = null;
+        if (!string.IsNullOrEmpty(megaTaskId))
+        {
+            try { mega = Bridge.Target(projectId, megaTaskId); }
+            catch (InvalidOperationException) { mega = null; }
+        }
+        if (mega is not null && PaintMegaCheckOutcomes(mega) is { } painted)
+            return painted;
+
+        if (!string.IsNullOrEmpty(megaTaskId))
+        {
+            var row = RowFor(projectId, megaTaskId);
+            var rowMegaId = Text(row["megaTaskId"]);
+            if ((string.IsNullOrEmpty(rowMegaId) || rowMegaId == megaTaskId) && row["checkOutcomes"] is JsonObject rowOutcomes)
+            {
+                return rowOutcomes["entries"] is JsonArray { Count: > 0 }
+                    ? CheckOutcomes.Recompute(rowOutcomes)
+                    : (JsonObject)rowOutcomes.DeepClone();
+            }
+        }
+        else if (EntryRow(projectId)["checkOutcomes"] is JsonObject entryOutcomes)
+        {
+            return entryOutcomes["entries"] is JsonArray { Count: > 0 }
+                ? CheckOutcomes.Recompute(entryOutcomes)
+                : (JsonObject)entryOutcomes.DeepClone();
+        }
+        return null;
+    }
+
+    static JsonObject? AutonomyMergeCheckOutcomes(JsonObject? megaOutcomes, JsonObject? checks, string? evalMegaId = null)
+    {
+        var runOutcomes = checks?["checkOutcomes"] as JsonObject
+            ?? (checks is not null ? CheckOutcomes.NormalizeCheckResult(checks) : null);
+        if (megaOutcomes is null && runOutcomes is null) return null;
+        if (megaOutcomes is null) return (JsonObject)runOutcomes!.DeepClone();
+        if (runOutcomes is null) return (JsonObject)megaOutcomes.DeepClone();
+
+        var evalAttemptId = string.IsNullOrEmpty(evalMegaId) ? "autonomy-eval" : "autonomy-eval:" + evalMegaId;
+        var entries = new List<JsonObject>();
+        CollectMergeEntries(megaOutcomes, "megatask checks", entries, attemptIdOverride: null);
+        CollectMergeEntries(runOutcomes, "project check", entries, attemptIdOverride: evalAttemptId);
+        return CheckOutcomes.Aggregate(entries);
+
+        static void CollectMergeEntries(JsonObject outcomes, string fallbackName, List<JsonObject> dest, string? attemptIdOverride)
+        {
+            void AddEntry(JsonObject rawSource)
+            {
+                var copy = (JsonObject)rawSource.DeepClone();
+                if (!string.IsNullOrEmpty(attemptIdOverride))
+                {
+                    var target = copy["rawEvidence"] as JsonObject ?? copy;
+                    if (string.IsNullOrWhiteSpace(Text(target["attemptId"])))
+                    {
+                        target["attemptId"] = attemptIdOverride;
+                        if (!ReferenceEquals(target, copy)) copy["attemptId"] = attemptIdOverride;
+                    }
+                }
+                dest.Add(copy);
+            }
+
+            if (outcomes["entries"] is JsonArray array && array.Count > 0)
+            {
+                foreach (var item in array.OfType<JsonObject>())
+                    AddEntry(item);
+                return;
+            }
+            if (outcomes["commands"] is JsonArray cmds && cmds.Count > 0)
+            {
+                foreach (var cmd in cmds.OfType<JsonObject>())
+                    AddEntry(cmd);
+                return;
+            }
+            if (CheckOutcomes.HasUnmetRequiredChecks(outcomes))
+            {
+                AddEntry(new JsonObject
+                {
+                    ["command"] = fallbackName,
+                    ["status"] = Text(outcomes["outcome"]) is { Length: > 0 } state ? state : CheckOutcomes.Unknown,
+                    ["provenance"] = CheckOutcomes.Reported,
+                    ["required"] = true,
+                    ["runtime"] = true
+                });
+            }
+        }
+    }
+
+    // Run checks in the project folder using the injected delegate when supplied, or ProjectChecks.RunChecks.
+    public async Task<JsonObject?> AutonomyRunChecksAsync(string folder, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (string.IsNullOrWhiteSpace(folder)) return null;
+        if (_options.RunChecks is not null)
+        {
+            var injected = await _options.RunChecks(folder, cancellationToken).ConfigureAwait(false);
+            if (injected is null) return null;
+            var copy = (JsonObject)injected.DeepClone();
+            copy["checkOutcomes"] = copy["checkOutcomes"] is JsonObject existing
+                ? (existing["entries"] is JsonArray { Count: > 0 } ? CheckOutcomes.Recompute(existing) : (JsonObject)existing.DeepClone())
+                : CheckOutcomes.NormalizeCheckResult(copy);
+            return copy;
+        }
+
+        var result = await ProjectChecks.RunChecks(folder).ConfigureAwait(false);
+        if (result is null) return null;
+        return new JsonObject
+        {
+            ["label"] = result.Label,
+            ["exitCode"] = result.ExitCode,
+            ["timedOut"] = result.TimedOut,
+            ["seconds"] = result.Seconds,
+            ["output"] = result.Output,
+            ["checkOutcomes"] = CheckOutcomes.NormalizeCheckResult(result)
+        };
     }
 
 }

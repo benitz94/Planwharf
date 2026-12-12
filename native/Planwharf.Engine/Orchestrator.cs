@@ -142,6 +142,8 @@ public sealed record OrchestratorOptions
     // Job 75a: the project tool check before any worker starts. Null runs the real check
     // (manifests in the linked folder, bounded version probes); tests inject a fake.
     public Func<string?, CancellationToken, Task<ProjectPrerequisiteReport>>? CheckPrerequisites { get; init; }
+    // Job 75b: optional project test runner delegate for autonomy evaluation; null runs ProjectChecks.RunChecks.
+    public Func<string, CancellationToken, Task<JsonObject?>>? RunChecks { get; init; }
     public Func<string, IReadOnlyList<string>, JsonObject?, Task<JsonObject>>? RunCommand { get; init; }
     // The lead model adapter and the calls in flight.
     public OrchestratorLeadQuestions.ILeadModelAdapter? AskModel { get; init; }
