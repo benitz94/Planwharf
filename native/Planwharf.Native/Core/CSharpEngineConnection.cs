@@ -85,6 +85,8 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
     internal Func<CancellationToken, Task<JsonArray>>? FetchPlansOverride { get; set; }
     internal OrchestratorLeadQuestions.ILeadModelAdapter? AskModelOverride { get; set; }
     internal Func<JsonObject, JsonObject>? SpawnWorkerOverride { get; set; }
+    // Job 75a: tests decide the project tool check; null checks the real computer.
+    internal Func<string?, CancellationToken, Task<ProjectPrerequisiteReport>>? CheckPrerequisitesOverride { get; set; }
     internal Func<int, bool>? IsProcessAliveOverride { get; set; }
     internal Func<int, bool>? KillWorkerOverride { get; set; }
     internal Func<JsonObject, Task>? BeforeNotebookSave { get; set; }
@@ -347,6 +349,7 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
             IsProcessAlive = IsProcessAliveOverride ?? Runner.IsProcessAlive,
             KillWorker = KillWorkerOverride ?? Runner.KillWorker,
             SpawnWorker = SpawnWorkerOverride ?? LaunchWorker,
+            CheckPrerequisites = CheckPrerequisitesOverride,
             RunCommand = RunCommandAsync,
             InspectFolder = OrchestratorState.DefaultInspectJson,
             ReadRepository = ReadRepositoryAsync,

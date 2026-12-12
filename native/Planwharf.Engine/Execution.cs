@@ -101,6 +101,8 @@ public sealed class ExecutionOptions
     public required Func<string?> LeadId { get; init; }
     public string? SessionId { get; init; }
     public Func<JsonObject, JsonObject>? SpawnWorker { get; init; }
+    // Job 75a: a message when the project's tools stop the launch, else null. Research is exempt.
+    public Func<string, string?, string?>? PrerequisiteBlock { get; init; }
     // Hosts must implement owned-process identity/tree checks here. No OS process fallback
     // is implicit; dispatch/recovery slices must enforce availability at their action boundary.
     public Func<int, bool>? IsProcessAlive { get; init; }
@@ -1105,11 +1107,19 @@ public sealed partial class ExecutionBridge
                 JsonValue.Create($"Enable the exact worker {assigned}, verify its remaining quota, and resume.");
             return;
         }
+        var previousWaiting = Execution.Text(sub["waitingFor"]);
         sub["waitingFor"] = null;
         if (!JsonNode.DeepEquals(worker["provider"], sub["proposedProvider"]) || !JsonNode.DeepEquals(worker["cli"], sub["proposedCli"]))
         { sub["status"] = "BLOCKED"; mega["nextAction"] = "Review changed provider/model configuration and explicitly reassign this slice on Resume."; return; }
         if (Execution.Text(sub["type"]) == "RESEARCH" && ProviderAdapters.AdapterFor(worker)?.SourceProtectedResearch != true)
         { sub["status"] = "BLOCKED"; mega["nextAction"] = "Source-protected research is not supported by this adapter."; return; }
+        // Job 75a: the last safe boundary before a worker starts. Missing or unknown project tools leave the
+        // step waiting (no attempt is claimed, nothing is spawned); it starts by itself once the tools are there.
+        if (Execution.Text(sub["type"]) != "RESEARCH" && !Execution.Truthy(mega["detached"]) && Options.PrerequisiteBlock is not null
+            && Options.PrerequisiteBlock(projectId, item["project"]?["folder"]?.GetValue<string>()) is { Length: > 0 } toolsMissing)
+        { sub["status"] = "PENDING"; sub["waitingFor"] = toolsMissing; mega["nextAction"] = toolsMissing; return; }
+        if (!string.IsNullOrEmpty(previousWaiting) && Execution.Text(mega["nextAction"]) == previousWaiting)
+            mega["nextAction"] = null;
         var claim = Options.ClaimAttempt(new JsonObject { ["taskId"] = sub["id"]?.DeepClone(),
             ["projectId"] = Execution.Truthy(mega["detached"]) ? "research:" + megaId : projectId,
             ["modelId"] = worker["id"]?.DeepClone(), ["candidates"] = new JsonArray(ModelsIn(projectId).Select(m => (JsonNode?)m.DeepClone()).ToArray()),

@@ -30,6 +30,13 @@ public sealed record WorkView(string Title, string Status, int Done, int Total, 
     public string PlainSummary { get; init; } = "";
     public string PlainSummaryFrom { get; init; } = "";
 }
+// Job 75a: the project tools that stop the work, with the owner's install command (to copy) and Check again.
+public sealed record PrerequisiteProblemView(string Tool, string Status, string Text, string InstallCommand, string DownloadUrl);
+public sealed record PrerequisitesView(string State, string Message, IReadOnlyList<PrerequisiteProblemView> Problems, IReadOnlyList<string> Issues)
+{
+    public bool Unknown => State == "unknown";
+    public string Signature => State + "|" + string.Join(";", Problems.Select(p => p.Tool + p.Status + p.Text + p.InstallCommand + p.DownloadUrl)) + "|" + string.Join(";", Issues);
+}
 public enum CrewAction { None, LetTheCrewDoIt, StopTheCrew, Approve, Resume, StopWork }
 public sealed record ProjectView(string Id, string Name, string Status, IReadOnlyList<ChatMessage> Messages, WorkView? Work,
     CrewAction Action, string ActionText, string Hint, string? NextGoal, string? MegaTaskId)
@@ -41,6 +48,8 @@ public sealed record ProjectView(string Id, string Name, string Status, IReadOnl
     // normal, safe or ultra-safe. Missing and unknown values are Normal.
     public string SavingMode { get; init; } = SavingModes.Normal;
     public string? Addition { get; init; }
+    // Job 75a: set while the last tool check stopped the work. Nothing starts from it; the owner presses Check again.
+    public PrerequisitesView? Prerequisites { get; init; }
 }
 
 // Reads the server's snapshot the way the chat page does: same labels, same next action, same stop sentences.
@@ -83,6 +92,18 @@ public static class ProjectViews
         if (value.TryGetValue<int>(out var number)) return number == 1;
         if (value.TryGetValue<string>(out var text)) return text.Length == 0 || text == "1";
         return false;
+    }
+
+    // The row's last tool check that stopped the work, or null when the tools were ready.
+    public static PrerequisitesView? Prerequisites(JsonObject? row)
+    {
+        if (row?["prerequisites"] is not JsonObject block || B(block["ready"])) return null;
+        var problems = (block["problems"] as JsonArray ?? []).OfType<JsonObject>()
+            .Select(p => new PrerequisiteProblemView(S(p["tool"]), S(p["status"]), S(p["text"]), S(p["installCommand"]), S(p["downloadUrl"])))
+            .Where(p => p.Tool.Length > 0).ToList();
+        var issues = (block["issues"] as JsonArray ?? []).OfType<JsonObject>().Select(i => S(i["text"])).Where(t => t.Length > 0).ToList();
+        if (problems.Count == 0 && issues.Count == 0) return null;
+        return new PrerequisitesView(S(block["state"]) == "unknown" ? "unknown" : "blocked", S(block["message"]), problems, issues);
     }
 
     public static GoalSplitView? Split(JsonObject row)
@@ -293,7 +314,7 @@ public static class ProjectViews
         if (chatMode == "talk" && action == CrewAction.LetTheCrewDoIt)
             (action, text, hint) = (CrewAction.None, "", Strings.T("A conversation with the lead. Nothing starts."));
         var timeLeft = work != null && stepsStillOpen(work) ? ChatViews.TimeLeft(row["timeLeft"], zone) : "";
-        return new ProjectView(id, S(row["name"]), StatusOf(snapshot, row), messages, work, action, text, hint, nextGoal, S(row["megaTaskId"]) is { Length: > 0 } mt ? mt : null) { TimeLeft = timeLeft, ChatMode = chatMode, SavingMode = savingMode, Addition = addition };
+        return new ProjectView(id, S(row["name"]), StatusOf(snapshot, row), messages, work, action, text, hint, nextGoal, S(row["megaTaskId"]) is { Length: > 0 } mt ? mt : null) { TimeLeft = timeLeft, ChatMode = chatMode, SavingMode = savingMode, Addition = addition, Prerequisites = Prerequisites(row) };
     }
 
     public static string FirstSentence(string text)

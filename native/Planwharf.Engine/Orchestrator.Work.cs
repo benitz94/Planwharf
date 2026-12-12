@@ -53,6 +53,11 @@ public sealed partial class Orchestrator
                             MegaTaskId: replaced);
                     return new(false, "Approval targets a different MegaTask from the current proposal.");
                 }
+                if (Text(running.Raw?["kind"]) != "research" && mega["detached"]?.GetValueKind() != System.Text.Json.JsonValueKind.True)
+                {
+                    var tools = await CheckProjectPrerequisitesAsync(projectId, item.Folder, cancellationToken).ConfigureAwait(false);
+                    if (!tools.Ready) return PrerequisitesRefused(tools);
+                }
                 var size = await GoalSizeGateAsync(projectId, item, running, mega, cancellationToken).ConfigureAwait(false);
                 if (!size.Proceed) return WorkHeldBySize(size);
                 var steps = row["subTasks"] as JsonArray;
@@ -84,6 +89,11 @@ public sealed partial class Orchestrator
                     Persist();
                 }
                 return new(true, Snapshot: snapshot, MegaTaskId: Text(mega["id"]));
+            }
+            if (Text(running.Raw?["kind"]) != "research")
+            {
+                var tools = await CheckProjectPrerequisitesAsync(projectId, item.Folder, cancellationToken).ConfigureAwait(false);
+                if (!tools.Ready) return PrerequisitesRefused(tools);
             }
             if (!(Truthy(row["approved"]) && Text(row["jobId"]) == running.Id))
             {
@@ -129,6 +139,9 @@ public sealed partial class Orchestrator
         if (!timing.Ok) return new(false, timing.Reason);
         var facts = Inspect(item.Folder);
         if (facts["error"] is not null) return new(false, Text(facts["error"]));
+        // Job 75a: with job 05's checks, before anything of the start is saved.
+        var tools = await CheckProjectPrerequisitesAsync(projectId, item.Folder, cancellationToken).ConfigureAwait(false);
+        if (!tools.Ready) return PrerequisitesRefused(tools);
         row["authorizedSessionId"] = SessionId;
         var clearJob = WorkReleaseRunningJob(projectId, item, facts);
         var latest = item.Revisions?.LastOrDefault();
@@ -229,6 +242,11 @@ public sealed partial class Orchestrator
         if (job is null) return new(false, "no running job");
         if (Text(job.Raw?["kind"]) != "research" && ProjectWorkspace.LinkedWorkspace(item.Folder) is null)
             return new(false, "Relink a real local project folder before Resume.");
+        if (Text(job.Raw?["kind"]) != "research")
+        {
+            var tools = await CheckProjectPrerequisitesAsync(projectId, item.Folder, cancellationToken).ConfigureAwait(false);
+            if (!tools.Ready) return PrerequisitesRefused(tools);
+        }
         if ((request?["megaTaskId"] is not null || request?["checkpointId"] is not null) && job.ExecutionVersion != 2)
             return new(false, "The explicit checkpoint does not belong to this legacy job.");
         try
@@ -551,5 +569,95 @@ public sealed partial class Orchestrator
         };
         var workers = OrchestratorTeamModels.PickWorkers(roster, options, IsLow);
         return [.. OrchestratorTeamModels.DispatchPlan(workers, job, facts).OfType<JsonObject>()];
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Job 75a: one prerequisite guard for every launch route (start, approval, resume, chat, autonomy,
+    // pull-request fix and the dispatch before SpawnWorker). Research is excluded: it builds nothing.
+    // ---------------------------------------------------------------------------------------------
+
+    // A dispatch reuses a blocked/unknown check this recent; a Ready check is never reused so a
+    // tool removed after start or approval always blocks at the next launch boundary.
+    const long PrerequisiteReuseMs = 30_000;
+    readonly System.Collections.Concurrent.ConcurrentDictionary<string, (ProjectPrerequisiteReport Report, string? Folder, long At)> _prerequisiteChecks
+        = new(StringComparer.Ordinal);
+
+    async Task<ProjectPrerequisiteReport> RunPrerequisiteCheckAsync(string? folder, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (_options.CheckPrerequisites is { } check) return await check(folder, cancellationToken).ConfigureAwait(false);
+            return await ProjectPrerequisites.CheckAsync(folder, null, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            // A check that failed is unknown, never ready.
+            return new ProjectPrerequisiteReport(folder, ProjectPrerequisiteState.Unknown, [],
+                [new DiscoveryIssue(DiscoveryIssueKind.UnreadableDirectory, ".", "check_failed: " + error.Message)], "unknown", _now());
+        }
+    }
+
+    // Checks the project's tools now and records the outcome on the project row for the window.
+    public async Task<ProjectPrerequisiteReport> CheckProjectPrerequisitesAsync(string projectId, string? folder,
+        CancellationToken cancellationToken = default, bool reuseRecent = false)
+    {
+        if (reuseRecent && _prerequisiteChecks.TryGetValue(projectId, out var recent)
+            && !recent.Report.Ready
+            && string.Equals(recent.Folder, folder, StringComparison.Ordinal)
+            && Environment.TickCount64 - recent.At < PrerequisiteReuseMs) return recent.Report;
+        var report = await RunPrerequisiteCheckAsync(folder, cancellationToken).ConfigureAwait(false);
+        RecordPrerequisites(projectId, folder, report);
+        return report;
+    }
+
+    void RecordPrerequisites(string projectId, string? folder, ProjectPrerequisiteReport report)
+    {
+        _prerequisiteChecks[projectId] = (report, folder, Environment.TickCount64);
+        var row = EntryRow(projectId);
+        var before = row["prerequisites"]?.ToJsonString();
+        if (report.Ready) row.Remove("prerequisites");
+        else
+        {
+            var json = ProjectPrerequisites.ToJson(report);
+            // The check time alone is not a change worth a log line.
+            var same = row["prerequisites"] is JsonObject old && Text(old["message"]) == Text(json["message"]);
+            row["prerequisites"] = json;
+            if (!same) Note(projectId, ProjectPrerequisites.Message(report));
+        }
+        if (before != row["prerequisites"]?.ToJsonString()) Persist();
+    }
+
+    // "Check again" from the window: checks, records, and never starts or approves anything.
+    public Task<JsonObject> CheckPrerequisitesAgainAsync(string projectId, CancellationToken cancellationToken = default)
+        => WithProjectGateAsync<JsonObject>(projectId, async () =>
+    {
+        if (string.IsNullOrWhiteSpace(projectId)) return new JsonObject { ["ok"] = false, ["reason"] = "invalid data" };
+        var (item, _) = await WorkFindAsync(projectId, cancellationToken).ConfigureAwait(false);
+        if (item is null) return new JsonObject { ["ok"] = false, ["reason"] = "project not found" };
+        var report = await CheckProjectPrerequisitesAsync(projectId, item.Folder, cancellationToken).ConfigureAwait(false);
+        return new JsonObject { ["ok"] = true, ["ready"] = report.Ready, ["prerequisites"] = ProjectPrerequisites.ToJson(report) };
+    }, cancellationToken);
+
+    // The refusal every explicit route returns: nothing started, the proposal and approval are kept.
+    static OrchestratorWorkResult PrerequisitesRefused(ProjectPrerequisiteReport report) =>
+        new(false, ProjectPrerequisites.Message(report) + "\n" + Strings.T("Nothing was started. Your proposal and approval are kept."),
+            Details: new JsonObject { ["prerequisites"] = ProjectPrerequisites.ToJson(report) });
+
+    // The sync guard for Execution's dispatch: a recent blocked/unknown check is reused, else the tools are checked now.
+    string? PrerequisiteBlockForDispatch(string projectId, string? folder)
+    {
+        if (string.IsNullOrEmpty(folder)) return null;
+        ProjectPrerequisiteReport report;
+        if (_prerequisiteChecks.TryGetValue(projectId, out var recent)
+            && !recent.Report.Ready
+            && Environment.TickCount64 - recent.At < PrerequisiteReuseMs
+            && string.Equals(recent.Folder, folder, StringComparison.Ordinal))
+            report = recent.Report;
+        else
+        {
+            report = Task.Run(() => RunPrerequisiteCheckAsync(folder, CancellationToken.None)).GetAwaiter().GetResult();
+            RecordPrerequisites(projectId, folder, report);
+        }
+        return report.Ready ? null : ProjectPrerequisites.Message(report);
     }
 }

@@ -668,6 +668,61 @@ public sealed partial class MainWindow : Window
         return splitPanel;
     }
 
+    // Job 75a: the project tools that stop the work. Planwharf never runs the install command: the owner copies it,
+    // installs, then presses Check again. Check again only checks; the pending Start or Approve stays the owner's.
+    Control PrerequisitesCard(string projectId, PrerequisitesView tools)
+    {
+        var panel = new StackPanel { Spacing = 8, Children = { Look.Head("alert", Palette.Warn, Palette.WarnSoft, Strings.T(tools.Unknown ? "Project tools not confirmed" : "Project tools missing"), 17) } };
+        panel.Children.Add(Line(Strings.T("Planwharf cannot start work in this project until these tools are ready:"), Palette.Text, 14));
+        foreach (var problem in tools.Problems)
+        {
+            var item = new StackPanel { Spacing = 4 };
+            item.Children.Add(Line("\u2022 " + problem.Text, Palette.Text, 14));
+            if (problem.InstallCommand.Length > 0)
+            {
+                item.Children.Add(Line(Strings.T("Install command for this system:"), Palette.Muted, 13));
+                var command = new SelectableTextBlock { Text = problem.InstallCommand, FontFamily = new FontFamily("monospace"), FontSize = 13,
+                    Foreground = Palette.Text, TextWrapping = TextWrapping.Wrap };
+                var copy = Look.Button(Strings.T("Copy"), "copy", Look.Kind.Small);
+                Avalonia.Automation.AutomationProperties.SetName(copy, Strings.T("Copy") + " " + problem.InstallCommand);
+                copy.Tag = problem.InstallCommand;
+                copy.Click += async (_, _) =>
+                {
+                    if (Clipboard == null) return;
+                    await Clipboard.SetTextAsync(problem.InstallCommand);
+                    copy.Content = Look.Label(Strings.T("Copied"), "check", 14, 5);
+                    copy.Foreground = Palette.Accent;
+                };
+                item.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { command, copy } });
+            }
+            if (problem.DownloadUrl.Length > 0)
+                item.Children.Add(Line(Strings.Format("Download: {0}", problem.DownloadUrl), Palette.Muted, 13));
+            panel.Children.Add(item);
+        }
+        foreach (var issue in tools.Issues) panel.Children.Add(Line("\u2022 " + issue, Palette.Text, 14));
+        panel.Children.Add(Line(Strings.T("Install them yourself, then press Check again. Planwharf never runs an install command."), Palette.Muted, 13));
+        var again = Look.Button(Strings.T("Check again"), "refresh", Look.Kind.Small);
+        Avalonia.Automation.AutomationProperties.SetName(again, Strings.T("Check again"));
+        again.HorizontalAlignment = HorizontalAlignment.Left;
+        again.IsEnabled = !busy;
+        again.Click += async (_, _) =>
+        {
+            if (busy || api is null) return;
+            busy = true;
+            again.IsEnabled = false;
+            actionError = null;
+            try
+            {
+                var checkedNow = await api.CheckPrerequisitesAsync(projectId);
+                if (checkedNow?["snapshot"] is JsonObject { } fresh && fresh["projects"] is JsonArray) Show(fresh);
+            }
+            catch (Exception error) { ShowActionError(error.Message); }
+            finally { busy = false; threadSig = null; Render(); await RefreshAsync(readOnly: false); }
+        };
+        panel.Children.Add(again);
+        return Look.Card(panel, Palette.Warn);
+    }
+
     Control CheckingCard(string projectId, WorkView work, TeamView team)
     {
         var panel = new StackPanel { Spacing = 8, Children = { Look.Head("lead", Palette.Lead, Palette.LeadSoft, Strings.T("Planwharf is checking the result"), 17) } };

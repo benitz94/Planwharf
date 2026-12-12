@@ -207,6 +207,8 @@ public sealed class OrchestratorPullRequestsTests
 
     sealed class Harness : IDisposable
     {
+        public ProjectPrerequisiteReport Tools = new(null, ProjectPrerequisiteState.Ready, [], [], "linux", "2026-01-01T00:00:00.000Z");
+        public readonly List<string?> ToolChecks = [];
         public string Dir { get; } = Path.Combine(Path.GetTempPath(), "planwharf-pr-" + Guid.NewGuid().ToString("N"));
         public string ProjectFolder { get; }
         public Orchestrator Orchestra { get; }
@@ -228,6 +230,8 @@ public sealed class OrchestratorPullRequestsTests
             {
                 Dir = omitDir ? null : Dir,
                 SessionId = "session-pr",
+                // Job 75a: the fake worktree is not on disk; the tools check is a seam here.
+                CheckPrerequisites = (folder, _) => { lock (ToolChecks) ToolChecks.Add(folder); return Task.FromResult(Tools); },
                 Now = now ?? (() => "2026-01-01T00:00:00.000Z"),
                 ReadPlan = readPlan ?? (_ => Task.FromResult(new NotebookPlan([
                     new NotebookProject("alpha", "Alpha", ProjectFolder, "owner/repo")
@@ -274,6 +278,7 @@ public sealed class OrchestratorPullRequestsTests
         {
             Dir = world.Dir,
             SessionId = "session-pr",
+            CheckPrerequisites = (folder, _) => Task.FromResult(world.Tools),
             Now = () => "2026-01-01T00:00:00.000Z",
             ReadPlan = _ => Task.FromResult(new NotebookPlan([
                 new NotebookProject("alpha", "Alpha", world.ProjectFolder, "owner/repo")
@@ -457,6 +462,40 @@ public sealed class OrchestratorPullRequestsTests
         await SettleAsync(world.Orchestra, "alpha");
         var startedEvents = TimelineEvents(world.Orchestra, "alpha").Where(e => Text(e["type"]) == "PR_FIX_STARTED").ToList();
         Assert.Contains(startedEvents, e => Text(e["summary"]).Contains("running it again was refused: use Re-run failed jobs on GitHub.", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task FixPullRequestAsync_checks_the_pull_request_worktree_tools_and_spawns_nothing_when_missing()
+    {
+        var spawned = 0;
+        using var world = new Harness(
+            models: new JsonArray(Model("gpt-6-luna", "GPT-6 Luna", "codex", "light")),
+            spawnWorker: info => { spawned++; return new JsonObject { ["pid"] = 0 }; },
+            isProcessAlive: _ => false,
+            runCommand: (cmd, args, _) =>
+            {
+                if (cmd == "gh" && args.Count > 1 && args[0] == "pr" && args[1] == "view")
+                    return Task.FromResult(CmdOk(OpenPrView(checks: new JsonArray(new JsonObject
+                    {
+                        ["context"] = "ci/circleci",
+                        ["state"] = "FAILURE"
+                    })).ToJsonString()));
+                if (cmd == "git" && args.Count > 0 && args[0] == "rev-parse")
+                    return Task.FromResult(CmdOk("abc\n"));
+                return Task.FromResult(CmdOk());
+            });
+        var tool = new PrerequisiteToolReport("dotnet", PrerequisiteProbeStatus.Missing, ["App/App.csproj"], "net10.0", null,
+            "executable-missing", new PrerequisiteInstallGuidance("sudo apt install dotnet-sdk-10.0", "https://dotnet.microsoft.com/download/dotnet", "install-then-check-again"));
+        world.Tools = new ProjectPrerequisiteReport(null, ProjectPrerequisiteState.Blocked, [tool], [], "linux", "2026-01-01T00:00:00.000Z");
+
+        Assert.True((await world.Orchestra.FixPullRequestAsync("alpha", 10))["started"]!.GetValue<bool>());
+        var blocked = await SettleAsync(world.Orchestra, "alpha");
+        Assert.Equal(0, spawned);
+        Assert.Contains("dotnet is missing", Text(blocked["fixes"]![0]!["text"]));
+        Assert.Equal("failed", Text(blocked["fixes"]![0]!["result"]));
+        // The check ran on the pull request's own worktree, not on the project folder.
+        Assert.Contains(world.ToolChecks, folder => folder is not null && folder.Contains("worktrees", StringComparison.Ordinal));
+        Assert.DoesNotContain(world.ToolChecks, folder => folder == world.ProjectFolder);
     }
 
     [Fact]

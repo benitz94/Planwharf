@@ -975,6 +975,94 @@ public sealed class EngineRoutesTests
     }
 
     [Fact]
+    public async Task Start_with_missing_tools_is_refused_and_check_again_clears_the_block_without_starting()
+    {
+        using var world = new World { UseDiskPlan = true };
+        world.WriteNotebook();
+        var version = JsonNode.Parse((await world.Send("GET", "/api/plan")).Body)!["version"]!.GetValue<string>();
+        world.ToolsOverride = new ProjectPrerequisiteReport(null, ProjectPrerequisiteState.Blocked,
+            [new PrerequisiteToolReport("dotnet", PrerequisiteProbeStatus.Missing, ["App/App.csproj"], "net10.0", null, "executable-missing",
+                new PrerequisiteInstallGuidance("sudo apt install dotnet-sdk-10.0", "https://dotnet.microsoft.com/download/dotnet", "install-then-check-again"))],
+            [], "linux", "2026-01-01T00:00:00.000Z");
+
+        var refused = await world.Send("POST", "/api/orchestrator/start", JsonSerializer.Serialize(new { version, projectId = "alpha" }));
+        Assert.Equal(400, refused.StatusCode);
+        Assert.Contains("dotnet is missing", refused.Body, StringComparison.Ordinal);
+        var plan = JsonNode.Parse((await world.Send("GET", "/api/plan")).Body)!;
+        Assert.Equal(version, plan["version"]!.GetValue<string>());
+        var row = JsonNode.Parse((await world.Send("GET", "/api/orchestrator")).Body)!["projects"]!.AsArray().OfType<JsonObject>()
+            .Single(p => p["id"]?.GetValue<string>() == "alpha");
+        Assert.Equal("sudo apt install dotnet-sdk-10.0", row["prerequisites"]!["problems"]![0]!["installCommand"]!.GetValue<string>());
+
+        Assert.Equal(400, (await world.Send("POST", "/api/orchestrator/prerequisites/check", "{}")).StatusCode);
+        Assert.Equal(400, (await world.Send("POST", "/api/orchestrator/prerequisites/check", """{"projectId":"alpha","start":true}""")).StatusCode);
+
+        world.ToolsOverride = new ProjectPrerequisiteReport(null, ProjectPrerequisiteState.Ready, [], [], "linux", "2026-01-01T00:00:00.000Z");
+        var again = await world.Send("POST", "/api/orchestrator/prerequisites/check", """{"projectId":"alpha"}""");
+        Assert.Equal(200, again.StatusCode);
+        var body = JsonNode.Parse(again.Body)!;
+        Assert.True(body["ready"]!.GetValue<bool>());
+        var cleared = body["snapshot"]!["projects"]!.AsArray().OfType<JsonObject>().Single(p => p["id"]?.GetValue<string>() == "alpha");
+        Assert.Null(cleared["prerequisites"]);
+        // Check again started nothing: the notebook is unchanged and no worker was asked for.
+        Assert.Equal(version, JsonNode.Parse((await world.Send("GET", "/api/plan")).Body)!["version"]!.GetValue<string>());
+        Assert.Equal(0, world.SpawnCount);
+    }
+
+    [Fact]
+    public async Task Approve_and_resume_routes_refuse_missing_tools_preserve_state_and_recover_after_check_again()
+    {
+        using var world = new World { UseDiskPlan = true };
+        world.WriteNotebook();
+        var version = JsonNode.Parse((await world.Send("GET", "/api/plan")).Body)!["version"]!.GetValue<string>();
+        Assert.Equal(200, (await world.Send("POST", "/api/orchestrator/grill", """{"propose":false,"kind":"me"}""")).StatusCode);
+        Assert.Equal(201, (await world.Send("POST", "/api/orchestrator/start", JsonSerializer.Serialize(new { version, projectId = "alpha" }))).StatusCode);
+        await world.Orchestrator.TickAsync("alpha");
+
+        var row = JsonNode.Parse((await world.Send("GET", "/api/orchestrator")).Body)!["projects"]!.AsArray().OfType<JsonObject>()
+            .Single(p => p["id"]?.GetValue<string>() == "alpha");
+        var megaTaskId = row["megaTask"]!["id"]!.GetValue<string>();
+        Assert.Equal("READY_FOR_APPROVAL", row["megaTask"]!["status"]!.GetValue<string>());
+
+        world.ToolsOverride = new ProjectPrerequisiteReport(null, ProjectPrerequisiteState.Blocked,
+            [new PrerequisiteToolReport("dotnet", PrerequisiteProbeStatus.Missing, ["App/App.csproj"], "net10.0", null, "executable-missing",
+                new PrerequisiteInstallGuidance("sudo apt install dotnet-sdk-10.0", "https://dotnet.microsoft.com/download/dotnet", "install-then-check-again"))],
+            [], "linux", "2026-01-01T00:00:00.000Z");
+
+        var refusedApprove = await world.Send("POST", "/api/orchestrator/approve", JsonSerializer.Serialize(new { projectId = "alpha", megaTaskId }));
+        Assert.Equal(400, refusedApprove.StatusCode);
+        Assert.Contains("dotnet is missing", refusedApprove.Body, StringComparison.Ordinal);
+        Assert.Equal(0, world.SpawnCount);
+        Assert.Equal(400, (await world.Send("POST", "/api/orchestrator/prerequisites/check", """{"projectId":"missing-project"}""")).StatusCode);
+
+        world.ToolsOverride = new ProjectPrerequisiteReport(null, ProjectPrerequisiteState.Ready, [], [], "linux", "2026-01-01T00:00:00.000Z");
+        Assert.Equal(200, (await world.Send("POST", "/api/orchestrator/prerequisites/check", """{"projectId":"alpha"}""")).StatusCode);
+        Assert.Equal(0, world.SpawnCount);
+
+        var approved = await world.Send("POST", "/api/orchestrator/approve", JsonSerializer.Serialize(new { projectId = "alpha", megaTaskId }));
+        Assert.Equal(200, approved.StatusCode);
+        var afterApprove = world.SpawnCount;
+        Assert.True(afterApprove > 0);
+
+        Assert.Equal(200, (await world.Send("POST", "/api/orchestrator/stop", JsonSerializer.Serialize(new { projectId = "alpha", megaTaskId }))).StatusCode);
+        world.ToolsOverride = new ProjectPrerequisiteReport(null, ProjectPrerequisiteState.Blocked,
+            [new PrerequisiteToolReport("dotnet", PrerequisiteProbeStatus.Missing, ["App/App.csproj"], "net10.0", null, "executable-missing",
+                new PrerequisiteInstallGuidance("sudo apt install dotnet-sdk-10.0", "https://dotnet.microsoft.com/download/dotnet", "install-then-check-again"))],
+            [], "linux", "2026-01-01T00:00:00.000Z");
+
+        var refusedResume = await world.Send("POST", "/api/orchestrator/resume", JsonSerializer.Serialize(new { projectId = "alpha", megaTaskId }));
+        Assert.Equal(400, refusedResume.StatusCode);
+        Assert.Contains("dotnet is missing", refusedResume.Body, StringComparison.Ordinal);
+        Assert.Equal(afterApprove, world.SpawnCount);
+
+        world.ToolsOverride = new ProjectPrerequisiteReport(null, ProjectPrerequisiteState.Ready, [], [], "linux", "2026-01-01T00:00:00.000Z");
+        Assert.Equal(200, (await world.Send("POST", "/api/orchestrator/prerequisites/check", """{"projectId":"alpha"}""")).StatusCode);
+        var resumed = await world.Send("POST", "/api/orchestrator/resume", JsonSerializer.Serialize(new { projectId = "alpha", megaTaskId }));
+        Assert.Equal(200, resumed.StatusCode);
+        Assert.True(world.SpawnCount > afterApprove);
+    }
+
+    [Fact]
     public async Task Orchestrator_start_enters_grill_then_creates_phase2_task_and_ticks()
     {
         using var world = new World { UseDiskPlan = true };
@@ -2043,9 +2131,12 @@ public sealed class EngineRoutesTests
         public bool RefreshModelsEnabled { get; set; }
         public bool UseDiskPlan { get; set; }
         public Func<string, JsonObject>? InspectFolderOverride { get; set; }
+        // Job 75a: a fixed tool check result; null checks the fixture folder for real (it has no manifests).
+        public ProjectPrerequisiteReport? ToolsOverride { get; set; }
         public Func<string, IReadOnlyList<string>, JsonObject?, Task<JsonObject>>? RunCommandOverride { get; set; }
         public List<(bool WaitModels, bool WaitLegacy)> WaitStartupCalls { get; } = [];
         public int SyncAccountsCalls { get; private set; }
+        public int SpawnCount { get; private set; }
 
         public World(Func<OrchestratorLeadQuestions.TaskPreparationRequest, CancellationToken, ValueTask<JsonObject>>? prepareTask = null)
         {
@@ -2080,9 +2171,10 @@ public sealed class EngineRoutesTests
                 RunCommand = (folder, args, options) => RunCommandOverride is not null
                     ? RunCommandOverride(folder, args, options)
                     : Task.FromResult(new JsonObject { ["status"] = 1, ["stdout"] = "", ["stderr"] = "not configured" }),
-                SpawnWorker = _ => new JsonObject { ["pid"] = 1 },
+                SpawnWorker = _ => { SpawnCount++; return new JsonObject { ["pid"] = 1 }; },
                 IsProcessAlive = _ => false,
-                KillWorker = _ => true
+                KillWorker = _ => true,
+                CheckPrerequisites = (folder, ct) => ToolsOverride is { } tools ? Task.FromResult(tools) : ProjectPrerequisites.CheckAsync(folder, null, ct)
             });
             Orchestrator.Store["orchestratorId"] = "fixture";
         }
