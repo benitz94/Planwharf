@@ -72,4 +72,58 @@ public static class StructuredFinal
         }
         return null;
     }
+
+    /// <summary>
+    /// Normalized view of tests[]: raw command/status/evidence are kept verbatim; claimed is the canonical
+    /// state the worker asserted and negativeControl is a signal found in the status or evidence.
+    /// The result itself is never modified.
+    /// </summary>
+    public static JsonArray TestClaims(JsonNode? result)
+    {
+        var claims = new JsonArray();
+        if (Field(result, "tests") is not JsonArray tests) return claims;
+        for (var i = 0; i < tests.Count; i++)
+        {
+            if (tests[i] is not JsonObject test) continue;
+            var status = String(test["status"]);
+            var evidence = String(test["evidence"]);
+            var command = String(test["command"]) ?? "";
+            claims.Add((JsonNode)new JsonObject
+            {
+                ["index"] = i,
+                ["command"] = command,
+                ["normalizedCommand"] = CheckOutcomes.NormalizeCommand(command),
+                ["status"] = status,
+                ["evidence"] = evidence,
+                ["claimed"] = CheckOutcomes.CanonicalState(status),
+                ["negativeControl"] = CheckOutcomes.NegativeControl(status) ?? CheckOutcomes.NegativeControl(evidence)
+            });
+        }
+        return claims;
+    }
+
+    /// <summary>
+    /// Negative-control signals (NOT_RUN, exit 127, command not found, not executed, timeout, launch failure)
+    /// in status, summary, blockers and tests[] status/evidence. Each item names its source and signal.
+    /// </summary>
+    public static JsonArray NegativeControls(JsonNode? result)
+    {
+        var found = new JsonArray();
+        void Scan(string source, string? text)
+        {
+            if (CheckOutcomes.NegativeControl(text) is { } signal)
+                found.Add((JsonNode)new JsonObject { ["source"] = source, ["signal"] = signal, ["text"] = text });
+        }
+        Scan("status", String(Field(result, "status")));
+        Scan("summary", String(Field(result, "summary")));
+        if (Field(result, "blockers") is JsonArray blockers)
+            for (var i = 0; i < blockers.Count; i++) Scan($"blockers[{i}]", String(blockers[i]));
+        foreach (var claim in TestClaims(result).OfType<JsonObject>())
+        {
+            var index = claim["index"]!.GetValue<int>();
+            Scan($"tests[{index}].status", String(claim["status"]));
+            Scan($"tests[{index}].evidence", String(claim["evidence"]));
+        }
+        return found;
+    }
 }

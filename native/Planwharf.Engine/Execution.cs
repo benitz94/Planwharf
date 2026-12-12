@@ -352,8 +352,229 @@ public sealed partial class ExecutionBridge
         ["provider"] = sub["provider"]?.DeepClone(), ["cli"] = sub["cli"]?.DeepClone()
     };
 
+    static int? IntegerValue(JsonNode? value) => value is JsonValue v && v.GetValueKind() == JsonValueKind.Number &&
+        int.TryParse(v.ToJsonString(), System.Globalization.NumberStyles.AllowLeadingSign,
+            System.Globalization.CultureInfo.InvariantCulture, out var n) ? n : null;
+
+    static bool BoolFlag(JsonObject obj, string key) =>
+        obj[key] is JsonValue v && v.TryGetValue<bool>(out var flag) && flag;
+
     static bool Integer(JsonNode? value) => value is JsonValue v && v.TryGetValue<double>(out var n) &&
         double.IsFinite(n) && Math.Truncate(n) == n;
+
+    string ReadTailText(string? path)
+    {
+        try
+        {
+            if (string.IsNullOrEmpty(path)) return "";
+            var bytes = Options.Files.Read(path);
+            if (bytes.Length <= ActivityEvidence.LIMITS.TailBytes * 2) return Encoding.UTF8.GetString(bytes);
+            var start = Math.Max(0, bytes.Length - (ActivityEvidence.LIMITS.TailBytes + 4096));
+            var newline = Array.IndexOf(bytes, (byte)'\n', start);
+            var offset = newline >= 0 && newline + 1 < bytes.Length ? newline + 1 : start;
+            return Encoding.UTF8.GetString(bytes, offset, bytes.Length - offset);
+        }
+        catch { return ""; }
+    }
+
+    JsonObject? ReadVerifiedExit(JsonObject? sub, JsonObject? part)
+    {
+        var exit = ReadJson(Execution.Text(part?["exitPath"]));
+        if (exit is null || part is null || !JsonNode.DeepEquals(exit["attemptId"], part["attemptId"])) return null;
+        if (Execution.Truthy(exit["provider"]) && !JsonNode.DeepEquals(exit["provider"], sub?["provider"] ?? part["provider"])) return null;
+        if (Execution.Truthy(exit["model"]) && !JsonNode.DeepEquals(exit["model"], sub?["cli"] ?? part["cli"])) return null;
+        return exit;
+    }
+
+    JsonObject TechnicalContext(JsonObject mega, JsonObject? sub, JsonObject? part)
+    {
+        var context = new JsonObject();
+        var model = sub is null ? null : Model(Execution.Text(sub["assignedModelId"]), Execution.Text(mega["projectId"]));
+        var adapter = model?["adapter"] ?? part?["adapter"] ?? sub?["adapter"];
+        var provider = part?["provider"] ?? sub?["provider"] ?? sub?["proposedProvider"] ?? model?["provider"];
+        if (Execution.Truthy(adapter)) context["adapter"] = adapter!.DeepClone();
+        if (Execution.Truthy(provider)) context["provider"] = provider!.DeepClone();
+        return context;
+    }
+
+    static void CopyLinkIfMissing(JsonObject target, string key, JsonNode? value)
+    {
+        if (Execution.Truthy(value) && (!target.ContainsKey(key) || target[key] is null))
+            target[key] = value!.DeepClone();
+    }
+
+    static void EnrichEvidenceLinks(JsonObject checks, JsonObject? source, string? subTaskId)
+    {
+        foreach (var entry in (checks["entries"] as JsonArray ?? []).OfType<JsonObject>())
+        {
+            var raw = entry["rawEvidence"] as JsonObject ?? entry;
+            if (source is not null)
+                foreach (var key in new[] { "attemptId", "resultId", "evidencePath", "logPath", "exitPath" })
+                    CopyLinkIfMissing(raw, key, source[key]);
+            if (!string.IsNullOrEmpty(subTaskId))
+                CopyLinkIfMissing(raw, "subTaskId", JsonValue.Create(subTaskId));
+        }
+    }
+
+    JsonObject DeriveAttemptCheckOutcomes(JsonObject mega, JsonObject sub, JsonObject? part, JsonObject? result)
+    {
+        var exitObj = ReadVerifiedExit(sub, part);
+        var exitCode = IntegerValue(result?["exitCode"]) ?? IntegerValue(exitObj?["exitCode"]);
+        var logPath = Execution.Text(result?["logPath"] ?? part?["logPath"]);
+        var logText = logPath.Length > 0 ? ReadTailText(logPath) : "";
+        var technical = logText.Length > 0 ? ActivityEvidence.TechnicalEvidence(logText, TechnicalContext(mega, sub, part)) : null;
+        var attemptId = Execution.Text(result?["attemptId"] ?? part?["attemptId"]);
+
+        JsonObject classified;
+        if (result is not null)
+        {
+            classified = WorkerResult.ClassifyChecks(result, exitCode, technical);
+        }
+        else
+        {
+            var evidence = new List<JsonObject>();
+            if (exitCode is { } code && code != 0)
+                evidence.Add(new JsonObject
+                {
+                    ["command"] = "(worker process)",
+                    ["attemptId"] = attemptId.Length > 0 ? attemptId : null,
+                    ["status"] = code == 127 ? "NOT_RUN" : "FAILED",
+                    ["evidence"] = "exit code " + code.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    ["exitCode"] = code,
+                    ["provenance"] = CheckOutcomes.Observed
+                });
+            if (technical is not null)
+            {
+                var context = new JsonObject();
+                if (attemptId.Length > 0) context["attemptId"] = attemptId;
+                var stream = (JsonObject)technical.DeepClone();
+                foreach (var entry in (stream["entries"] as JsonArray ?? []).OfType<JsonObject>())
+                    if (IntegerValue(entry["exitCode"]).HasValue)
+                        entry["provenance"] = CheckOutcomes.Observed;
+                foreach (var command in CheckOutcomes.ExtractCommands(stream, context).OfType<JsonObject>())
+                    evidence.Add(command);
+            }
+            classified = CheckOutcomes.Aggregate(evidence);
+        }
+
+        if (exitObj is not null && (BoolFlag(exitObj, "timedOut") || BoolFlag(exitObj, "launchFailed")))
+        {
+            var entries = (classified["entries"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+            entries.Add(new JsonObject
+            {
+                ["command"] = "(worker process)",
+                ["attemptId"] = attemptId.Length > 0 ? attemptId : null,
+                ["provenance"] = CheckOutcomes.Observed,
+                ["timedOut"] = BoolFlag(exitObj, "timedOut"),
+                ["launchFailed"] = BoolFlag(exitObj, "launchFailed"),
+                ["evidence"] = Execution.Text(exitObj["error"])
+            });
+            classified = CheckOutcomes.Aggregate(entries);
+        }
+
+        var links = new JsonObject();
+        if (result is not null)
+            foreach (var key in new[] { "attemptId", "resultId", "evidencePath", "logPath", "exitPath" })
+                CopyLinkIfMissing(links, key, result[key]);
+        if (part is not null)
+        {
+            CopyLinkIfMissing(links, "attemptId", part["attemptId"]);
+            if (Execution.Truthy(part["attemptId"])) CopyLinkIfMissing(links, "resultId", JsonValue.Create("R-" + Execution.Text(part["attemptId"])));
+            CopyLinkIfMissing(links, "evidencePath", part["structuredResultPath"]);
+            CopyLinkIfMissing(links, "logPath", part["logPath"]);
+            CopyLinkIfMissing(links, "exitPath", part["exitPath"]);
+        }
+        EnrichEvidenceLinks(classified, links, Execution.Text(sub["id"]));
+        return CheckOutcomes.Recompute(classified);
+    }
+
+    JsonObject CaptureAttemptHistory(JsonObject mega, JsonObject sub, JsonObject part)
+    {
+        var checks = DeriveAttemptCheckOutcomes(mega, sub, part, null);
+        var newEntries = (checks["entries"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+        if (newEntries.Count > 0)
+        {
+            var attemptId = Execution.Text(part["attemptId"]);
+            sub["historicalCheckEntries"] ??= new JsonArray();
+            var history = (JsonArray)sub["historicalCheckEntries"]!;
+            if (attemptId.Length == 0 || !history.OfType<JsonObject>().Any(e => Execution.Text(e["attemptId"]) == attemptId))
+                foreach (var entry in newEntries) history.Add((JsonNode)entry.DeepClone());
+        }
+        return checks;
+    }
+
+    JsonObject RecomputeResultCheckOutcomes(JsonObject result, JsonObject mega, JsonObject? sub)
+    {
+        var subTaskId = Execution.Text(result["subTaskId"] ?? sub?["id"]);
+        if (result["checkOutcomes"] is JsonObject stored)
+        {
+            var copy = (JsonObject)stored.DeepClone();
+            EnrichEvidenceLinks(copy, result, subTaskId);
+            return CheckOutcomes.Recompute(copy);
+        }
+        var logPath = Execution.Text(result["logPath"]);
+        var logText = logPath.Length > 0 ? ReadTailText(logPath) : "";
+        var technical = logText.Length > 0 ? ActivityEvidence.TechnicalEvidence(logText, TechnicalContext(mega, sub, result)) : null;
+        var classified = WorkerResult.ClassifyChecks(result, IntegerValue(result["exitCode"]), technical);
+        EnrichEvidenceLinks(classified, result, subTaskId);
+        return CheckOutcomes.Recompute(classified);
+    }
+
+    void RecomputeMegaCheckOutcomes(JsonObject mega)
+    {
+        var subs = SubTasks(mega);
+        var results = Data.Results.OfType<JsonObject>().Where(r => JsonNode.DeepEquals(r["megaTaskId"], mega["id"])).ToList();
+        var hasHistorical = subs.Any(s => s["historicalCheckEntries"] is JsonArray { Count: > 0 });
+        var status = Execution.Text(mega["status"]);
+        if (results.Count == 0 && !hasHistorical && !mega.ContainsKey("checkOutcomes") && status is not ("COMPLETE" or "FAILED"))
+            return;
+
+        foreach (var r in results)
+        {
+            var sub = subs.FirstOrDefault(s => JsonNode.DeepEquals(s["id"], r["subTaskId"]));
+            var recomputed = RecomputeResultCheckOutcomes(r, mega, sub);
+            if (!JsonNode.DeepEquals(r["checkOutcomes"], recomputed))
+                r["checkOutcomes"] = recomputed;
+        }
+
+        var collectedAttemptIds = results.Select(r => Execution.Text(r["attemptId"])).Where(id => id.Length > 0).ToHashSet(StringComparer.Ordinal);
+        var emittedHistorical = new HashSet<string>(StringComparer.Ordinal);
+        var allEntries = new List<JsonObject>();
+
+        void EmitHistoricalForSub(JsonObject? sub, string? beforeAttemptId)
+        {
+            if (sub is null || sub["historicalCheckEntries"] is not JsonArray hist) return;
+            var attemptOrder = (sub["attemptIds"] as JsonArray ?? []).Select(Execution.Text).ToList();
+            var cutoff = string.IsNullOrEmpty(beforeAttemptId) ? int.MaxValue : attemptOrder.IndexOf(beforeAttemptId);
+            if (cutoff < 0) cutoff = int.MaxValue;
+            var newlyEmitted = new List<string>();
+            foreach (var entry in hist.OfType<JsonObject>())
+            {
+                var entryAttempt = Execution.Text(entry["attemptId"]);
+                if (entryAttempt.Length > 0 && (collectedAttemptIds.Contains(entryAttempt) || emittedHistorical.Contains(entryAttempt))) continue;
+                var pos = entryAttempt.Length > 0 ? attemptOrder.IndexOf(entryAttempt) : -1;
+                if (pos >= 0 && pos >= cutoff) continue;
+                allEntries.Add(entry);
+                if (entryAttempt.Length > 0) newlyEmitted.Add(entryAttempt);
+            }
+            foreach (var emitted in newlyEmitted) emittedHistorical.Add(emitted);
+        }
+
+        foreach (var r in results)
+        {
+            var sub = subs.FirstOrDefault(s => JsonNode.DeepEquals(s["id"], r["subTaskId"]));
+            EmitHistoricalForSub(sub, Execution.Text(r["attemptId"]));
+            if (r["checkOutcomes"]?["entries"] is JsonArray entries)
+                foreach (var entry in entries.OfType<JsonObject>()) allEntries.Add(entry);
+        }
+        foreach (var sub in subs) EmitHistoricalForSub(sub, null);
+
+        var megaChecks = allEntries.Count == 0 && results.Count == 0 && !hasHistorical && mega["checkOutcomes"] is JsonObject storedMega
+            ? CheckOutcomes.Recompute(storedMega)
+            : CheckOutcomes.Aggregate(allEntries);
+        if (!JsonNode.DeepEquals(mega["checkOutcomes"], megaChecks))
+            mega["checkOutcomes"] = megaChecks;
+    }
 
     JsonObject? ValidatedResult(JsonObject mega, JsonObject sub, JsonObject part)
     {
@@ -458,7 +679,7 @@ public sealed partial class ExecutionBridge
     }
 
     void RecordOutcome(JsonObject mega, JsonObject sub, JsonObject? part, JsonObject? result, bool accepted, int fixedFiles,
-        bool switched = false, string? refusal = null)
+        bool switched = false, string? refusal = null, JsonObject? checkOutcomes = null)
     {
         var record = new JsonObject { ["model"] = sub["assignedModelId"]?.DeepClone(), ["role"] = StepRole(sub),
             ["size"] = sub["size"]?.DeepClone(), ["kind"] = (sub["type"] ?? mega["kind"])?.DeepClone(),
@@ -467,6 +688,27 @@ public sealed partial class ExecutionBridge
         if (result is not null)
             foreach (var key in new[] { "tests", "testsReported", "testsPassed" })
                 if (result.ContainsKey(key)) record[key] = result[key]?.DeepClone();
+        var checks = checkOutcomes ?? result?["checkOutcomes"] as JsonObject;
+        if (checks is not null)
+        {
+            var recomputed = CheckOutcomes.Recompute(checks);
+            record["checkOutcomes"] = recomputed;
+            record["testsObserved"] = recomputed["testsObserved"]?.DeepClone();
+            if (recomputed["observed"] is JsonObject obs)
+            {
+                record["observedPassed"] = obs[CheckOutcomes.Passed]?.DeepClone();
+                record["observedFailed"] = obs[CheckOutcomes.Failed]?.DeepClone();
+                record["observedDidNotRun"] = obs[CheckOutcomes.DidNotRun]?.DeepClone();
+                record["observedTimedOut"] = obs[CheckOutcomes.TimedOut]?.DeepClone();
+                record["observedSkipped"] = obs[CheckOutcomes.Skipped]?.DeepClone();
+                record["observedUnknown"] = obs[CheckOutcomes.Unknown]?.DeepClone();
+            }
+            record["effectiveOutcome"] = recomputed["outcome"]?.DeepClone();
+        }
+        else
+        {
+            record["checkOutcomes"] = null;
+        }
         if (part is not null && Execution.Truthy(part["structuredResultPath"]))
             record["quota"] = ReadJson(Execution.Text(part["structuredResultPath"]) + ".usage.json");
         Execution.AppendStepOutcome(Options.Directory, record, Options.Files);
@@ -525,7 +767,14 @@ public sealed partial class ExecutionBridge
         result = (JsonObject)result.DeepClone();
         foreach (var key in new[] { "assignedModelId", "provider", "cli" }) result[key] = sub[key]?.DeepClone();
         result["pid"] = part["pid"]?.DeepClone(); result["startedAt"] = part["startedAt"]?.DeepClone();
+        CopyLinkIfMissing(result, "attemptId", part["attemptId"]);
+        if (Execution.Truthy(result["attemptId"])) CopyLinkIfMissing(result, "resultId", JsonValue.Create("R-" + Execution.Text(result["attemptId"])));
+        CopyLinkIfMissing(result, "evidencePath", part["structuredResultPath"]);
+        CopyLinkIfMissing(result, "logPath", part["logPath"]);
+        CopyLinkIfMissing(result, "exitPath", part["exitPath"]);
+        result["checkOutcomes"] = DeriveAttemptCheckOutcomes(mega, sub, part, result);
         Data.Results.Add((JsonNode)result); sub["resultId"] = result["resultId"]?.DeepClone(); sub["status"] = result["status"]?.DeepClone();
+        RecomputeMegaCheckOutcomes(mega);
         CollectDecisions(mega, result);
         part["validatedResultStatus"] = result["status"]?.DeepClone(); part["recordedSubTaskStatus"] = sub["status"]?.DeepClone();
         var complete = Execution.Text(result["status"]) == "COMPLETE";
@@ -586,7 +835,8 @@ public sealed partial class ExecutionBridge
         if (Options.OnRefusal is null || Options.Replacement is null || Number(sub["refusalReroutes"]) >= 2) return false;
         var reason = ProviderRefusal.RefusalReason(ReadText(Execution.Text(part["logPath"])));
         if (reason is null) return false;
-        try { RecordOutcome(mega, sub, part, null, false, 0, refusal: reason); } catch { }
+        var attemptChecks = CaptureAttemptHistory(mega, sub, part);
+        try { RecordOutcome(mega, sub, part, null, false, 0, refusal: reason, checkOutcomes: attemptChecks); } catch { }
         var from = Execution.Text(sub["assignedModelId"]);
         Options.OnRefusal(from, reason);
         var next = Options.Replacement(sub, [from]);
@@ -612,6 +862,7 @@ public sealed partial class ExecutionBridge
         var plan = Execution.NoVerdictPlan(Number(sub["noVerdictTries"]));
         if (plan == "stop") return false;
         var text = ReadText(Execution.Text(part["logPath"]));
+        var attemptChecks = CaptureAttemptHistory(mega, sub, part);
         Options.CloseAttempt(new JsonObject { ["attemptId"] = part["attemptId"]?.DeepClone(), ["reason"] = "no verdict" });
         sub["takeover"] = new JsonObject { ["fromModelId"] = sub["assignedModelId"]?.DeepClone(), ["at"] = Options.Now(),
             ["filesChanged"] = new JsonArray(), ["tests"] = new JsonArray(),
@@ -628,7 +879,7 @@ public sealed partial class ExecutionBridge
         }
         var next = Options.Replacement?.Invoke(sub, new[] { from }.Concat((sub["noVerdictFrom"] as JsonArray ?? []).Select(Execution.Text)).ToArray());
         if (next is null) return false;
-        try { RecordOutcome(mega, sub, part, null, false, 0, switched: true); } catch { }
+        try { RecordOutcome(mega, sub, part, null, false, 0, switched: true, checkOutcomes: attemptChecks); } catch { }
         sub["status"] = "PENDING"; sub["noVerdictTries"] = 2; sub["resultId"] = null;
         sub["noVerdictFrom"] = new JsonArray((sub["noVerdictFrom"] as JsonArray ?? []).Select(n => n?.DeepClone()).Append(JsonValue.Create(from)).ToArray());
         SwitchModel(sub, next, from);
@@ -706,6 +957,7 @@ public sealed partial class ExecutionBridge
         var monitoring = row["monitoring"] as JsonObject ?? new JsonObject();
         monitoring["workers"] = dispatch.Count(p => Execution.Truthy(p["pid"])); monitoring["alive"] = dispatch.Count(p => Execution.Truthy(p["alive"]));
         if (row["monitoring"] is not JsonObject) row["monitoring"] = monitoring;
+        RecomputeMegaCheckOutcomes(mega);
         return SubTasks(mega);
     }
 
@@ -847,13 +1099,17 @@ public sealed partial class ExecutionBridge
             {
                 row["jobId"] = null; row["megaTaskId"] = null; row["megaTask"] = null;
                 row["subTasks"] = new JsonArray(); row["dispatch"] = new JsonArray(); row["status"] = "idle";
+                row.Remove("checkOutcomes");
             }
             return row;
         }
+        RecomputeMegaCheckOutcomes(mega);
         row["jobId"] = mega["taskId"]?.DeepClone(); row["jobTitle"] = mega["title"]?.DeepClone();
         row["jobFingerprint"] = mega["jobFingerprint"]?.DeepClone(); row["jobRevisionId"] = mega["planRevisionId"]?.DeepClone();
         if (!mega.ContainsKey("planRevisionId")) row.Remove("jobRevisionId");
         row["megaTaskId"] = mega["id"]?.DeepClone(); row["megaTask"] = mega.DeepClone();
+        if (mega["checkOutcomes"] is JsonObject checks) row["checkOutcomes"] = checks.DeepClone();
+        else row.Remove("checkOutcomes");
         row["subTasks"] = new JsonArray(subs.Select(s => (JsonNode?)s.DeepClone()).ToArray());
         row["status"] = Execution.Text(mega["status"]) switch { "READY_FOR_APPROVAL" => "needs_approval", "RUNNING" => "watching",
             "PAUSED" => "checkpointed", "COMPLETE" => "complete", "FAILED" => "failed", _ => "idle" };
@@ -1347,13 +1603,23 @@ public sealed partial class ExecutionBridge
                 Data.SubTasks.Add((JsonNode)sub.DeepClone());
         foreach (var result in (payload["results"] as JsonArray ?? []).OfType<JsonObject>())
             if (known.Contains(Execution.Text(result["megaTaskId"])))
-                Data.Results.Add((JsonNode)result.DeepClone());
+            {
+                var resultId = Execution.Text(result["resultId"]);
+                var dup = resultId.Length > 0
+                    ? Data.Results.OfType<JsonObject>().Any(item => Execution.Text(item["resultId"]) == resultId)
+                    : Data.Results.OfType<JsonObject>().Any(item => JsonNode.DeepEquals(item, result));
+                if (!dup) Data.Results.Add((JsonNode)result.DeepClone());
+            }
         foreach (var cp in (payload["checkpoints"] as JsonArray ?? []).OfType<JsonObject>())
             if (Execution.Text(cp["projectId"]) == projectId && !Data.Checkpoints.OfType<JsonObject>().Any(item => JsonNode.DeepEquals(item["id"], cp["id"])))
                 Data.Checkpoints.Add((JsonNode)cp.DeepClone());
         foreach (var ev in (payload["timeline"] as JsonArray ?? []).OfType<JsonObject>())
-            if (Execution.Text(ev["projectId"]) == projectId)
+            if (Execution.Text(ev["projectId"]) == projectId &&
+                !Data.Timeline.OfType<JsonObject>().Any(item => JsonNode.DeepEquals(item, ev) ||
+                    (Execution.Truthy(ev["id"]) && JsonNode.DeepEquals(item["id"], ev["id"]))))
                 Data.Timeline.Add((JsonNode)ev.DeepClone());
+        foreach (var mega in Data.MegaTasks.OfType<JsonObject>().Where(mega => Execution.Text(mega["projectId"]) == projectId))
+            RecomputeMegaCheckOutcomes(mega);
         var last = Data.MegaTasks.OfType<JsonObject>().LastOrDefault(mega => Execution.Text(mega["projectId"]) == projectId);
         if (last is not null)
         {

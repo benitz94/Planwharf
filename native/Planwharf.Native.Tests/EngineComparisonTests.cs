@@ -397,20 +397,41 @@ public sealed partial class EngineComparisonTests : IAsyncLifetime
             CheckIdentities(JsonNode.Parse(csharpReply.Body));
             var nText = nNorm.NormalizeRaw(nodeReply.Body);
             var cText = cNorm.NormalizeRaw(csharpReply.Body);
-            AssertJsonEquivalent(JsonNode.Parse(nText), JsonNode.Parse(cText), context + " raw JSON", "$");
-            Assert.True(string.Equals(nText, cText, StringComparison.Ordinal),
-                $"{context}: raw formatting differs (Node {nText.Length} characters, C# {cText.Length} characters).");
+            var cParsed = JsonNode.Parse(cText);
+            var cFull = cParsed?.ToJsonString();
+            WithoutNativeOnlyKeys(cParsed);
+            AssertJsonEquivalent(JsonNode.Parse(nText), cParsed, context + " raw JSON", "$");
+            // The exact text can match only when the C# reply carried no native-only key.
+            if (cParsed?.ToJsonString() == cFull)
+                Assert.True(string.Equals(nText, cText, StringComparison.Ordinal),
+                    $"{context}: raw formatting differs (Node {nText.Length} characters, C# {cText.Length} characters).");
             return;
         }
 
         var nJson = JsonNode.Parse(nodeReply.Body);
-        var cJson = JsonNode.Parse(csharpReply.Body);
+        var cJson = WithoutNativeOnlyKeys(JsonNode.Parse(csharpReply.Body));
         CheckIdentities(nJson);
         CheckIdentities(cJson);
         var nNormalized = nNorm.NormalizeJson(nJson, path: "$");
         var cNormalized = cNorm.NormalizeJson(cJson, path: "$");
 
         AssertJsonEquivalent(nNormalized, cNormalized, context, "$");
+    }
+
+    // Keys only the C# engine writes, on purpose (job 75: truthful check outcomes and the evidence links they are
+    // recomputed from are native only; the Node engine is no longer extended). Dropped from the C# side before comparing.
+    static JsonNode? WithoutNativeOnlyKeys(JsonNode? node)
+    {
+        if (node is JsonObject obj)
+        {
+            obj.Remove("checkOutcomes");
+            // A worker result record (it has a resultId and its evidence kind) also keeps its log and exit files.
+            if (obj.ContainsKey("resultId") && obj.ContainsKey("evidenceKind")) { obj.Remove("logPath"); obj.Remove("exitPath"); }
+            foreach (var child in obj.Select(pair => pair.Value).ToArray()) WithoutNativeOnlyKeys(child);
+        }
+        else if (node is JsonArray array)
+            foreach (var child in array) WithoutNativeOnlyKeys(child);
+        return node;
     }
 
     static void AssertJsonEquivalent(JsonNode? node, JsonNode? csharp, string context, string jsonPath)

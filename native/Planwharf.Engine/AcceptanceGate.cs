@@ -967,6 +967,133 @@ public static class AcceptanceGate
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
     }
 
+    /// <summary>
+    /// Deterministic vocabulary map from a gate exec outcome, or the gate's own top-level reason,
+    /// into a CheckOutcomes state. Anything not named here (an unrecognized or future reason, a
+    /// missing or tampered seal, "evidence-failure", "waiting", "needs-owner-review") is unknown:
+    /// it is never reported as passed.
+    /// </summary>
+    public static string MapCheckOutcome(string? outcome) => outcome switch
+    {
+        "pass" => CheckOutcomes.Passed,
+        "nonzero-exit" or "assertion-failed" or "output-limit" or "tamper" or "path-escape" or "crashed" => CheckOutcomes.Failed,
+        "spawn-error" or "cancelled" or "missing-manifest" => CheckOutcomes.DidNotRun,
+        "timeout" => CheckOutcomes.TimedOut,
+        _ => CheckOutcomes.Unknown
+    };
+
+    static JsonObject GateCommandEntry(string runId, string checkId, string state)
+    {
+        var entry = new JsonObject
+        {
+            ["command"] = checkId,
+            ["attemptId"] = runId,
+            ["status"] = state,
+            ["required"] = true,
+            ["runtime"] = true
+        };
+        // A command's real exit code is not reused here: an engine-owned check may expect a
+        // nonzero code, and an assertion can fail on a zero exit. Only the gate's own verdict
+        // decides passed, so a sentinel zero is used and only once that verdict is "pass".
+        if (state == CheckOutcomes.Passed)
+        {
+            entry["provenance"] = CheckOutcomes.Observed;
+            entry["exitCode"] = 0;
+        }
+        return entry;
+    }
+
+    /// <summary>
+    /// Reads one gate-runs/{runId}.json file, verifying its .seal before trusting the commands
+    /// inside. A missing, corrupt, tampered, or emptied run contributes a single unknown entry
+    /// for the job rather than disappearing or ever reading as passed.
+    /// </summary>
+    static List<JsonObject> ReadGateRunEntries(string attemptsRoot, string projectId, string jobId, string runId)
+    {
+        var entries = new List<JsonObject>();
+        if (!SafeId(projectId) || !SafeId(jobId) || runId is not ['r', '-', ..] || runId.Any(c => c is '/' or '\\' or '.'))
+        {
+            entries.Add(GateCommandEntry(runId, jobId, CheckOutcomes.Unknown));
+            return entries;
+        }
+        var attemptsFull = Path.GetFullPath(attemptsRoot);
+        var jobDir = Path.GetFullPath(Path.Combine(attemptsFull, "pipeline", projectId, "jobs", jobId));
+        JsonObject? run = null;
+        if (Inside(attemptsFull, jobDir))
+        {
+            var file = Path.Combine(jobDir, "gate-runs", runId + ".json");
+            if (File.Exists(file) && SealMatches(file))
+            {
+                try
+                {
+                    var parsed = JsonNode.Parse(File.ReadAllText(file)) as JsonObject;
+                    if (parsed is not null && Text(parsed, "runId") == runId && Text(parsed, "jobId") == jobId && Text(parsed, "projectId") == projectId)
+                        run = parsed;
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { run = null; }
+            }
+        }
+        if (run?["commands"] is JsonArray commands && commands.Count > 0)
+        {
+            var topOutcome = Text(run, "outcome");
+            var topReason = Text(run, "reason");
+            var mapped = new List<(string CheckId, string State)>();
+            foreach (var node in commands)
+            {
+                if (node is not JsonObject row || Text(row, "commandId") is not { } checkId) continue;
+                mapped.Add((checkId, MapCheckOutcome(Text(row, "outcome"))));
+            }
+            if (mapped.Count > 0)
+            {
+                if (topOutcome != "pass" && mapped.All(item => item.State == CheckOutcomes.Passed))
+                {
+                    var fallback = MapCheckOutcome(!string.IsNullOrEmpty(topReason) ? topReason : topOutcome);
+                    foreach (var (checkId, _) in mapped)
+                        entries.Add(GateCommandEntry(runId, checkId, fallback));
+                }
+                else
+                {
+                    foreach (var (checkId, state) in mapped)
+                        entries.Add(GateCommandEntry(runId, checkId, state));
+                }
+                return entries;
+            }
+        }
+        entries.Add(GateCommandEntry(runId, jobId, CheckOutcomes.Unknown));
+        return entries;
+    }
+
+    /// <summary>
+    /// Maps sealed gate-runs/{runId}.json files into CheckOutcomes per-command and aggregate
+    /// outcomes. Pass runIds oldest first: a later identified run with an observed pass for a
+    /// check supersedes an earlier failure for that same check (CheckOutcomes.Aggregate), while
+    /// every prior run's evidence is retained in the result's "entries".
+    /// </summary>
+    public static JsonObject GateCheckOutcomes(string attemptsRoot, string projectId, string jobId, IReadOnlyList<string> runIds)
+    {
+        var entries = new List<JsonObject>();
+        foreach (var runId in runIds)
+            entries.AddRange(ReadGateRunEntries(attemptsRoot, projectId, jobId, runId));
+        return CheckOutcomes.Aggregate(entries);
+    }
+
+    public static JsonObject GateCheckOutcomes(string attemptsRoot, string projectId, string jobId, string runId) =>
+        GateCheckOutcomes(attemptsRoot, projectId, jobId, [runId]);
+
+    /// <summary>
+    /// Maps a single AcceptanceGate.Outcome into CheckOutcomes. When the outcome has a sealed
+    /// gate-runs file, that file's verified per-command detail is used; otherwise (a Load
+    /// failure such as "waiting" or "missing-manifest", before any run is recorded) the gate's
+    /// own status/reason is mapped directly and never surfaces as passed unless status is "pass".
+    /// </summary>
+    public static JsonObject ToCheckOutcomes(string attemptsRoot, string projectId, string jobId, Outcome outcome)
+    {
+        if (outcome.RunId is { Length: > 0 } runId)
+            return GateCheckOutcomes(attemptsRoot, projectId, jobId, runId);
+        var state = outcome.Status == "pass" ? CheckOutcomes.Passed : MapCheckOutcome(outcome.Reason);
+        return CheckOutcomes.Aggregate([GateCommandEntry(outcome.Reason, jobId, state)]);
+    }
+
     public sealed class Pinned
     {
         public required string Status { get; init; }

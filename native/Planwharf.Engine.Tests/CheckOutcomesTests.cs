@@ -1,0 +1,310 @@
+using System.Text.Json.Nodes;
+using Planwharf.Engine;
+using Xunit;
+
+namespace Planwharf.Engine.Tests;
+
+public class CheckOutcomesTests
+{
+    static JsonObject Evidence(string command = "dotnet test", int? exit = null, string provenance = "observed",
+        string status = "PASSED", string? attempt = null) => new()
+    {
+        ["command"] = command, ["exitCode"] = exit, ["provenance"] = provenance,
+        ["status"] = status, ["attemptId"] = attempt
+    };
+
+    [Theory]
+    [InlineData(0, CheckOutcomes.Passed)]
+    [InlineData(127, CheckOutcomes.DidNotRun)]
+    [InlineData(1, CheckOutcomes.Failed)]
+    [InlineData(-1, CheckOutcomes.Failed)]
+    public void Recorded_command_exit_classifies_observed_outcome(int exit, string expected)
+    {
+        var result = CheckOutcomes.Classify(Evidence(exit: exit));
+        Assert.Equal(expected, result["outcome"]!.GetValue<string>());
+        Assert.Equal("observed", result["provenance"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData("NOT_RUN", CheckOutcomes.DidNotRun)]
+    [InlineData("command not found", CheckOutcomes.DidNotRun)]
+    [InlineData("command_not_found", CheckOutcomes.DidNotRun)]
+    [InlineData("ENOENT", CheckOutcomes.DidNotRun)]
+    [InlineData("launch failure", CheckOutcomes.DidNotRun)]
+    [InlineData("not executed", CheckOutcomes.DidNotRun)]
+    [InlineData("exit code 127", CheckOutcomes.DidNotRun)]
+    [InlineData("exit_code: 127", CheckOutcomes.DidNotRun)]
+    [InlineData("\"exitCode\": 127", CheckOutcomes.DidNotRun)]
+    [InlineData("sh: tool: not found", CheckOutcomes.DidNotRun)]
+    [InlineData("spawn failed", CheckOutcomes.DidNotRun)]
+    [InlineData("tool is not recognized as a name of a cmdlet", CheckOutcomes.DidNotRun)]
+    [InlineData("timed out", CheckOutcomes.TimedOut)]
+    public void Negative_signals_outrank_passed_and_zero_exit(string signal, string expected)
+    {
+        var raw = Evidence(exit: 0);
+        raw["output"] = "COMPLETE. PASSED. " + signal;
+        raw["providerExitCode"] = 0;
+        Assert.Equal(expected, CheckOutcomes.Classify(raw)["outcome"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void Missing_command_exit_is_reported_even_when_provider_exited_zero()
+    {
+        var raw = Evidence();
+        raw["providerExitCode"] = 0;
+        Assert.Equal("reported", CheckOutcomes.Classify(raw)["provenance"]!.GetValue<string>());
+        raw["exitCode"] = "0";
+        Assert.Equal("reported", CheckOutcomes.Classify(raw)["provenance"]!.GetValue<string>());
+        raw["exitCode"] = 0.5;
+        Assert.Equal("reported", CheckOutcomes.Classify(raw)["provenance"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void Rollup_keeps_mixed_commands_and_counts_reported_passes_separately()
+    {
+        var result = CheckOutcomes.Aggregate([
+            Evidence("build", 0), Evidence("test", 127), Evidence("lint", status: "PASSED")]);
+        Assert.Equal(CheckOutcomes.DidNotRun, result["outcome"]!.GetValue<string>());
+        Assert.Equal(3, result["commands"]!.AsArray().Count);
+        Assert.Equal(2, result["testsObserved"]!.GetValue<int>());
+        Assert.Equal(1, result["observed"]!["passed"]!.GetValue<int>());
+        Assert.Equal(1, result["reported"]!["passed"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public void Passed_requires_all_required_runtime_checks_to_have_observed_passes()
+    {
+        Assert.Equal(CheckOutcomes.Unknown, CheckOutcomes.Aggregate([])["outcome"]!.GetValue<string>());
+        Assert.Equal(CheckOutcomes.Unknown, CheckOutcomes.Aggregate([Evidence()])["outcome"]!.GetValue<string>());
+        Assert.Equal(CheckOutcomes.Passed, CheckOutcomes.Aggregate([Evidence(exit: 0)])["outcome"]!.GetValue<string>());
+        Assert.Equal(CheckOutcomes.Unknown, CheckOutcomes.Aggregate([Evidence("build", 0), Evidence("test")])["outcome"]!.GetValue<string>());
+        var optional = Evidence("optional", 1);
+        optional["required"] = false;
+        Assert.Equal(CheckOutcomes.Passed, CheckOutcomes.Aggregate([Evidence(exit: 0), optional])["outcome"]!.GetValue<string>());
+        var staticCheck = Evidence(exit: 0);
+        staticCheck["runtime"] = false;
+        Assert.Equal(CheckOutcomes.Unknown, CheckOutcomes.Aggregate([staticCheck])["outcome"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void Identified_retry_recovers_and_preserves_every_attempt()
+    {
+        var result = CheckOutcomes.Aggregate([
+            Evidence(" dotnet test ", 127, attempt: "attempt-z"),
+            Evidence("dotnet test", 0, attempt: "attempt-a")]);
+        Assert.Equal(CheckOutcomes.Passed, result["outcome"]!.GetValue<string>());
+        Assert.Equal(2, result["entries"]!.AsArray().Count);
+        Assert.Single(result["commands"]!.AsArray());
+        Assert.Equal("attempt-a", result["commands"]![0]!["attemptId"]!.GetValue<string>());
+        Assert.Equal(CheckOutcomes.DidNotRun, result["entries"]![0]!["outcome"]!.GetValue<string>());
+        Assert.Equal(CheckOutcomes.Passed, CheckOutcomes.Deserialize(CheckOutcomes.Serialize(result))["outcome"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData("first", "first", 0)]
+    [InlineData(null, null, 0)]
+    [InlineData("first", "second", null)]
+    public void Same_attempt_anonymous_or_reported_pass_cannot_clear_failure(string? first, string? second, int? exit)
+    {
+        var result = CheckOutcomes.Aggregate([Evidence(exit: 127, attempt: first), Evidence(exit: exit, attempt: second)]);
+        Assert.Equal(CheckOutcomes.DidNotRun, result["outcome"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void Persistence_recomputes_derived_fields_and_preserves_immutable_references()
+    {
+        var raw = Evidence(exit: 1, attempt: "attempt-1");
+        raw["logPath"] = Path.Combine("evidence", "attempt-1.log");
+        raw["output"] = "original\r\nraw output\n";
+        var result = CheckOutcomes.Aggregate([raw]);
+        var serialized = CheckOutcomes.Serialize(result);
+        result["outcome"] = "passed";
+        result["entries"]![0]!["outcome"] = "passed";
+        result["commands"]![0]!["outcome"] = "passed";
+        Assert.Equal(serialized, CheckOutcomes.Serialize(result));
+        Assert.Equal(serialized, CheckOutcomes.Serialize(CheckOutcomes.Deserialize(serialized)));
+        Assert.Equal(raw["output"]!.GetValue<string>(), result["entries"]![0]!["rawEvidence"]!["output"]!.GetValue<string>());
+        Assert.Equal(raw["logPath"]!.GetValue<string>(), result["entries"]![0]!["rawEvidence"]!["logPath"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void Technical_extraction_does_not_mutate_parity_contract_and_downgrades_missing_exit()
+    {
+        var technical = ActivityEvidence.TechnicalEvidence("""
+            {"type":"item.completed","item":{"type":"command_execution","command":"dotnet build","exit_code":0}}
+            {"type":"item.completed","item":{"type":"command_execution","command":"dotnet test"}}
+            COMPLETE. PASSED.
+            """, new JsonObject { ["adapter"] = "codex" });
+        var original = technical.ToJsonString();
+        var commands = CheckOutcomes.ExtractCommands(technical, new JsonObject { ["attemptId"] = "attempt-1" });
+        Assert.Equal(original, technical.ToJsonString());
+        Assert.Equal("observed", commands[0]!["provenance"]!.GetValue<string>());
+        Assert.Equal("reported", commands[1]!["provenance"]!.GetValue<string>());
+        Assert.Equal("reported", commands[2]!["provenance"]!.GetValue<string>());
+        Assert.Equal(CheckOutcomes.Unknown, CheckOutcomes.Aggregate(commands.OfType<JsonObject>())["outcome"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData("PASSED", CheckOutcomes.Passed)]
+    [InlineData("FAILED", CheckOutcomes.Failed)]
+    [InlineData("NOT_RUN", CheckOutcomes.DidNotRun)]
+    [InlineData("TIMED_OUT", CheckOutcomes.TimedOut)]
+    [InlineData("SKIPPED", CheckOutcomes.Skipped)]
+    [InlineData("COMPLETE", CheckOutcomes.Unknown)]
+    [InlineData(null, CheckOutcomes.Unknown)]
+    public void Canonical_states_are_stable(string? state, string expected)
+    {
+        Assert.Equal(expected, CheckOutcomes.CanonicalState(state));
+    }
+
+    [Theory]
+    [InlineData("FAILED", CheckOutcomes.Failed)]
+    [InlineData("SKIPPED", CheckOutcomes.Skipped)]
+    [InlineData("TIMED_OUT", CheckOutcomes.TimedOut)]
+    [InlineData("COMPLETE", CheckOutcomes.Unknown)]
+    public void Reported_states_roll_up_without_observed_counts(string status, string expected)
+    {
+        var result = CheckOutcomes.Aggregate([Evidence(status: status)]);
+        Assert.Equal(expected, result["outcome"]!.GetValue<string>());
+        Assert.Equal(0, result["testsObserved"]!.GetValue<int>());
+        Assert.Equal(1, result["testsReported"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public void Contradicted_pass_is_not_counted_as_an_observed_pass()
+    {
+        var result = CheckOutcomes.Aggregate([
+            Evidence(exit: 0, attempt: "first"),
+            Evidence(status: "NOT_RUN", provenance: "reported", attempt: "first")]);
+        Assert.Equal(CheckOutcomes.DidNotRun, result["outcome"]!.GetValue<string>());
+        Assert.Equal(0, result["observed"]!["passed"]!.GetValue<int>());
+        Assert.Equal(2, result["entries"]!.AsArray().Count);
+    }
+
+    [Fact]
+    public void Retry_failure_after_recovery_is_retained_and_prevents_pass()
+    {
+        var result = CheckOutcomes.Aggregate([
+            Evidence(exit: 127, attempt: "first"), Evidence(exit: 0, attempt: "second"),
+            Evidence(exit: 1, attempt: "third")]);
+        Assert.Equal(CheckOutcomes.Failed, result["outcome"]!.GetValue<string>());
+        Assert.Equal(3, result["entries"]!.AsArray().Count);
+    }
+
+    [Fact]
+    public void Same_command_with_distinct_case_or_quoted_whitespace_is_not_a_retry()
+    {
+        var result = CheckOutcomes.Aggregate([
+            Evidence("tool 'A  B'", 1, attempt: "first"),
+            Evidence("tool 'A B'", 0, attempt: "second"),
+            Evidence("tool 'a  b'", 0, attempt: "second")]);
+        Assert.Equal(3, result["commands"]!.AsArray().Count);
+        Assert.Equal(CheckOutcomes.Failed, result["outcome"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void Anonymous_output_cannot_supersede_a_failed_command()
+    {
+        var result = CheckOutcomes.Aggregate([
+            Evidence("dotnet test", 1, attempt: "first"), Evidence("", 0, attempt: "second")]);
+        Assert.Equal(2, result["commands"]!.AsArray().Count);
+        Assert.Equal(CheckOutcomes.Failed, result["outcome"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData("timedOut", CheckOutcomes.TimedOut)]
+    [InlineData("launchFailed", CheckOutcomes.DidNotRun)]
+    public void Runtime_failure_flags_do_not_need_a_command_exit(string flag, string expected)
+    {
+        var raw = Evidence();
+        raw[flag] = true;
+        var result = CheckOutcomes.Classify(raw);
+        Assert.Equal(expected, result["outcome"]!.GetValue<string>());
+        Assert.Equal("observed", result["provenance"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void Serialization_is_independent_of_raw_property_order_and_does_not_mutate_inputs()
+    {
+        var raw = Evidence(exit: 0);
+        var before = raw.ToJsonString();
+        var reversed = new JsonObject(raw.Reverse().Select(pair => new KeyValuePair<string, JsonNode?>(pair.Key, pair.Value?.DeepClone())));
+        Assert.Equal(CheckOutcomes.Serialize(CheckOutcomes.Aggregate([raw])), CheckOutcomes.Serialize(CheckOutcomes.Aggregate([reversed])));
+        Assert.Equal(before, raw.ToJsonString());
+    }
+
+    [Fact]
+    public void Malformed_and_legacy_evidence_never_fabricate_a_pass()
+    {
+        var mixed = CheckOutcomes.Aggregate([Evidence(exit: 0)]);
+        mixed["entries"]!.AsArray().Add((JsonNode?)null);
+        Assert.Equal(CheckOutcomes.Unknown, CheckOutcomes.Recompute(mixed)["outcome"]!.GetValue<string>());
+        var legacy = CheckOutcomes.Deserialize("""{"outcome":"passed","entries":[{"command":"test","status":"PASSED"}]}""");
+        Assert.Equal(CheckOutcomes.Unknown, legacy["outcome"]!.GetValue<string>());
+        Assert.Equal(0, legacy["observed"]!["passed"]!.GetValue<int>());
+        Assert.Throws<System.Text.Json.JsonException>(() => CheckOutcomes.Deserialize("[]"));
+        Assert.ThrowsAny<System.Text.Json.JsonException>(() => CheckOutcomes.Deserialize("{"));
+        var corruptRaw = CheckOutcomes.Aggregate([Evidence(exit: 0)]);
+        corruptRaw["entries"]![0]!["rawEvidence"] = null;
+        Assert.Equal(CheckOutcomes.Unknown, CheckOutcomes.Recompute(corruptRaw)["outcome"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData("claude", """{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"dotnet test"}}]}}""")]
+    [InlineData("antigravity", """{"step_update":{"step_type":"tool","state":"DONE","tool_name":"run_command","tool_info":{"parameters":{"CommandLine":"dotnet test"}}}}""")]
+    [InlineData("codex", """{"type":"item.completed","item":{"type":"command_execution","command":"dotnet test"}}""")]
+    [InlineData("codex", "PASSED")]
+    public void Streams_without_recorded_exits_remain_reported(string adapter, string tail)
+    {
+        var entries = CheckOutcomes.ExtractCommands(ActivityEvidence.TechnicalEvidence(tail, new JsonObject { ["adapter"] = adapter }));
+        Assert.Single(entries);
+        Assert.Equal("reported", entries[0]!["provenance"]!.GetValue<string>());
+        Assert.NotEqual(CheckOutcomes.Passed, CheckOutcomes.Aggregate(entries.OfType<JsonObject>())["outcome"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void Persisted_retry_history_recovers_after_reload_without_duplicating_evidence()
+    {
+        // A private fixture under the test output directory, never a personal notebook.
+        var directory = Path.Combine(AppContext.BaseDirectory, "check-outcomes-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var path = Path.Combine(directory, "checks.json");
+            var first = CheckOutcomes.Aggregate([Evidence(exit: 127, attempt: "attempt-1")]);
+            File.WriteAllText(path, CheckOutcomes.Serialize(first));
+            var restored = CheckOutcomes.Deserialize(File.ReadAllText(path));
+            var evidence = restored["entries"]!.AsArray().OfType<JsonObject>().ToList();
+            evidence.Add(Evidence(exit: 0, attempt: "attempt-2"));
+            var retry = CheckOutcomes.Aggregate(evidence);
+            File.WriteAllText(path, CheckOutcomes.Serialize(retry));
+            var recovered = CheckOutcomes.Deserialize(File.ReadAllText(path));
+            Assert.Equal(CheckOutcomes.Passed, recovered["outcome"]!.GetValue<string>());
+            Assert.Equal(2, recovered["entries"]!.AsArray().Count);
+            Assert.Equal(1, recovered["testsObserved"]!.GetValue<int>());
+            Assert.Equal(CheckOutcomes.DidNotRun, recovered["entries"]![0]!["outcome"]!.GetValue<string>());
+            Assert.Equal(File.ReadAllText(path), CheckOutcomes.Serialize(CheckOutcomes.Recompute(recovered)));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Numeric_exit_codes_have_identical_meaning_before_and_after_json_reload()
+    {
+        foreach (var exit in new JsonNode?[] { JsonValue.Create(0L), JsonValue.Create(127L), JsonValue.Create(0.0),
+            JsonValue.Create(1.5), JsonValue.Create(long.MaxValue), JsonValue.Create("0"), null })
+        {
+            var raw = Evidence();
+            raw["exitCode"] = exit;
+            var before = CheckOutcomes.Classify(raw);
+            var after = CheckOutcomes.Classify(JsonNode.Parse(raw.ToJsonString())!.AsObject());
+            Assert.Equal(before.ToJsonString(), after.ToJsonString());
+        }
+        var integer = Evidence();
+        integer["exitCode"] = 0L;
+        Assert.Equal("observed", CheckOutcomes.Classify(integer)["provenance"]!.GetValue<string>());
+    }
+}

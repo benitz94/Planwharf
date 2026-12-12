@@ -123,4 +123,60 @@ public static class WorkerResult
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return false; }
     }
+
+    /// <summary>
+    /// Truthful check classification for a worker result. Worker COMPLETE and tests[].status PASSED are
+    /// reported only; they become observed only through a stream entry with a recorded command exit code.
+    /// NOT_RUN, exit 127, command-not-found, timeouts and a failing process exit outrank worker prose.
+    /// The raw result, including tests[], is not modified. Pass the provider's process exit code and,
+    /// optionally, ActivityEvidence.TechnicalEvidence output for the same attempt.
+    /// </summary>
+    public static JsonObject ClassifyChecks(JsonNode? result, int? exitCode, JsonObject? technicalEvidence = null)
+    {
+        var attemptId = Text(result, "attemptId");
+        var evidence = new List<JsonObject>();
+        // A negative signal in status, summary or blockers is its own failing check, not a pass.
+        foreach (var signal in StructuredFinal.NegativeControls(result).OfType<JsonObject>())
+        {
+            var source = signal["source"]!.GetValue<string>();
+            if (source.StartsWith("tests[", StringComparison.Ordinal)) continue;
+            var state = signal["signal"]!.GetValue<string>() == CheckOutcomes.TimedOut ? "timeout" : "NOT_RUN";
+            evidence.Add(Entry("(worker report " + source + ")", attemptId, state, signal["text"]?.GetValue<string>()));
+        }
+        if (exitCode is { } code && code != 0)
+        {
+            var entry = Entry("(worker process)", attemptId, code == 127 ? "NOT_RUN" : "FAILED", "exit code " + code.ToString(CultureInfo.InvariantCulture));
+            entry["exitCode"] = code;
+            entry["provenance"] = CheckOutcomes.Observed;
+            evidence.Add(entry);
+        }
+        if (technicalEvidence is not null)
+        {
+            var context = new JsonObject();
+            if (attemptId is not null) context["attemptId"] = attemptId;
+            // A recorded integer exit code is the only thing that makes a stream entry observed.
+            var stream = (JsonObject)technicalEvidence.DeepClone();
+            foreach (var entry in (stream["entries"] as JsonArray ?? []).OfType<JsonObject>())
+                if (entry["exitCode"] is JsonValue recorded && recorded.GetValueKind() == JsonValueKind.Number)
+                    entry["provenance"] = CheckOutcomes.Observed;
+            foreach (var command in CheckOutcomes.ExtractCommands(stream, context).OfType<JsonObject>()) evidence.Add(command);
+        }
+        // Retained command observations precede worker claims so an observed negative result wins
+        // a same-outcome tie without allowing a reported negative control to be hidden by a pass.
+        foreach (var claim in StructuredFinal.TestClaims(result).OfType<JsonObject>())
+            evidence.Add(Entry(claim["command"]!.GetValue<string>(), attemptId, claim["status"]?.GetValue<string>(), claim["evidence"]?.GetValue<string>()));
+        var outcome = CheckOutcomes.Aggregate(evidence);
+        outcome["workerStatus"] = Text(result, "status");
+        outcome["processExitCode"] = exitCode;
+        return outcome;
+    }
+
+    static JsonObject Entry(string command, string? attemptId, string? status, string? evidence) => new()
+    {
+        ["command"] = command,
+        ["attemptId"] = attemptId,
+        ["status"] = status,
+        ["evidence"] = evidence,
+        ["provenance"] = CheckOutcomes.Reported
+    };
 }
