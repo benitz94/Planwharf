@@ -53,6 +53,7 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
     public const string Rules = "No push or merge. Files outside the goal are not touched.";
     const string ExcludeMarker = "# Planwharf managed work plan";
     readonly IPlanGit _git = git ?? new ProcessPlanGit();
+    internal PlanGitResult RunGh(string folder, params string[] args) => _git.RunGh(folder, args);
     readonly Func<DateTimeOffset> _clock = clock ?? (() => DateTimeOffset.UtcNow);
     PlanGitResult Git(string folder, int timeout, params string[] args) => _git.Run(folder, args, timeout);
     PlanGitResult Git(string folder, params string[] args) => Git(folder, 20000, args);
@@ -248,15 +249,21 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
         return new(goalId, GoalSplitting.TooBig, lines[3][5..], new(areas, files, steps, cases, documents), lines[2][10..], parts);
     }
 
-    // Runtime contract for 74b: call only after WriteParts succeeds. The parent goal and
-    // first part ID must match the persisted assessment. Success prepares the explicit
-    // branch through Prepare, changes Goal/Base/Branch and marks part 1 building in one
+    // Call only after WriteParts succeeds. The parent goal and part ID must match the
+    // persisted assessment, and dependencies must be merged. Prepare the explicit
+    // branch, change Goal/Base/Branch and mark the part building in one
     // atomic plan replacement. No steps or Done history are reset. The original goal is
     // retained as a JSON string in Parts; the assessment Goal remains the parent ID.
-    // A retry of an already building/built part is a no-op (including after restart).
+    // A retry of an already building/built/merged part is a no-op (including after restart).
     // Failure must prevent proposal launch; git may have switched before a write fails.
     // Callers still own notebook/proposal authorization, launch deduplication and recovery.
     public PlanPrepareResult PrepareFirstPart(string folder, string parentGoal, string partId)
+        => PreparePart(folder, parentGoal, partId, firstOnly: true);
+
+    public PlanPrepareResult PrepareNextPart(string folder, string parentGoal, string partId)
+        => PreparePart(folder, parentGoal, partId, firstOnly: false);
+
+    PlanPrepareResult PreparePart(string folder, string parentGoal, string partId, bool firstOnly)
     {
         lock (PartUpdates)
         {
@@ -265,13 +272,18 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
                 var original = File.ReadAllText(PlanPath(folder));
                 var parsed = Parse(original);
                 var assessment = ParseParts(parsed.PartsText);
-                var part = assessment?.Parts.FirstOrDefault();
-                if (assessment?.GoalId != GoalSplitting.GoalId(parentGoal) || part is null || part.Id != partId)
+                var part = assessment?.Parts.FirstOrDefault(item => item.Id == partId);
+                if (assessment?.GoalId != GoalSplitting.GoalId(parentGoal) || part is null || part.Number < 1
+                    || (firstOnly && part.Number != 1))
                     return new(false, Reason: "The saved first part does not match this goal.");
+                if (part.DependsOn.Any(number => !assessment.Parts.Any(dependency => dependency.Number == number && dependency.Status == "merged")))
+                    return new(false, Reason: "The work plan changed before the first part could start.");
                 var partGoal = Block(GoalSplitting.PartGoal(part));
-                if (parsed.Goal == partGoal && parsed.Branch == part.Branch && part.Status is "building" or "built")
+                if (parsed.Goal == partGoal && parsed.Branch == part.Branch && part.Status is "building" or "built" or "merged")
                     return new(true, Git: true, Branch: parsed.Branch, Base: parsed.Base);
-                if (parsed.Goal != Block(parentGoal) || part.Status != "suggested")
+                var previousMerged = !firstOnly && assessment.Parts.Any(previous => previous.Status == "merged"
+                    && parsed.Goal == Block(GoalSplitting.PartGoal(previous)) && parsed.Branch == previous.Branch);
+                if ((parsed.Goal != Block(parentGoal) && !previousMerged) || part.Status != "suggested")
                     return new(false, Reason: "The work plan changed before the first part could start.");
                 var prepared = Prepare(folder, new(Goal: GoalSplitting.PartGoal(part), Branch: part.Branch, WriteWorkPlan: false));
                 if (!prepared.Ok) return prepared;
@@ -283,8 +295,9 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
                 var newline = Newline(original);
                 var partsHeading = Regex.Match(updated, @"(?m)^## Parts\r?\n[\s\S]*?^Evidence: [^\r\n]*\r?\n");
                 var insertion = partsHeading.Index + partsHeading.Length;
-                updated = updated.Insert(insertion, "Original goal: " +
-                    System.Text.Json.Nodes.JsonValue.Create(parentGoal)!.ToJsonString() + newline);
+                if (partsHeading.Success && !Regex.IsMatch(parsed.PartsText, @"(?m)^Original goal: "))
+                    updated = updated.Insert(insertion, "Original goal: " +
+                        System.Text.Json.Nodes.JsonValue.Create(parentGoal)!.ToJsonString() + newline);
                 updated = ChangePart(updated, partId, "building", "");
                 if (!ReplaceUnchanged(folder, original, updated))
                     return new(false, Reason: "The work plan changed before the first part could be saved.");
@@ -297,7 +310,7 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
 
     // Runtime calls built only after Build AND independent Verify succeed, supplying the
     // actual completion commit. This API records that evidence; it does not infer success
-    // or mark the parent complete. Only suggested -> building -> built is accepted.
+    // or mark the parent complete. Only building -> built -> merged is accepted.
     // Same-state retries are no-ops; built cannot be downgraded or given another commit.
     // Unknown fields, other parts, steps, Done and line endings remain byte-identical.
     public bool UpdatePartStatus(string folder, string parentGoal, string partId, string status, string commit = "")
@@ -306,16 +319,22 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
         {
             try
             {
-                if (status is not ("building" or "built") ||
-                    (status == "built" ? !Regex.IsMatch(commit, @"\A[0-9a-fA-F]{7,40}\z") : commit.Length > 0)) return false;
+                if (status is not ("building" or "built" or "merged") ||
+                    (status == "built" ? !Regex.IsMatch(commit, @"\A[0-9a-fA-F]{7,40}\z") : status == "building" && commit.Length > 0)) return false;
                 var original = File.ReadAllText(PlanPath(folder));
                 var parsed = Parse(original);
                 var assessment = ParseParts(parsed.PartsText);
                 var part = assessment?.Parts.FirstOrDefault(item => item.Id == partId);
-                if (assessment?.GoalId != GoalSplitting.GoalId(parentGoal) || part is null || part.Number != 1 ||
+                if (assessment?.GoalId != GoalSplitting.GoalId(parentGoal) || part is null || part.Number < 1 ||
                     parsed.Goal != Block(GoalSplitting.PartGoal(part)) || parsed.Branch != part.Branch) return false;
+                if (status == "merged")
+                {
+                    if (part.Status is not ("built" or "merged") || !Regex.IsMatch(part.Commit, @"\A[0-9a-fA-F]{7,40}\z")
+                        || (commit.Length > 0 && commit != part.Commit)) return false;
+                    commit = part.Commit;
+                }
                 if (part.Status == status) return part.Commit == commit;
-                if (part.Status != "building" || status != "built") return false;
+                if (!((part.Status == "building" && status == "built") || (part.Status == "built" && status == "merged"))) return false;
                 return ReplaceUnchanged(folder, original, ChangePart(original, partId, status, commit));
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }

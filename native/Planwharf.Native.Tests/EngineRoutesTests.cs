@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -1556,6 +1558,470 @@ public sealed class EngineRoutesTests
             EngineRoutes.OpenTarget.Value = null;
             try { Directory.Delete(appRoot, true); } catch { }
         }
+    }
+
+    [Fact]
+    public async Task PhoneSnapshot_and_RunCommand_preserve_parity_and_share_PullCommand_and_override()
+    {
+        var snap = new OrchestratorStateSnapshot
+        {
+            Projects =
+            [
+                new ProjectSnapshot { Id = "split", Name = "Split" },
+                new ProjectSnapshot { Id = "fits", Name = "Fits" },
+                new ProjectSnapshot { Id = "plain", Name = "Plain" }
+            ]
+        };
+
+        var withoutStore = CSharpEngineConnection.PhoneSnapshot(snap)!;
+        Assert.All(withoutStore["projects"]!.AsArray().OfType<JsonObject>(), row =>
+        {
+            Assert.False(row.ContainsKey("goalSize"));
+            Assert.False(row.ContainsKey("goalSplit"));
+        });
+
+        var store = new JsonObject
+        {
+            ["projects"] = new JsonObject
+            {
+                ["split"] = new JsonObject
+                {
+                    ["goalSize"] = new JsonObject { ["verdict"] = "too-big", ["goalId"] = "g-1" },
+                    ["goalSplit"] = new JsonObject { ["stage"] = "built", ["chainAlert"] = new JsonObject { ["key"] = "k1", ["text"] = "msg", ["done"] = false } }
+                },
+                ["fits"] = new JsonObject
+                {
+                    ["goalSize"] = new JsonObject { ["verdict"] = "fits", ["goalId"] = "g-2" }
+                }
+            }
+        };
+
+        var withStore = CSharpEngineConnection.PhoneSnapshot(snap, store)!;
+        var rows = withStore["projects"]!.AsArray().OfType<JsonObject>().ToList();
+        Assert.Equal("too-big", rows[0]["goalSize"]!["verdict"]!.GetValue<string>());
+        Assert.Equal("msg", rows[0]["goalSplit"]!["chainAlert"]!["text"]!.GetValue<string>());
+        Assert.False(rows[1].ContainsKey("goalSize"));
+        Assert.False(rows[1].ContainsKey("goalSplit"));
+        Assert.False(rows[2].ContainsKey("goalSize"));
+        Assert.False(rows[2].ContainsKey("goalSplit"));
+
+        var root = Path.Combine(Path.GetTempPath(), "pw-runcmd-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var appRoot = Path.Combine(root, "app");
+            Directory.CreateDirectory(Path.Combine(appRoot, "fixtures"));
+            File.WriteAllText(Path.Combine(appRoot, "models.json"), """{"schema":3,"providers":[]}""");
+            File.WriteAllText(Path.Combine(appRoot, "fixtures", "starter-notebook.json"), """{"schema":2,"projects":[]}""");
+            var pullCalls = 0;
+            var overrideCalls = 0;
+            EngineRoutes.PullCommand.Value = (_, _, _) =>
+            {
+                pullCalls++;
+                return Task.FromResult(new PrCommandResult(0, """[{"headRefName":"b1","state":"OPEN"}]""", ""));
+            };
+            await using var engine = new CSharpEngineConnection(Path.Combine(root, "data"))
+            {
+                AppRootOverride = appRoot,
+                RefreshModelsOverride = false,
+                MonitorIntervalMs = 0
+            };
+            await engine.StartAsync("test", TimeSpan.FromSeconds(5));
+            await engine.WaitStartupAsync(waitModels: true, waitLegacy: true);
+
+            var viaPull = await engine.Orchestrator.Options.RunCommand!("gh", ["pr", "list"], new JsonObject { ["cwd"] = root });
+            Assert.Equal(0, viaPull["status"]!.GetValue<int>());
+            Assert.Equal(1, pullCalls);
+
+            engine.RunCommandOverride = (_, _, _) =>
+            {
+                overrideCalls++;
+                return Task.FromResult(new JsonObject { ["status"] = 0, ["stdout"] = "[]", ["stderr"] = "" });
+            };
+            var viaOverride = await engine.Orchestrator.Options.RunCommand!("gh", ["pr", "list"], new JsonObject { ["cwd"] = root });
+            Assert.Equal(0, viaOverride["status"]!.GetValue<int>());
+            Assert.Equal(1, overrideCalls);
+            Assert.Equal(1, pullCalls);
+        }
+        finally
+        {
+            EngineRoutes.PullCommand.Value = null;
+            try { Directory.Delete(root, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task Split_goal_continuation_end_to_end_via_CSharpEngineConnection_monitor_phone_alerts_and_routes()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "pw-74d-e2e-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var dataDir = Path.Combine(root, "data");
+            var attemptsDir = Path.Combine(dataDir, ".attempts-plan");
+            var appRoot = Path.Combine(root, "app");
+            var remoteDir = Path.Combine(root, "remote.git");
+            var splitRepo = Path.Combine(root, "split-repo");
+            var plainRepo = Path.Combine(root, "plain-repo");
+            Directory.CreateDirectory(Path.Combine(appRoot, "fixtures"));
+            Directory.CreateDirectory(remoteDir);
+            Directory.CreateDirectory(splitRepo);
+            Directory.CreateDirectory(plainRepo);
+
+            RunGit(root, "init", "--bare", remoteDir);
+            RunGit(remoteDir, "symbolic-ref", "HEAD", "refs/heads/main");
+            RunGit(splitRepo, "init", "--initial-branch=main");
+            RunGit(splitRepo, "config", "user.name", "Planwharf Test");
+            RunGit(splitRepo, "config", "user.email", "test@example.invalid");
+            File.WriteAllText(Path.Combine(splitRepo, "README.md"), "split repo\n");
+            RunGit(splitRepo, "add", "README.md");
+            RunGit(splitRepo, "commit", "-m", "initial commit");
+            RunGit(splitRepo, "remote", "add", "origin", remoteDir);
+            RunGit(splitRepo, "push", "-u", "origin", "main");
+
+            File.WriteAllText(Path.Combine(plainRepo, "README.md"), "plain repo\n");
+
+            var modelsCatalog = new JsonObject
+            {
+                ["schema"] = 3,
+                ["providers"] = new JsonArray(
+                    new JsonObject
+                    {
+                        ["id"] = "codex",
+                        ["label"] = "ChatGPT",
+                        ["adapter"] = "codex",
+                        ["enabled"] = true,
+                        ["quotaPoolId"] = "ChatGPT",
+                        ["models"] = new JsonArray(
+                            new JsonObject
+                            {
+                                ["id"] = "luna", ["label"] = "GPT-5.6 Luna", ["cli"] = "gpt-5.6-luna",
+                                ["provider"] = "codex", ["providerId"] = "codex", ["plan"] = "ChatGPT",
+                                ["kind"] = "local", ["cost"] = 1, ["limit"] = 200,
+                                ["enabled"] = true, ["available"] = true,
+                                ["orchestratorEligible"] = true, ["workerEligible"] = true,
+                                ["capabilities"] = new JsonObject { ["canOrchestrate"] = true, ["canCode"] = true, ["canUseTools"] = true, ["canResearch"] = true }
+                            },
+                            new JsonObject
+                            {
+                                ["id"] = "gpt-5.5", ["label"] = "GPT-5.5", ["cli"] = "gpt-5.5",
+                                ["provider"] = "codex", ["providerId"] = "codex", ["plan"] = "ChatGPT",
+                                ["kind"] = "default", ["cost"] = 2, ["limit"] = 100,
+                                ["enabled"] = true, ["available"] = true,
+                                ["orchestratorEligible"] = true, ["workerEligible"] = true,
+                                ["capabilities"] = new JsonObject { ["canOrchestrate"] = true, ["canCode"] = true, ["canUseTools"] = true, ["canResearch"] = true }
+                            })
+                    })
+            };
+            File.WriteAllText(Path.Combine(appRoot, "models.json"), modelsCatalog.ToJsonString());
+
+            var initialNotebook = new JsonObject
+            {
+                ["schema"] = 2,
+                ["projects"] = new JsonArray(
+                    new JsonObject
+                    {
+                        ["schema"] = 1,
+                        ["project"] = new JsonObject { ["id"] = "split", ["name"] = "Split App", ["folder"] = splitRepo },
+                        ["revisions"] = new JsonArray(new JsonObject
+                        {
+                            ["id"] = 1, ["mode"] = "manual", ["title"] = "Build split feature",
+                            ["createdAt"] = "2026-12-11T00:00:00.000Z", ["direction"] = "Build the split feature",
+                            ["state"] = "open", ["closed"] = new JsonArray(), ["open"] = new JsonArray()
+                        }),
+                        ["tasks"] = new JsonArray()
+                    },
+                    new JsonObject
+                    {
+                        ["schema"] = 1,
+                        ["project"] = new JsonObject { ["id"] = "plain", ["name"] = "Plain App", ["folder"] = plainRepo },
+                        ["revisions"] = new JsonArray(new JsonObject
+                        {
+                            ["id"] = 1, ["mode"] = "manual", ["title"] = "Small tweak",
+                            ["createdAt"] = "2026-12-11T00:00:00.000Z", ["direction"] = "Small tweak",
+                            ["state"] = "open", ["closed"] = new JsonArray(), ["open"] = new JsonArray()
+                        }),
+                        ["tasks"] = new JsonArray()
+                    })
+            };
+            File.WriteAllText(Path.Combine(appRoot, "fixtures", "starter-notebook.json"), initialNotebook.ToJsonString());
+            Directory.CreateDirectory(dataDir);
+            File.WriteAllText(Path.Combine(dataDir, "plan.json"), initialNotebook.ToJsonString());
+
+            Phone.SavePhoneSettings(attemptsDir, new JsonObject
+            {
+                ["ntfy"] = new JsonObject { ["enabled"] = true, ["topic"] = "pw-split-e2e", ["serverUrl"] = "https://ntfy.sh" },
+                ["telegram"] = new JsonObject { ["enabled"] = true, ["pairedChatId"] = "777", ["pairedUsername"] = "captain" }
+            }, newToken: "tg-token-123");
+
+            var sentTelegram = new List<string>();
+            var sentNtfy = new List<string>();
+            var spawned = new List<(int Pid, JsonObject Info)>();
+            var livePids = new HashSet<int>();
+            var nextPid = 5000;
+            var prState = "OPEN";
+            var part1Branch = "";
+
+            EngineRoutes.PullCommand.Value = (_, _, args) =>
+            {
+                if (args.Length >= 4 && args[0] == "pr" && args[1] == "list")
+                {
+                    var stateArg = args[3];
+                    if (prState == "MERGED" && stateArg == "merged" && part1Branch.Length > 0)
+                    {
+                        return Task.FromResult(new PrCommandResult(0, new JsonArray(new JsonObject
+                        {
+                            ["headRefName"] = part1Branch,
+                            ["state"] = "MERGED",
+                            ["mergedAt"] = "2026-12-11T12:00:00.000Z"
+                        }).ToJsonString(), ""));
+                    }
+                    if (prState == "OPEN" && stateArg == "open" && part1Branch.Length > 0)
+                    {
+                        return Task.FromResult(new PrCommandResult(0, new JsonArray(new JsonObject
+                        {
+                            ["headRefName"] = part1Branch,
+                            ["state"] = "OPEN",
+                            ["mergedAt"] = null
+                        }).ToJsonString(), ""));
+                    }
+                    return Task.FromResult(new PrCommandResult(0, "[]", ""));
+                }
+                return Task.FromResult(new PrCommandResult(0, "[]", ""));
+            };
+
+            const string tooBigJson = """
+                {
+                  "verdict": "too-big",
+                  "why": "Touches core and UI.",
+                  "areas": 4,
+                  "files": 22,
+                  "steps": 11,
+                  "cases": 0,
+                  "parts": [
+                    { "title": "Build core", "detail": "Build core logic.", "files": ["src/core.cs"], "dependsOn": [] },
+                    { "title": "Add UI", "detail": "Add UI panel.", "files": ["src/ui.cs"], "dependsOn": [0] }
+                  ]
+                }
+                """;
+
+            await using var engine = new CSharpEngineConnection(dataDir)
+            {
+                AppRootOverride = appRoot,
+                RefreshModelsOverride = false,
+                MonitorIntervalMs = 0,
+                FetchPlansOverride = _ => Task.FromResult(new JsonArray()),
+                RepositoryInspectorOverride = (req, _) => Task.FromResult(new JsonObject
+                {
+                    ["checkedAt"] = "2026-12-11T00:00:00.000Z",
+                    ["folder"] = req["folder"]?.DeepClone(),
+                    ["error"] = null
+                }),
+                AskModelOverride = new SplitE2ELead(tooBigJson),
+                SpawnWorkerOverride = info =>
+                {
+                    var pid = ++nextPid;
+                    livePids.Add(pid);
+                    spawned.Add((pid, (JsonObject)info.DeepClone()));
+                    return new JsonObject { ["pid"] = pid };
+                },
+                IsProcessAliveOverride = pid => livePids.Contains(pid),
+                KillWorkerOverride = pid => livePids.Remove(pid),
+                PhoneFetchOverride = async (req, ct) =>
+                {
+                    var body = req.Content is null ? "" : await req.Content.ReadAsStringAsync(ct);
+                    if (req.RequestUri!.AbsolutePath.Contains("sendMessage", StringComparison.Ordinal))
+                        sentTelegram.Add(JsonNode.Parse(body)!["text"]!.GetValue<string>());
+                    else if (req.RequestUri.Host == "ntfy.sh")
+                        sentNtfy.Add(body);
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("""{"ok":true,"result":{}}""", Encoding.UTF8, "application/json")
+                    };
+                }
+            };
+
+            await engine.StartAsync("v1.0.0", TimeSpan.FromSeconds(5));
+            await engine.WaitStartupAsync(waitModels: true, waitLegacy: true);
+
+            Assert.Equal(200, (await engine.SendAsync("POST", "/api/orchestrator/lead", """{"id":"luna"}""")).StatusCode);
+            Assert.Equal(200, (await engine.SendAsync("POST", "/api/models/roles", """{"id":"luna","roles":{"orchestrator":true,"worker":true,"verifier":false}}""")).StatusCode);
+            Assert.Equal(200, (await engine.SendAsync("POST", "/api/models/roles", """{"id":"gpt-5.5","roles":{"orchestrator":false,"worker":false,"verifier":true}}""")).StatusCode);
+            Assert.Equal(200, (await engine.SendAsync("POST", "/api/orchestrator/grill", """{"propose":false,"kind":"me"}""")).StatusCode);
+
+            var planVersion = JsonNode.Parse((await engine.SendAsync("GET", "/api/plan", null)).Body)!["version"]!.GetValue<string>();
+            var startReply = await engine.SendAsync("POST", "/api/orchestrator/start",
+                new JsonObject { ["version"] = planVersion, ["projectId"] = "split", ["timing"] = "discretion" }.ToJsonString());
+            Assert.Equal(201, startReply.StatusCode);
+
+            var proposedJson = JsonNode.Parse((await engine.SendAsync("GET", "/api/orchestrator", null)).Body)!;
+            var splitProposalId = proposedJson["projects"]!.AsArray().OfType<JsonObject>()
+                .Single(p => p["id"]?.GetValue<string>() == "split")["megaTaskId"]!.GetValue<string>();
+
+            var approveReply = await engine.SendAsync("POST", "/api/orchestrator/approve",
+                new JsonObject { ["projectId"] = "split", ["megaTaskId"] = splitProposalId }.ToJsonString());
+            Assert.Equal(200, approveReply.StatusCode);
+
+            part1Branch = RunGit(splitRepo, "branch", "--show-current");
+            Assert.EndsWith("-part-1", part1Branch, StringComparison.Ordinal);
+            Assert.Single(spawned);
+
+            // Complete part 1 Build with a commit, then Verify.
+            CompleteWorker(spawned[0].Info, commitDir: splitRepo, relativeFile: Path.Combine("src", "core.cs"), fileText: "class Core {}\n");
+            livePids.Remove(spawned[0].Pid);
+            await engine.MonitorTickAsync();
+            await engine.WaitMonitorBackgroundAsync();
+
+            Assert.Equal(2, spawned.Count);
+            CompleteWorker(spawned[1].Info, commitDir: null, relativeFile: null, fileText: null);
+            livePids.Remove(spawned[1].Pid);
+            await engine.MonitorTickAsync();
+            await engine.WaitMonitorBackgroundAsync();
+
+            // Run one more monitor tick while PR is still OPEN: PhoneNotifier baseline is ready, part 2 does NOT start.
+            await engine.MonitorTickAsync();
+            await engine.WaitMonitorBackgroundAsync();
+            sentTelegram.Clear();
+            sentNtfy.Clear();
+
+            var beforeSnap = JsonNode.Parse((await engine.SendAsync("GET", "/api/orchestrator?readOnly=1", null)).Body)!;
+            var beforeSplit = beforeSnap["projects"]!.AsArray().OfType<JsonObject>().Single(p => p["id"]?.GetValue<string>() == "split");
+            var beforePlain = beforeSnap["projects"]!.AsArray().OfType<JsonObject>().Single(p => p["id"]?.GetValue<string>() == "plain");
+            Assert.Equal("built", beforeSplit["goalSplit"]!["stage"]!.GetValue<string>());
+            Assert.Equal("built", beforeSplit["goalSize"]!["parts"]![0]!["status"]!.GetValue<string>());
+            Assert.False(beforePlain.ContainsKey("goalSize"));
+            Assert.False(beforePlain.ContainsKey("goalSplit"));
+            Assert.Equal(2, spawned.Count);
+
+            // Merge part 1 onto origin/main and flip fake gh to MERGED.
+            RunGit(splitRepo, "push", "origin", "HEAD:main");
+            prState = "MERGED";
+
+            await engine.MonitorTickAsync();
+            await engine.WaitMonitorBackgroundAsync();
+            await engine.MonitorTickAsync();
+            await engine.WaitMonitorBackgroundAsync();
+
+            var afterSnap = JsonNode.Parse((await engine.SendAsync("GET", "/api/orchestrator?readOnly=1", null)).Body)!;
+            var afterSplit = afterSnap["projects"]!.AsArray().OfType<JsonObject>().Single(p => p["id"]?.GetValue<string>() == "split");
+            var afterPlain = afterSnap["projects"]!.AsArray().OfType<JsonObject>().Single(p => p["id"]?.GetValue<string>() == "plain");
+
+            // Part 2 started on refreshed origin/main branch, leaving non-split project untouched.
+            Assert.Equal(3, spawned.Count);
+            var expectedMsg = "Part 1 of 2 was merged: Planwharf started part 2, Add UI.";
+            Assert.Equal("proposed", afterSplit["goalSplit"]!["stage"]!.GetValue<string>());
+            Assert.Equal(2, afterSplit["goalSplit"]!["partNumber"]!.GetValue<int>());
+            Assert.Equal(expectedMsg, afterSplit["goalSplit"]!["chainAlert"]!["text"]!.GetValue<string>());
+            Assert.Equal("merged", afterSplit["goalSize"]!["parts"]![0]!["status"]!.GetValue<string>());
+            Assert.False(afterPlain.ContainsKey("goalSize"));
+            Assert.False(afterPlain.ContainsKey("goalSplit"));
+            Assert.Equal("idle", afterPlain["status"]!.GetValue<string>());
+            Assert.Equal("Small tweak", afterPlain["goal"]!.GetValue<string>());
+
+            var part2Branch = RunGit(splitRepo, "branch", "--show-current");
+            Assert.EndsWith("-part-2", part2Branch, StringComparison.Ordinal);
+            Assert.Equal(RunGit(splitRepo, "rev-parse", "origin/main"), RunGit(splitRepo, "rev-parse", "HEAD"));
+
+            var viewSplit = ProjectViews.Split(afterSplit)!;
+            Assert.Equal(["merged", "building"], viewSplit.Parts.Select(part => part.Status));
+            Assert.False(viewSplit.CanDoWhole);
+
+            // WorkAlerts emits the continuation alert once without a duplicate generic alert.
+            var workAlerts = WorkAlerts.Decide(beforeSnap, afterSnap, new AlertOptions());
+            var alert = Assert.Single(workAlerts);
+            Assert.False(alert.Done);
+            Assert.Equal(expectedMsg, alert.Message);
+            Assert.Empty(WorkAlerts.Decide(afterSnap, afterSnap.DeepClone(), new AlertOptions()));
+
+            // PhoneNotifier delivered Telegram + ntfy alerts once without duplicates on repeated ticks.
+            Assert.Single(sentTelegram);
+            Assert.Single(sentNtfy);
+            Assert.Contains(expectedMsg, sentTelegram[0], StringComparison.Ordinal);
+            Assert.Contains(expectedMsg, sentNtfy[0], StringComparison.Ordinal);
+
+            await engine.MonitorTickAsync();
+            await engine.WaitMonitorBackgroundAsync();
+            Assert.Single(sentTelegram);
+            Assert.Single(sentNtfy);
+            Assert.Equal(3, spawned.Count);
+        }
+        finally
+        {
+            EngineRoutes.PullCommand.Value = null;
+            try { Directory.Delete(root, true); } catch { }
+        }
+    }
+
+    sealed class SplitE2ELead(string sizeReply) : OrchestratorLeadQuestions.ILeadModelAdapter
+    {
+        public ValueTask<OrchestratorLeadQuestions.LeadSpokenResponse> AskModelAsync(
+            OrchestratorLeadQuestions.LeadAskInvocation invocation, CancellationToken cancellationToken = default)
+        {
+            var answer = (invocation.AskKey ?? "").StartsWith("size:", StringComparison.Ordinal) ? sizeReply : "ok";
+            return ValueTask.FromResult(new OrchestratorLeadQuestions.LeadSpokenResponse(answer));
+        }
+    }
+
+    static string RunGit(string workingDir, params string[] args)
+    {
+        var start = new ProcessStartInfo("git")
+        {
+            WorkingDirectory = workingDir,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        foreach (var key in start.Environment.Keys.Where(k => k.StartsWith("GIT_", StringComparison.OrdinalIgnoreCase)).ToArray())
+            start.Environment.Remove(key);
+        start.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
+        start.Environment["GIT_CONFIG_GLOBAL"] = OperatingSystem.IsWindows() ? "NUL" : "/dev/null";
+        start.Environment["GIT_TERMINAL_PROMPT"] = "0";
+        foreach (var arg in args) start.ArgumentList.Add(arg);
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("git did not start");
+        var stdout = process.StandardOutput.ReadToEnd();
+        var stderr = process.StandardError.ReadToEnd();
+        process.WaitForExit(10000);
+        if (process.ExitCode != 0)
+            throw new InvalidOperationException($"git {string.Join(" ", args)} failed ({process.ExitCode}): {stderr}");
+        return stdout.Trim();
+    }
+
+    static void CompleteWorker(JsonObject info, string? commitDir, string? relativeFile, string? fileText)
+    {
+        if (commitDir is not null && relativeFile is not null && fileText is not null)
+        {
+            var fullPath = Path.Combine(commitDir, relativeFile);
+            Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+            File.WriteAllText(fullPath, fileText);
+            RunGit(commitDir, "add", relativeFile.Replace('\\', '/'));
+            RunGit(commitDir, "commit", "-m", "implement part");
+        }
+        var model = (JsonObject)info["worker"]!;
+        var resultPath = info["structuredResultPath"]!.GetValue<string>();
+        var exitPath = info["exitPath"]!.GetValue<string>();
+        Directory.CreateDirectory(Path.GetDirectoryName(resultPath)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(exitPath)!);
+        File.WriteAllText(resultPath, new JsonObject
+        {
+            ["resultId"] = info["resultId"]!.GetValue<string>(),
+            ["attemptId"] = info["attemptId"]!.GetValue<string>(),
+            ["subTaskId"] = info["subTaskId"]!.GetValue<string>(),
+            ["megaTaskId"] = info["megaTaskId"]!.GetValue<string>(),
+            ["status"] = "COMPLETE",
+            ["summary"] = "Implemented and checked part.",
+            ["filesChanged"] = relativeFile is null ? new JsonArray() : new JsonArray(relativeFile.Replace('\\', '/')),
+            ["tests"] = new JsonArray(),
+            ["blockers"] = new JsonArray(),
+            ["nextAction"] = "Proceed"
+        }.ToJsonString());
+        File.WriteAllText(exitPath, new JsonObject
+        {
+            ["attemptId"] = info["attemptId"]!.GetValue<string>(),
+            ["provider"] = model["provider"]!.GetValue<string>(),
+            ["model"] = model["cli"]!.GetValue<string>(),
+            ["exitCode"] = 0
+        }.ToJsonString());
     }
 
     sealed class World : IEngineServices, IDisposable

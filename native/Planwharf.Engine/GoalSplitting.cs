@@ -19,6 +19,19 @@ public static class GoalSplitting
 {
     public const string Fits = "fits", TooBig = "too-big";
     public static string PartGoal(GoalPart part) => part.Title + ": " + part.Detail;
+    public static GoalPart? NextReadyPart(SizeAssessment assessment) => assessment.Parts
+        .Where(part => part.Status == "suggested" && part.DependsOn.All(number =>
+            assessment.Parts.Any(dependency => dependency.Number == number && dependency.Status == "merged")))
+        .OrderBy(part => part.Number).FirstOrDefault();
+
+    public static bool AllPartsMerged(SizeAssessment assessment) =>
+        assessment.Parts.Count > 0 && assessment.Parts.All(part => part.Status == "merged");
+
+    public static string PartMergedStartedMessage(int mergedNumber, int totalParts, GoalPart nextPart) =>
+        $"Part {mergedNumber} of {totalParts} was merged: Planwharf started part {nextPart.Number}, {nextPart.Title}.";
+
+    public static string AllPartsMergedMessage(int totalParts) =>
+        $"All {totalParts} parts were merged: the original goal is complete.";
     public const int MinParts = 2, MaxParts = 6;
     public const int AreasThreshold = 3, FilesThreshold = 20, StepsThreshold = 10, CasesThreshold = 15;
     public const int MaxTitle = 100, MaxDetail = 600, MaxWhy = 300, MaxScope = 30, MaxPath = 200, MaxCount = 10000;

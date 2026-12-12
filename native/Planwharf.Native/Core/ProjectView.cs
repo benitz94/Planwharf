@@ -55,7 +55,9 @@ public static class ProjectViews
         ["GOAL_REACHED"] = Strings.T("Goal reached"), ["LEAD_UNCONFIRMED"] = Strings.T("Finished: check the result"), ["UNREADABLE_LEAD_DECISION"] = Strings.T("Finished: check the result"),
         ["MEGATASK_LIMIT"] = Strings.T("Stopped: work limit reached"), ["REPEATED_FAILURE"] = Strings.T("Stopped: the same work failed three times"), ["NO_LEAD_AVAILABLE"] = Strings.T("Stopped: no lead available"), ["LEAD_FAILED"] = Strings.T("Stopped: the lead could not answer"),
         ["START_UNAVAILABLE"] = Strings.T("Stopped: could not start"), ["START_FAILED"] = Strings.T("Stopped: could not start"), ["NOTHING_STARTED"] = Strings.T("Stopped: no work started"),
-        ["APPROVAL_REFUSED"] = Strings.T("Stopped: work not approved"), ["AUTONOMY_ERROR"] = Strings.T("Stopped: error"), ["REVIEW_LOOP"] = Strings.T("Stopped: finished work sent back twice"), ["NO_PROGRESS"] = Strings.T("Stopped: no progress twice"), ["TIME_LIMIT"] = Strings.T("Stopped: time limit reached")
+        ["APPROVAL_REFUSED"] = Strings.T("Stopped: work not approved"), ["AUTONOMY_ERROR"] = Strings.T("Stopped: error"), ["REVIEW_LOOP"] = Strings.T("Stopped: finished work sent back twice"), ["NO_PROGRESS"] = Strings.T("Stopped: no progress twice"), ["TIME_LIMIT"] = Strings.T("Stopped: time limit reached"),
+        ["GOAL_PART_BUILT"] = Strings.T("Part built: waiting for merge"), ["GOAL_PART_PR_CLOSED"] = Strings.T("Stopped: part pull request closed"),
+        ["GOAL_SPLIT_PAUSED"] = Strings.T("Stopped: split chain paused"), ["GOAL_PART_FAILED"] = Strings.T("Stopped: split part failed")
     };
     static Dictionary<string, string> StopSentences => new()
     {
@@ -66,11 +68,22 @@ public static class ProjectViews
         ["LEAD_FAILED"] = Strings.T("The crew stopped: the lead could not answer"), ["START_UNAVAILABLE"] = Strings.T("The crew could not start the work."),
         ["START_FAILED"] = Strings.T("The crew could not start the work"), ["NOTHING_STARTED"] = Strings.T("The crew started no work"),
         ["APPROVAL_REFUSED"] = Strings.T("The work could not be approved"), ["AUTONOMY_ERROR"] = Strings.T("The crew stopped on an error"), ["REVIEW_LOOP"] = Strings.T("The lead sent finished work back twice in a row. Answer in Decisions: accept it as it is, or say what is really missing."), ["NO_PROGRESS"] = Strings.T("The crew made no progress twice in a row. Answer in Decisions how it should continue, and it starts again."),
-        ["TIME_LIMIT"] = Strings.T("The crew stopped: the time limit was reached.")
+        ["TIME_LIMIT"] = Strings.T("The crew stopped: the time limit was reached."),
+        ["GOAL_PART_BUILT"] = Strings.T("The current part is built. Merge its pull request so Planwharf can start the next part."),
+        ["GOAL_PART_PR_CLOSED"] = Strings.T("The split part pull request was closed without merging. Review it, then press Resume or Let the crew do it to continue."),
+        ["GOAL_SPLIT_PAUSED"] = Strings.T("The split goal chain paused before the next part could start. Review the work plan and press Resume or Let the crew do it to continue."),
+        ["GOAL_PART_FAILED"] = Strings.T("A part of the split goal failed or is blocked. Review the result before continuing the chain.")
     };
 
     static string S(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : "";
     static bool B(JsonNode? node) => node is JsonValue value && value.TryGetValue<bool>(out var flag) && flag;
+    static bool IsPartOne(JsonObject? split)
+    {
+        if (split?["partNumber"] is not JsonValue value) return true;
+        if (value.TryGetValue<int>(out var number)) return number == 1;
+        if (value.TryGetValue<string>(out var text)) return text.Length == 0 || text == "1";
+        return false;
+    }
 
     public static GoalSplitView? Split(JsonObject row)
     {
@@ -83,30 +96,49 @@ public static class ProjectViews
         var currentTaskId = S(mega?["taskId"]);
         if (currentTaskId.Length > 0)
         {
-            string[] knownTasks = [S(size["taskId"]), S(split?["partTaskId"]), S(size["wholeTaskId"]), S(size["wholeSourceTaskId"])];
+            string[] knownTasks = [S(size["taskId"]), S(split?["partTaskId"]), S(split?["previousTaskId"]), S(size["wholeTaskId"]), S(size["wholeSourceTaskId"])];
             if (knownTasks.Any(id => id.Length > 0) && !knownTasks.Contains(currentTaskId, StringComparer.Ordinal))
                 return null;
         }
-        // The assessment belongs to the original goal, even while part 1 is the running task.
+        // The assessment belongs to the original goal, even while a split part is the running task.
         var matchingSplit = split != null && S(split["goalId"]) == goalId;
         if (goalId.Length == 0 || GoalSplitting.GoalId(S(row["goal"])) != goalId
             || (!overrideWhole && !matchingSplit && !B(size["partsWritten"]))) return null;
-        var parts = saved.OfType<JsonObject>().Select((part, index) =>
+        var parts = saved.OfType<JsonObject>().Select(part =>
         {
             var status = S(part["status"]);
             if (overrideWhole) status = "dropped";
-            else if (index == 0 && matchingSplit && S(split?["partId"]) == S(part["id"]))
-                status = S(split?["stage"]) == "built" ? "built" : S(split?["stage"]) == "proposed" ? "building" : status;
+            else if (matchingSplit && S(split?["partId"]) == S(part["id"]))
+            {
+                status = S(split?["stage"]) switch
+                {
+                    "merged" or "complete" => "merged",
+                    "built" => "built",
+                    "proposed" or "preparing" or "prepared" or "cancelled" or "tasked" => "building",
+                    _ => status
+                };
+            }
             return new GoalSplitPartView(S(part["title"]), status.Length > 0 ? status : "suggested", S(part["branch"]));
         }).ToList();
         var taskId = matchingSplit ? S(split?["partTaskId"]) : "";
         if (taskId.Length == 0) taskId = S(size["taskId"]);
         var proposedStage = matchingSplit ? S(split?["stage"]) == "proposed" : B(size["partsWritten"]);
-        var canDoWhole = !overrideWhole && proposedStage && S(mega?["status"]) == "READY_FOR_APPROVAL"
+        var firstPartId = S((saved[0] as JsonObject)?["id"]);
+        var partOne = !matchingSplit || (IsPartOne(split)
+            && (S(split?["partId"]).Length == 0 || firstPartId.Length == 0 || S(split?["partId"]) == firstPartId));
+        var noStartedOrDroppedPart = parts.Count > 0 && parts.Skip(1).All(part => part.Status == "suggested")
+            && parts[0].Status is "suggested" or "building";
+        var canDoWhole = !overrideWhole && partOne && noStartedOrDroppedPart && proposedStage && S(mega?["status"]) == "READY_FOR_APPROVAL"
             && !B(mega?["detached"])
             && (row["subTasks"] as JsonArray ?? []).OfType<JsonObject>().All(sub =>
                 S(sub["status"]) == "PENDING" && (sub["attemptIds"] as JsonArray)?.Count is null or 0 && S(sub["resultId"]).Length == 0);
         return new GoalSplitView(goalId, taskId, parts, canDoWhole);
+    }
+
+    internal static string StopLabel(string reason)
+    {
+        var code = reason.Split(':')[0];
+        return StopLabels.GetValueOrDefault(code, Strings.T("Stopped: ") + code.Replace('_', ' ').ToLowerInvariant());
     }
 
     public static string StopSentence(string reason)

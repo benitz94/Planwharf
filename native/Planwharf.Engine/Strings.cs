@@ -945,6 +945,14 @@ public static class Strings
         "The proposal is for a different goal than the one being split.",
         "Only a proposal that has not started can be replaced by a goal split.",
         "The saved part is missing.",
+        "Part built: waiting for merge",
+        "Stopped: part pull request closed",
+        "Stopped: split chain paused",
+        "Stopped: split part failed",
+        "The current part is built. Merge its pull request so Planwharf can start the next part.",
+        "The split part pull request was closed without merging. Review it, then press Resume or Let the crew do it to continue.",
+        "The split goal chain paused before the next part could start. Review the work plan and press Resume or Let the crew do it to continue.",
+        "A part of the split goal failed or is blocked. Review the result before continuing the chain.",
     };
     // The catalog of keys, for the check that every text on screen is listed here.
     static readonly Dictionary<string, string> English = Keys.ToDictionary(key => key, key => key, StringComparer.Ordinal);
@@ -966,6 +974,14 @@ public static class Strings
         ["The whole goal could not be restored. Save or review local changes and the saved Parts section, then retry."] = "Non è stato possibile ripristinare l’obiettivo completo. Salva o controlla le modifiche locali e la sezione Parts salvata, poi riprova.",
         ["The whole-goal task could not be created. Retry the same request."] = "Non è stato possibile creare l’attività per l’obiettivo completo. Riprova la stessa richiesta.",
         ["The whole-goal proposal is not ready. Retry the same request."] = "La proposta per l’obiettivo completo non è pronta. Riprova la stessa richiesta.",
+        ["Part built: waiting for merge"] = "Parte realizzata: in attesa di merge",
+        ["Stopped: part pull request closed"] = "Fermato: pull request della parte chiusa",
+        ["Stopped: split chain paused"] = "Fermato: sequenza suddivisa in pausa",
+        ["Stopped: split part failed"] = "Fermato: parte della suddivisione non riuscita",
+        ["The current part is built. Merge its pull request so Planwharf can start the next part."] = "La parte attuale è stata realizzata. Esegui il merge della sua pull request così Planwharf può avviare la parte successiva.",
+        ["The split part pull request was closed without merging. Review it, then press Resume or Let the crew do it to continue."] = "La pull request della parte suddivisa è stata chiusa senza merge. Controllala, poi premi Riprendi o Lascia fare all’equipaggio per continuare.",
+        ["The split goal chain paused before the next part could start. Review the work plan and press Resume or Let the crew do it to continue."] = "La sequenza dell’obiettivo suddiviso è andata in pausa prima di poter avviare la parte successiva. Controlla il piano di lavoro e premi Riprendi o Lascia fare all’equipaggio per continuare.",
+        ["A part of the split goal failed or is blocked. Review the result before continuing the chain."] = "Una parte dell’obiettivo suddiviso è fallita o è bloccata. Controlla il risultato prima di continuare la sequenza.",
     };
 
     public static string T(string key, string language)

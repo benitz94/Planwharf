@@ -91,7 +91,7 @@ public static class Phone
         var m = R(S(mode).Trim().ToLowerInvariant().Replace('_', '-'), @"\s+", " ");
         return m switch { "safe" or "sicura" or "sicuro" => lang == "it" ? "Sicura" : "Safe", "ultra-safe" or "ultra safe" or "ultrasafe" or "ultra sicura" or "ultra sicuro" => lang == "it" ? "Ultra sicura" : "Ultra safe", _ => lang == "it" ? "Normale" : "Normal" };
     }
-    static readonly HashSet<string> AlertTypes = ["done", "failed", "needs_owner", "stopped", "started", "resumed", "blocked", "verify", "switched", "lead", "restarted", "updated"];
+    internal static readonly HashSet<string> AlertTypes = ["done", "failed", "needs_owner", "stopped", "started", "resumed", "blocked", "verify", "switched", "lead", "restarted", "updated"];
     public static string FormatAlertMessage(JsonObject input)
     {
         var lang = PhoneVoice.LanguageOrDefault(S(input["language"])); var it = lang == "it"; var type = S(input["type"]);
@@ -704,6 +704,7 @@ public sealed class PhoneNotifier
     private readonly Dictionary<string, string> _projectStates = new(StringComparer.Ordinal);
     private readonly Dictionary<string, JsonObject?> _stepStates = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Dictionary<string, string>> _crewBefore = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string Key, string Text)> _splitAlerts = new(StringComparer.Ordinal);
     private readonly ChatMemory _chatMemory;
 
     private readonly SemaphoreSlim _transitionGate = new(1, 1);
@@ -955,6 +956,19 @@ public sealed class PhoneNotifier
         }
     }
 
+    private static Dictionary<string, string> SnapshotCrew(JsonObject? crew)
+    {
+        var now = new Dictionary<string, string> { ["__lead"] = crew != null ? Phone.S(crew["lead"]) : "" };
+        if (crew != null)
+        {
+            foreach (var item in Phone.Items(crew["build"]).Concat(Phone.Items(crew["verify"])))
+            {
+                now[Phone.S(item["id"])] = Phone.S(item["name"]);
+            }
+        }
+        return now;
+    }
+
     private async Task CheckTransitionsNowAsync()
     {
         if (_getSnapshot == null) return;
@@ -971,7 +985,17 @@ public sealed class PhoneNotifier
             _projectStates.TryGetValue(id, out var prev);
             _projectStates[id] = curr;
 
-            if (prev == null) continue; // First observation establishes baseline
+            var chainAlert = p["goalSplit"]?["chainAlert"] as JsonObject;
+            var splitKey = Phone.S(chainAlert?["key"]);
+            var splitText = Phone.S(chainAlert?["text"]);
+            var hasPrevSplit = _splitAlerts.TryGetValue(id, out var prevSplit);
+
+            if (prev == null)
+            {
+                if (!string.IsNullOrEmpty(splitKey))
+                    _splitAlerts[id] = (splitKey, splitText);
+                continue; // First observation establishes baseline
+            }
 
             var step = Phone.RunningStep(p);
             _stepStates.TryGetValue(id, out var prevStep);
@@ -980,6 +1004,34 @@ public sealed class PhoneNotifier
             _crewBefore.TryGetValue(id, out var before);
             before ??= [];
             var crew = Phone.CrewOfProject(p, snapshot["models"], new JsonObject(before.Select(kv => new KeyValuePair<string, JsonNode?>(kv.Key, JsonValue.Create(kv.Value)))));
+
+            if (!string.IsNullOrEmpty(splitKey) && !string.IsNullOrEmpty(splitText)
+                && (!hasPrevSplit || prevSplit.Key != splitKey || prevSplit.Text != splitText))
+            {
+                _splitAlerts[id] = (splitKey, splitText);
+                var rawSplitType = Phone.S(chainAlert?["type"]).Trim().ToLowerInvariant();
+                var splitType = rawSplitType == "paused"
+                    ? "stopped"
+                    : Phone.AlertTypes.Contains(rawSplitType)
+                        ? rawSplitType
+                        : (Phone.B(chainAlert?["done"]) ? "done" : "started");
+                _crewBefore[id] = SnapshotCrew(crew);
+
+                await SendAlertAsync(new JsonObject
+                {
+                    ["type"] = splitType,
+                    ["projectId"] = id,
+                    ["projectName"] = Phone.Copy(p["name"]),
+                    ["goalTitle"] = Phone.Copy(p["goal"] ?? p["jobTitle"]),
+                    ["timeLeft"] = Phone.Copy(p["timeLeft"]),
+                    ["detail"] = splitText,
+                    ["step"] = Phone.Copy(p["step"]),
+                    ["crew"] = crew,
+                    ["savingMode"] = Phone.Copy(p["savingMode"])
+                });
+                continue;
+            }
+
             var leadChanged = crew != null && Phone.B(crew["leadFrom"]);
             var alertType = Phone.AlertForStatus(prev, curr)
                 ?? (curr == "watching" ? Phone.AlertForStep(prevStep, step) : null)
@@ -1001,15 +1053,7 @@ public sealed class PhoneNotifier
                 continue;
             }
 
-            var now = new Dictionary<string, string> { ["__lead"] = crew != null ? Phone.S(crew["lead"]) : "" };
-            if (crew != null)
-            {
-                foreach (var item in Phone.Items(crew["build"]).Concat(Phone.Items(crew["verify"])))
-                {
-                    now[Phone.S(item["id"])] = Phone.S(item["name"]);
-                }
-            }
-            _crewBefore[id] = now;
+            _crewBefore[id] = SnapshotCrew(crew);
 
             JsonNode? firstDec = null;
             if (p["openDecisions"] is JsonArray openDecs && openDecs.Count > 0)

@@ -9,6 +9,158 @@ public class PlanFileTests
     [Theory]
     [InlineData("\n")]
     [InlineData("\r\n")]
+    public void Next_part_requires_merged_dependencies_and_preserves_chain_history(string newline)
+    {
+        var folder = ScenarioParityTests.RealRootForTests(Folder());
+        try
+        {
+            const string parent = "Ship goal";
+            var assessment = Suggested(parent);
+            var first = assessment.Parts[0];
+            var second = assessment.Parts[1];
+            var firstFile = new PlanFile(PartGit(first.Branch));
+            firstFile.WritePlan(folder, new(parent, "base", "feat/parent",
+                [new(Label: "Past step", Done: true, Commit: "1234567")], "Past evidence"));
+            Assert.True(firstFile.WriteParts(folder, parent, assessment));
+            File.WriteAllText(PlanFile.PlanPath(folder), PlanFile.Read(folder).Replace("\n", newline, StringComparison.Ordinal));
+            Assert.True(firstFile.PrepareFirstPart(folder, parent, first.Id).Ok);
+            var git = PartGit(second.Branch);
+            var file = new PlanFile(git);
+            var before = PlanFile.Read(folder);
+            Assert.False(file.PrepareNextPart(folder, parent, second.Id).Ok);
+            Assert.Empty(git.Calls);
+            Assert.Equal(before, PlanFile.Read(folder));
+            Assert.True(firstFile.UpdatePartStatus(folder, parent, first.Id, "built", "abcdef0"));
+            before = PlanFile.Read(folder);
+            Assert.False(file.PrepareNextPart(folder, parent, second.Id).Ok);
+            Assert.Equal(before, PlanFile.Read(folder));
+            Assert.True(firstFile.UpdatePartStatus(folder, parent, first.Id, "merged"));
+            Assert.True(firstFile.UpdatePartStatus(folder, parent, first.Id, "merged", "abcdef0"));
+            Assert.True(firstFile.PrepareFirstPart(folder, parent, first.Id).Ok);
+            Assert.False(firstFile.UpdatePartStatus(folder, parent, first.Id, "merged", "1234567"));
+
+            Assert.True(file.PrepareNextPart(folder, parent, second.Id).Ok);
+            Assert.Contains("switch --no-track -c " + second.Branch + " origin/main", git.Calls);
+            var building = PlanFile.Read(folder);
+            var parsed = PlanFile.Parse(building);
+            Assert.Equal(GoalSplitting.PartGoal(second), parsed.Goal);
+            Assert.Equal(second.Branch, parsed.Branch);
+            Assert.Equal("origin/main abcdef0", parsed.Base);
+            Assert.Equal("Past evidence", parsed.Done);
+            Assert.Equal(PlanFile.Parse(before).Steps, parsed.Steps);
+            Assert.Equal(1, building.Split("Original goal: ", StringSplitOptions.None).Length - 1);
+            Assert.Contains("Original goal: \"Ship goal\"", building);
+            var calls = git.Calls.Count;
+            Assert.True(new PlanFile(git).PrepareNextPart(folder, parent, second.Id).Ok);
+            Assert.Equal(calls, git.Calls.Count);
+            Assert.Equal(building, PlanFile.Read(folder));
+            Assert.True(file.UpdatePartStatus(folder, parent, second.Id, "building"));
+            Assert.False(file.UpdatePartStatus(folder, parent, second.Id, "merged"));
+            Assert.False(file.UpdatePartStatus(folder, parent, second.Id, "built", "invalid"));
+            Assert.True(file.UpdatePartStatus(folder, parent, second.Id, "built", "123456789abcdef"));
+            Assert.True(file.PrepareNextPart(folder, parent, second.Id).Ok);
+            Assert.True(file.UpdatePartStatus(folder, parent, second.Id, "built", "123456789abcdef"));
+            Assert.True(file.UpdatePartStatus(folder, parent, second.Id, "merged"));
+            var merged = PlanFile.Read(folder);
+            Assert.True(file.UpdatePartStatus(folder, parent, second.Id, "merged"));
+            Assert.True(file.PrepareNextPart(folder, parent, second.Id).Ok);
+            Assert.False(file.UpdatePartStatus(folder, parent, second.Id, "building"));
+            Assert.Equal(merged, PlanFile.Read(folder));
+            var saved = PlanFile.ParseParts(PlanFile.Parse(merged).PartsText)!;
+            Assert.True(GoalSplitting.AllPartsMerged(saved));
+            Assert.Equal("abcdef0", saved.Parts[0].Commit);
+            Assert.Equal("123456789abcdef", saved.Parts[1].Commit);
+            if (newline == "\r\n") Assert.DoesNotContain("\n", merged.Replace("\r\n", "", StringComparison.Ordinal));
+        }
+        finally { Remove(folder); }
+    }
+
+    [Fact]
+    public void Next_part_creates_branch_from_refreshed_origin_main_in_real_git()
+    {
+        var root = ScenarioParityTests.RealRootForTests(Folder());
+        var folder = Path.Combine(root, "work");
+        var remote = Path.Combine(root, "remote.git");
+        var upstream = Path.Combine(root, "upstream");
+        try
+        {
+            Directory.CreateDirectory(folder);
+            Directory.CreateDirectory(remote);
+            Directory.CreateDirectory(upstream);
+            Git(remote, "init", "--bare", "-q");
+            Git(folder, "init", "-q", "-b", "main");
+            Git(folder, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", "initial");
+            Git(folder, "remote", "add", "origin", remote);
+            Git(folder, "push", "-q", "-u", "origin", "main");
+            Git(remote, "symbolic-ref", "HEAD", "refs/heads/main");
+
+            const string parent = "Ship goal";
+            var assessment = Suggested(parent);
+            var first = assessment.Parts[0];
+            var second = assessment.Parts[1];
+            var file = new PlanFile();
+            file.EnsureExclude(folder);
+            file.WritePlan(folder, new(parent, "origin/main", "feat/parent"));
+            Assert.True(file.WriteParts(folder, parent, assessment));
+            var p1 = file.PrepareFirstPart(folder, parent, first.Id);
+            Assert.True(p1.Ok, p1.Reason);
+            Assert.Equal(first.Branch, Git(folder, "branch", "--show-current"));
+            Git(folder, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", "part 1 work");
+            var commit1 = Git(folder, "rev-parse", "--short=7", "HEAD");
+            Assert.True(file.UpdatePartStatus(folder, parent, first.Id, "built", commit1));
+            Assert.True(file.UpdatePartStatus(folder, parent, first.Id, "merged"));
+
+            // Simulate part 1 merging on origin/main via another clone.
+            Git(upstream, "clone", "-q", remote, ".");
+            Git(upstream, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", "merged part 1");
+            Git(upstream, "push", "-q", "origin", "main");
+            var refreshedShort = Git(upstream, "rev-parse", "--short=7", "HEAD");
+            var refreshedFull = Git(upstream, "rev-parse", "HEAD");
+
+            var p2 = file.PrepareNextPart(folder, parent, second.Id);
+            Assert.True(p2.Ok, p2.Reason);
+            Assert.Equal(second.Branch, Git(folder, "branch", "--show-current"));
+            Assert.Equal("origin/main " + refreshedShort, p2.Base);
+            Assert.Equal(refreshedFull, Git(folder, "rev-parse", "HEAD"));
+            var parsed = PlanFile.Parse(PlanFile.Read(folder));
+            Assert.Equal("origin/main " + refreshedShort, parsed.Base);
+            Assert.Equal(second.Branch, parsed.Branch);
+            var saved = PlanFile.ParseParts(parsed.PartsText)!;
+            Assert.Equal("merged", saved.Parts[0].Status);
+            Assert.Equal(commit1, saved.Parts[0].Commit);
+            Assert.Equal("building", saved.Parts[1].Status);
+        }
+        finally { Remove(root); }
+    }
+
+    [Theory]
+    [InlineData("stale")]
+    [InlineData("write")]
+    [InlineData("offline")]
+    [InlineData("dependency")]
+    public void Next_part_refuses_unsafe_transitions_without_changing_the_plan(string failure)
+    {
+        var folder = ScenarioParityTests.RealRootForTests(Folder());
+        try
+        {
+            var assessment = Suggested("goal");
+            assessment = assessment with { Parts = [assessment.Parts[0] with { Status = "merged", Commit = "abcdef0" }, assessment.Parts[1]] };
+            if (failure == "dependency") assessment = assessment with { Parts = [assessment.Parts[0], assessment.Parts[1] with { DependsOn = [9] }] };
+            var part = assessment.Parts[1];
+            var file = new PlanFile(PartGit(part.Branch, offline: failure == "offline"),
+                replacePartPlan: failure == "write" ? (_, _) => throw new IOException("fixture write failure") : null);
+            file.WritePlan(folder, new("goal", "base", "feat/parent"));
+            Assert.True(file.WriteParts(folder, "goal", assessment));
+            var before = PlanFile.Read(folder);
+            Assert.False(file.PrepareNextPart(folder, failure == "stale" ? "another goal" : "goal", part.Id).Ok);
+            Assert.Equal(before, PlanFile.Read(folder));
+        }
+        finally { Remove(folder); }
+    }
+
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
     public void Whole_goal_restoration_preserves_history_line_endings_and_is_idempotent(string newline)
     {
         var folder = Folder();

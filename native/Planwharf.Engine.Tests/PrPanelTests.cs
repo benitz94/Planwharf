@@ -7,6 +7,113 @@ namespace Planwharf.Engine.Tests;
 
 public class PrPanelTests
 {
+    [Theory]
+    [InlineData("part-2", "MERGED", "2026-12-11T12:00:00Z", "MERGED")]
+    [InlineData("part-2", "merged", "2026-12-11T12:00:00Z", "MERGED")]
+    [InlineData("other", "MERGED", "2026-12-11T12:00:00Z", "MISSING")]
+    [InlineData("part-2", "MERGED", "", "MISSING")]
+    [InlineData("part-2", "MERGED", "invalid", "MISSING")]
+    [InlineData("part-2", "CLOSED", "2026-12-11T12:00:00Z", "MISSING")]
+    [InlineData("part-2", "CLOSED", "", "CLOSED")]
+    [InlineData("part-2", "OPEN", "", "OPEN")]
+    public async Task Branch_reader_requires_explicit_merge_evidence(string branch, string state, string mergedAt, string expected)
+    {
+        var folder = ScenarioParityTests.RealRootForTests(Path.GetTempPath());
+        var calls = new List<string[]>();
+        var result = await PrPanel.ReadBranchPullRequestAsync(folder, "part-2", (cwd, command, args) =>
+        {
+            Assert.Equal(folder, cwd);
+            Assert.Equal("gh", command);
+            calls.Add(args);
+            return Task.FromResult(new PrCommandResult(0, new JsonArray(new JsonObject
+                { ["headRefName"] = branch, ["state"] = state, ["mergedAt"] = mergedAt }).ToJsonString()));
+        });
+        Assert.Equal(expected, result.State);
+        Assert.Equal(expected == "MERGED", result.Merged);
+        Assert.Equal(expected == "CLOSED", result.ClosedWithoutMerge);
+        foreach (var query in new[] { "merged", "closed", "open" })
+            Assert.Contains(calls, args => args.SequenceEqual(["pr", "list", "--state", query, "--limit", "200", "--json", "headRefName,state,mergedAt"]));
+    }
+
+    [Theory]
+    [InlineData(1, "", "spawn gh ENOENT")]
+    [InlineData(1, "", "auth required")]
+    [InlineData(0, "{broken", "")]
+    [InlineData(0, "{}", "")]
+    [InlineData(0, "null", "")]
+    [InlineData(0, "", "")]
+    [InlineData(0, "   ", "")]
+    public async Task Branch_reader_never_interprets_failed_reads_as_closed(int code, string stdout, string stderr)
+    {
+        var folder = ScenarioParityTests.RealRootForTests(Path.GetTempPath());
+        var result = await PrPanel.ReadBranchPullRequestAsync(folder, "part-2",
+            (_, _, _) => Task.FromResult(new PrCommandResult(code, stdout, stderr)));
+        Assert.False(result.Readable);
+        Assert.False(result.Merged);
+        Assert.False(result.ClosedWithoutMerge);
+        Assert.False((await PrPanel.ReadBranchPullRequestAsync(null, "part-2")).Readable);
+        Assert.False((await PrPanel.ReadBranchPullRequestAsync(folder, "")).Readable);
+        Assert.False((await PrPanel.ReadBranchPullRequestAsync(folder, "part-2",
+            (_, _, _) => throw new IOException())).Readable);
+    }
+
+    [Fact]
+    public async Task Branch_reader_requires_string_mergedAt_and_prefers_merged_over_open_and_closed()
+    {
+        var folder = ScenarioParityTests.RealRootForTests(Path.GetTempPath());
+        var nonStringMergedAt = await PrPanel.ReadBranchPullRequestAsync(folder, "part-2",
+            (_, _, args) => Task.FromResult(new PrCommandResult(0, args[Array.IndexOf(args, "--state") + 1] == "merged"
+                ? """[{"headRefName":"part-2","state":"MERGED","mergedAt":12.11}]"""
+                : "[]")));
+        Assert.Equal("MISSING", nonStringMergedAt.State);
+        Assert.False(nonStringMergedAt.Merged);
+
+        var mergedAndOpen = await PrPanel.ReadBranchPullRequestAsync(folder, "part-2",
+            (_, _, args) => Task.FromResult(new PrCommandResult(0, args[Array.IndexOf(args, "--state") + 1] switch
+            {
+                "merged" => """[{"headRefName":"part-2","state":"MERGED","mergedAt":"2026-12-11T12:00:00Z"}]""",
+                "open" => """[{"headRefName":"part-2","state":"OPEN","mergedAt":null}]""",
+                _ => """[{"headRefName":"part-2","state":"CLOSED","mergedAt":null}]"""
+            })));
+        Assert.Equal("MERGED", mergedAndOpen.State);
+        Assert.True(mergedAndOpen.Merged);
+        Assert.Equal("2026-12-11T12:00:00.000Z", mergedAndOpen.MergedAt);
+    }
+
+    [Theory]
+    [InlineData(false, "MERGED")]
+    [InlineData(true, "UNKNOWN")]
+    public async Task Branch_reader_prioritizes_merge_evidence_and_requires_readable_history(bool failMerged, string expected)
+    {
+        var result = await PrPanel.ReadBranchPullRequestAsync(ScenarioParityTests.RealRootForTests(Path.GetTempPath()), "part-2",
+            (_, _, args) =>
+            {
+                var state = args[Array.IndexOf(args, "--state") + 1];
+                if (state == "merged" && failMerged) return Task.FromResult(new PrCommandResult(1, "", "auth required"));
+                return Task.FromResult(new PrCommandResult(0, state == "merged"
+                    ? """[{"headRefName":"part-2","state":"MERGED","mergedAt":"2026-12-11T12:00:00Z"}]"""
+                    : """[{"headRefName":"part-2","state":"CLOSED","mergedAt":null}]"""));
+            });
+        Assert.Equal(expected, result.State);
+        if (!failMerged) Assert.Equal("2026-12-11T12:00:00.000Z", result.MergedAt);
+        Assert.False(result.ClosedWithoutMerge);
+    }
+
+    [Fact]
+    public async Task Branch_reader_waits_when_a_closed_pull_request_was_replaced_by_an_open_one()
+    {
+        var result = await PrPanel.ReadBranchPullRequestAsync(ScenarioParityTests.RealRootForTests(Path.GetTempPath()), "part-2",
+            (_, _, args) => Task.FromResult(new PrCommandResult(0, args[Array.IndexOf(args, "--state") + 1] switch
+            {
+                "closed" => """[{"headRefName":"part-2","state":"CLOSED","mergedAt":null}]""",
+                "open" => """[{"headRefName":"part-2","state":"OPEN","mergedAt":null}]""",
+                _ => "[]",
+            })));
+        Assert.Equal("OPEN", result.State);
+        Assert.False(result.ClosedWithoutMerge);
+        Assert.False(result.Merged);
+    }
+
     static readonly long Now = DateTimeOffset.Parse("2026-11-21T12:00:00Z", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind).ToUnixTimeMilliseconds();
     static string Day(int n) => DateTimeOffset.FromUnixTimeMilliseconds(Now - n * 24L * 60 * 60 * 1000).ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
     static JsonNode JsonNull() => JsonNode.Parse("null")!;

@@ -42,10 +42,20 @@ public sealed partial class Orchestrator
     public async Task<JsonObject> SetAutonomyAsync(string projectId, bool enabled, CancellationToken cancellationToken = default)
     {
         var plan = await _options.ReadPlan!(cancellationToken).ConfigureAwait(false);
-        if (!(plan.Projects ?? []).Any(item => item.Id == projectId))
+        var item = (plan.Projects ?? []).FirstOrDefault(item => item.Id == projectId);
+        if (item is null)
             return new JsonObject { ["ok"] = false, ["reason"] = "project not found" };
         if (Store["autonomy"] is not JsonObject autonomy) { autonomy = new JsonObject(); Store["autonomy"] = autonomy; }
         autonomy[projectId] = enabled ? Autonomy.CreateSettings(_sessionId, _now()) : new JsonObject { ["enabled"] = false };
+        if (enabled)
+        {
+            GoalSplitUnpause(projectId);
+            if (GoalSplitRecord(projectId) is { } split && Text(split["stage"]) != "complete"
+                && Text(EntryRow(projectId)["goalSize"]?["override"]) != "whole"
+                && GoalSplitting.GoalId(GoalSizeGoal(item)) == Text(split["goalId"]))
+                ((JsonObject)autonomy[projectId]!)["started"] = true;
+        }
+        else GoalSplitPause(projectId, "OWNER_STOPPED", "The owner stopped the split chain. Continue when ready.");
         Note(projectId, enabled ? "Project autonomy enabled for this session." : "Project autonomy disabled.");
         Persist();
         var snapshot = await TickAsync(projectId, cancellationToken).ConfigureAwait(false);
@@ -56,6 +66,8 @@ public sealed partial class Orchestrator
     void AutonomyStop(string projectId, JsonObject settings, string reason)
     {
         settings["stopReason"] = reason;
+        if (reason is not ("GOAL_PART_BUILT" or "GOAL_REACHED") && !Truthy(GoalSplitRecord(projectId)?["chainPaused"]))
+            GoalSplitPause(projectId, reason, "The split chain paused: " + reason);
         Note(projectId, "Project autonomy stopped: " + reason);
         Persist();
     }
@@ -128,16 +140,35 @@ public sealed partial class Orchestrator
         var alerts = supervisorEntry?["alerts"] as JsonArray ?? new JsonArray();
         var nowMs = AutonomyParseTimeMs(_now());
         GoalSplitTrackBuilt(projectId);
+        if (GoalSplitRecord(projectId) is { } transition && !Truthy(transition["chainPaused"])
+            && (Text(transition["stage"]) == "merged" || (int?)transition["partNumber"] >= 2
+                && (Text(transition["stage"]) is "preparing" or "prepared" or "tasked"
+                    || (Text(transition["stage"]) == "proposed" && !GoalSplitPartStarted(transition)))))
+        {
+            await GoalSplitContinueProjectAsync(projectId, cancellationToken).ConfigureAwait(false);
+            return;
+        }
         var step = Autonomy.NextStep(Text(Store["mode"]), _sessionId, settings, row, alerts, nowMs);
-        if (Text(step["type"]) == "none") return;
-        // 74b: part 1 of a split goal finished. The goal is not reached and part 2 is not started here (74d).
+        if (Text(step["type"]) == "none")
+        {
+            if (Text(settings["stopReason"]) == "GOAL_PART_BUILT" && Truthy(settings["enabled"]))
+                await GoalSplitContinueProjectAsync(projectId, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+        if (GoalSplitRecord(projectId) is { } paused && Truthy(paused["chainPaused"])) return;
+        // Finished parts wait for merge evidence instead of evaluating the original goal as reached.
         if (Text(step["type"]) is "evaluate" or "continue" && GoalSplitForMega(projectId, Text(step["megaTaskId"])) is { } part
             && Text(Bridge.Target(projectId, Text(step["megaTaskId"]))["status"]) == "COMPLETE")
         {
+            if (Text(part["stage"]) == "complete")
+            {
+                AutonomyStop(projectId, settings, "GOAL_REACHED");
+                return;
+            }
             var built = Text(part["stage"]) == "built";
             Note(projectId, built
-                ? $"Part 1 of the split goal is built at {Text(part["commit"])}. Planwharf stops here until part 1 is merged."
-                : "Part 1 of the split goal finished without a recorded commit. Planwharf stops here; nothing else starts.");
+                ? $"Part {part["partNumber"]?.ToString()} of the split goal is built at {Text(part["commit"])}. Planwharf stops here until this part is merged."
+                : $"Part {part["partNumber"]?.ToString()} of the split goal finished without a recorded commit. Planwharf stops here; nothing else starts.");
             AutonomyStop(projectId, settings, built ? "GOAL_PART_BUILT" : "GOAL_PART_NOT_BUILT");
             return;
         }

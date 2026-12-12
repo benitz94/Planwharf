@@ -7,6 +7,44 @@ namespace Planwharf.Engine.Tests;
 public class GoalSplittingTests
 {
     [Fact]
+    public void Chain_selection_obeys_dependencies_and_number_order()
+    {
+        GoalPart Part(int number, string status, params int[] dependencies) =>
+            new(number, "p" + number, "Part " + number, "Build", ["Engine.cs"], dependencies, "feat/p" + number, status);
+        var assessment = new SizeAssessment("goal", "too-big", "", new(0, 0, 0, 0, []), "",
+            [Part(4, "suggested", 9), Part(3, "suggested", 1, 2), Part(2, "suggested", 1), Part(1, "merged")]);
+        Assert.Equal(2, GoalSplitting.NextReadyPart(assessment)!.Number);
+        Assert.False(GoalSplitting.AllPartsMerged(assessment));
+        var advanced = assessment with { Parts = assessment.Parts.Select(p => p.Number == 2 ? p with { Status = "merged" } : p).ToArray() };
+        Assert.Equal(3, GoalSplitting.NextReadyPart(advanced)!.Number);
+        var merged = assessment with { Parts = assessment.Parts.Select(p => p with { Status = "merged" }).ToArray() };
+        Assert.Null(GoalSplitting.NextReadyPart(merged));
+        Assert.True(GoalSplitting.AllPartsMerged(merged));
+        Assert.False(GoalSplitting.AllPartsMerged(assessment with { Parts = [] }));
+        Assert.Null(GoalSplitting.NextReadyPart(assessment with { Parts = [Part(2, "building"), Part(3, "suggested", 1)] }));
+        Assert.Equal("Part 1 of 4 was merged: Planwharf started part 2, Part 2.",
+            GoalSplitting.PartMergedStartedMessage(1, 4, assessment.Parts[2]));
+        Assert.Equal("All 4 parts were merged: the original goal is complete.", GoalSplitting.AllPartsMergedMessage(4));
+    }
+
+    [Fact]
+    public void Diamond_dag_and_non_merged_statuses_gate_next_part_and_completion()
+    {
+        GoalPart Part(int number, string status, params int[] dependencies) =>
+            new(number, "p" + number, "Part " + number, "Build", ["Engine.cs"], dependencies, "feat/p" + number, status);
+        var diamond = new SizeAssessment("goal", "too-big", "", new(0, 0, 0, 0, []), "",
+            [Part(1, "merged"), Part(2, "suggested", 1), Part(3, "suggested", 1), Part(4, "suggested", 2, 3)]);
+        Assert.Equal(2, GoalSplitting.NextReadyPart(diamond)!.Number);
+        var twoBuilt = diamond with { Parts = [Part(1, "merged"), Part(2, "built", 1), Part(3, "suggested", 1), Part(4, "suggested", 2, 3)] };
+        Assert.Equal(3, GoalSplitting.NextReadyPart(twoBuilt)!.Number);
+        var twoMergedThreeMerged = diamond with { Parts = [Part(1, "merged"), Part(2, "merged", 1), Part(3, "merged", 1), Part(4, "suggested", 2, 3)] };
+        Assert.Equal(4, GoalSplitting.NextReadyPart(twoMergedThreeMerged)!.Number);
+        var blockedByDropped = diamond with { Parts = [Part(1, "merged"), Part(2, "dropped", 1), Part(3, "merged", 1), Part(4, "suggested", 2, 3)] };
+        Assert.Null(GoalSplitting.NextReadyPart(blockedByDropped));
+        Assert.False(GoalSplitting.AllPartsMerged(blockedByDropped));
+    }
+
+    [Fact]
     public void Part_goal_identity_is_independent_of_lifecycle_and_commit()
     {
         var suggested = new GoalPart(1, "g-123456789abc-p1", "Engine", "Build engine", ["Engine.cs"], [], "feat/part-1");
