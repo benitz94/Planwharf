@@ -1578,4 +1578,488 @@ public sealed class ExecutionTests
         Assert.Equal("BLOCKED", Text(f.Bridge.Data.Results[0]!["status"]));
         Assert.True(f.Bridge.Data.Results[0]!["modelChange"]!.GetValue<bool>());
     }
+
+    static JsonObject PassedTestClaim(string command = "dotnet test", string status = "PASSED", string evidence = "all green") => new()
+    {
+        ["command"] = command, ["status"] = status, ["evidence"] = evidence
+    };
+
+    static string CodexCommandEvent(string command, int exitCode, string output = "ok") =>
+        new JsonObject
+        {
+            ["type"] = "item.completed",
+            ["item"] = new JsonObject
+            {
+                ["type"] = "command_execution",
+                ["command"] = command,
+                ["exit_code"] = exitCode,
+                ["aggregated_output"] = output
+            }
+        }.ToJsonString();
+
+    [Fact]
+    public void CollectDerivesObservedCheckOutcomesPreservesRawTestsAndImmutableLinks()
+    {
+        var f = new CollectionFixture();
+        f.Files.Content[Text(f.Part["logPath"])] = Encoding.UTF8.GetBytes(
+            CodexCommandEvent("dotnet test", 0, "10 passed") + "\n");
+        var result = f.Result();
+        result["tests"] = new JsonArray(PassedTestClaim());
+        var rawTestsJson = result["tests"]!.ToJsonString();
+        f.Evidence(result);
+
+        f.Collect();
+        var painted = f.Bridge.Paint(f.Mega);
+
+        var storedResult = Assert.Single(f.Bridge.Data.Results.OfType<JsonObject>());
+        Assert.Equal(rawTestsJson, storedResult["tests"]!.ToJsonString());
+        Assert.Equal(Text(f.Part["attemptId"]), Text(storedResult["attemptId"]));
+        Assert.Equal("R-" + Text(f.Part["attemptId"]), Text(storedResult["resultId"]));
+        Assert.Equal(Text(f.Part["structuredResultPath"]), Text(storedResult["evidencePath"]));
+        Assert.Equal(Text(f.Part["logPath"]), Text(storedResult["logPath"]));
+        Assert.Equal(Text(f.Part["exitPath"]), Text(storedResult["exitPath"]));
+
+        var resChecks = storedResult["checkOutcomes"]!.AsObject();
+        Assert.Equal(CheckOutcomes.Passed, Text(resChecks["outcome"]));
+        Assert.Equal(1, resChecks["testsObserved"]!.GetValue<int>());
+        Assert.Equal(1, resChecks["observed"]![CheckOutcomes.Passed]!.GetValue<int>());
+        Assert.Equal(1, resChecks["testsReported"]!.GetValue<int>());
+
+        var rawRef = resChecks["entries"]![0]!["rawEvidence"]!.AsObject();
+        Assert.Equal(Text(f.Part["attemptId"]), Text(rawRef["attemptId"]));
+        Assert.Equal("R-" + Text(f.Part["attemptId"]), Text(rawRef["resultId"]));
+        Assert.Equal(Text(f.Part["structuredResultPath"]), Text(rawRef["evidencePath"]));
+        Assert.Equal(Text(f.Part["logPath"]), Text(rawRef["logPath"]));
+        Assert.Equal(Text(f.Part["exitPath"]), Text(rawRef["exitPath"]));
+
+        Assert.Equal(CheckOutcomes.Passed, Text(f.Mega["checkOutcomes"]!["outcome"]));
+        Assert.Equal(CheckOutcomes.Passed, Text(painted["checkOutcomes"]!["outcome"]));
+        Assert.Equal(CheckOutcomes.Passed, Text(painted["megaTask"]!["checkOutcomes"]!["outcome"]));
+
+        var step = Assert.Single(Execution.ReadStepOutcomes("synthetic", f.Files));
+        Assert.Equal(1, step["testsReported"]!.GetValue<int>());
+        Assert.Equal(1, step["testsPassed"]!.GetValue<int>());
+        Assert.Equal(1, step["testsObserved"]!.GetValue<int>());
+        Assert.Equal(1, step["observedPassed"]!.GetValue<int>());
+        Assert.Equal(CheckOutcomes.Passed, Text(step["effectiveOutcome"]));
+    }
+
+    [Theory]
+    [InlineData("claude", """{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"dotnet test"}}]}}""", CheckOutcomes.Unknown)]
+    [InlineData("antigravity", """{"step_update":{"step_type":"tool","state":"DONE","tool_name":"run_command","tool_info":{"parameters":{"CommandLine":"dotnet test"}}}}""", CheckOutcomes.Unknown)]
+    [InlineData("codex", """{"type":"item.completed","item":{"type":"command_execution","command":"dotnet test"}}""", CheckOutcomes.Unknown)]
+    [InlineData("codex", """{"type":"item.completed","item":{"type":"command_execution","command":"dotnet test","exit_code":127,"aggregated_output":"sh: dotnet: not found"}}""", CheckOutcomes.DidNotRun)]
+    public void CollectDoesNotPromoteStreamWithoutExitCodeAndHonorsExit127OverWorkerProse(string adapter, string logLine, string expectedOutcome)
+    {
+        var f = new CollectionFixture();
+        f.Models[0]["adapter"] = adapter;
+        f.Models[0]["provider"] = adapter;
+        f.Sub["provider"] = adapter;
+        f.Files.Content[Text(f.Part["logPath"])] = Encoding.UTF8.GetBytes(logLine + "\n");
+
+        var result = f.Result();
+        result["tests"] = new JsonArray(PassedTestClaim("dotnet test", "PASSED", "COMPLETE. All tests green."));
+        var rawTestsJson = result["tests"]!.ToJsonString();
+        f.Evidence(result);
+
+        f.Collect();
+        var painted = f.Bridge.Paint(f.Mega);
+        var storedResult = Assert.Single(f.Bridge.Data.Results.OfType<JsonObject>());
+
+        Assert.Equal(rawTestsJson, storedResult["tests"]!.ToJsonString());
+        Assert.Equal(expectedOutcome, Text(storedResult["checkOutcomes"]!["outcome"]));
+        Assert.Equal(expectedOutcome, Text(painted["checkOutcomes"]!["outcome"]));
+        Assert.NotEqual(CheckOutcomes.Passed, Text(painted["checkOutcomes"]!["outcome"]));
+        Assert.Equal(0, storedResult["checkOutcomes"]!["observed"]![CheckOutcomes.Passed]!.GetValue<int>());
+
+        var step = Assert.Single(Execution.ReadStepOutcomes("synthetic", f.Files));
+        Assert.Equal(1, step["testsReported"]!.GetValue<int>());
+        Assert.Equal(1, step["testsPassed"]!.GetValue<int>());
+        Assert.Equal(0, step["observedPassed"]!.GetValue<int>());
+        Assert.Equal(expectedOutcome, Text(step["effectiveOutcome"]));
+    }
+
+    [Fact]
+    public void CollectNegativeControlInWorkerReportAndExitTimeoutOutrankCompleteProse()
+    {
+        var f = new CollectionFixture();
+        f.Files.Content[Text(f.Part["logPath"])] = Encoding.UTF8.GetBytes(CodexCommandEvent("dotnet test", 0, "ok") + "\n");
+        var result = f.Result();
+        result["tests"] = new JsonArray(PassedTestClaim("dotnet test", "PASSED", "command not found during check"));
+        f.Evidence(result);
+        f.Write(Text(f.Part["exitPath"]), new JsonObject
+        {
+            ["attemptId"] = f.Part["attemptId"]?.DeepClone(),
+            ["provider"] = f.Sub["provider"]?.DeepClone(),
+            ["model"] = f.Sub["cli"]?.DeepClone(),
+            ["exitCode"] = 0,
+            ["timedOut"] = false
+        });
+
+        f.Collect();
+        var checks = f.Bridge.Data.Results[0]!["checkOutcomes"]!.AsObject();
+        Assert.Equal(CheckOutcomes.DidNotRun, Text(checks["outcome"]));
+        Assert.Equal(0, checks["observed"]![CheckOutcomes.Passed]!.GetValue<int>());
+
+        var timeoutFixture = new CollectionFixture();
+        timeoutFixture.Files.Content[Text(timeoutFixture.Part["logPath"])] = Encoding.UTF8.GetBytes(
+            CodexCommandEvent("dotnet test", 0, "ok") + "\n");
+        var timeoutResult = timeoutFixture.Result("FAILED");
+        timeoutResult["tests"] = new JsonArray(PassedTestClaim());
+        timeoutFixture.Write(Text(timeoutFixture.Part["structuredResultPath"]), timeoutResult);
+        timeoutFixture.Write(Text(timeoutFixture.Part["exitPath"]), new JsonObject
+        {
+            ["attemptId"] = timeoutFixture.Part["attemptId"]?.DeepClone(),
+            ["provider"] = timeoutFixture.Sub["provider"]?.DeepClone(),
+            ["model"] = timeoutFixture.Sub["cli"]?.DeepClone(),
+            ["exitCode"] = 0,
+            ["timedOut"] = true,
+            ["error"] = "worker timed out"
+        });
+
+        timeoutFixture.Collect();
+        var timeoutChecks = timeoutFixture.Bridge.Data.Results[0]!["checkOutcomes"]!.AsObject();
+        Assert.Equal(CheckOutcomes.TimedOut, Text(timeoutChecks["outcome"]));
+        Assert.Equal(1, timeoutChecks["observed"]![CheckOutcomes.TimedOut]!.GetValue<int>());
+
+        var launchFixture = new CollectionFixture();
+        launchFixture.Files.Content[Text(launchFixture.Part["logPath"])] = Encoding.UTF8.GetBytes(
+            CodexCommandEvent("dotnet test", 0, "ok") + "\n");
+        var launchResult = launchFixture.Result("FAILED");
+        launchResult["tests"] = new JsonArray(PassedTestClaim());
+        launchFixture.Write(Text(launchFixture.Part["structuredResultPath"]), launchResult);
+        launchFixture.Write(Text(launchFixture.Part["exitPath"]), new JsonObject
+        {
+            ["attemptId"] = launchFixture.Part["attemptId"]?.DeepClone(),
+            ["provider"] = launchFixture.Sub["provider"]?.DeepClone(),
+            ["model"] = launchFixture.Sub["cli"]?.DeepClone(),
+            ["exitCode"] = 0,
+            ["timedOut"] = "not-a-bool",
+            ["launchFailed"] = true,
+            ["error"] = "spawn ENOENT"
+        });
+
+        launchFixture.Collect();
+        var launchChecks = launchFixture.Bridge.Data.Results[0]!["checkOutcomes"]!.AsObject();
+        Assert.Equal(CheckOutcomes.DidNotRun, Text(launchChecks["outcome"]));
+        Assert.Equal(1, launchChecks["observed"]![CheckOutcomes.DidNotRun]!.GetValue<int>());
+    }
+
+    [Fact]
+    public void PersistReloadRecomputesCheckOutcomesAcrossRestorePaintReconcileAndIsIdempotent()
+    {
+        var tempRoot = Directory.CreateTempSubdirectory("pw-exec-checks-").FullName;
+        try
+        {
+            var storePath = Path.Combine(tempRoot, "store.json");
+            var f = new CollectionFixture();
+            f.Files.Content[Text(f.Part["logPath"])] = Encoding.UTF8.GetBytes(
+                CodexCommandEvent("dotnet test", 1, "1 failed") + "\n");
+            var result = f.Result("FAILED");
+            result["tests"] = new JsonArray(PassedTestClaim("dotnet test", "PASSED", "claims green"));
+            f.Write(Text(f.Part["structuredResultPath"]), result);
+            f.Write(Text(f.Part["exitPath"]), new JsonObject
+            {
+                ["attemptId"] = f.Part["attemptId"]?.DeepClone(),
+                ["provider"] = f.Sub["provider"]?.DeepClone(),
+                ["model"] = f.Sub["cli"]?.DeepClone(),
+                ["exitCode"] = 1
+            });
+
+            f.Collect();
+            var painted = f.Bridge.Paint(f.Mega);
+            Assert.Equal(CheckOutcomes.Failed, Text(painted["checkOutcomes"]!["outcome"]));
+
+            // Tamper cached outcomes/counts on persisted store before saving to disk.
+            var persistedStore = JsonNode.Parse(f.Store.ToJsonString())!.AsObject();
+            var exec = persistedStore["execution"]!.AsObject();
+            var tamperedRes = exec["results"]![0]!.AsObject();
+            tamperedRes["checkOutcomes"]!["outcome"] = CheckOutcomes.Passed;
+            tamperedRes["checkOutcomes"]!["observed"]![CheckOutcomes.Passed] = 99;
+            tamperedRes["checkOutcomes"]!["entries"]![0]!["outcome"] = CheckOutcomes.Passed;
+            exec["megaTasks"]![0]!["checkOutcomes"]!["outcome"] = CheckOutcomes.Passed;
+            File.WriteAllText(storePath, persistedStore.ToJsonString());
+
+            var reloadedExec = JsonNode.Parse(File.ReadAllText(storePath))!["execution"]!.AsObject();
+            var freshStore = new JsonObject();
+            var freshRow = new JsonObject();
+            var freshBridge = Execution.CreateExecutionBridge(new ExecutionOptions
+            {
+                Store = freshStore,
+                Attempts = AttemptEngine.Create(new AttemptIo()),
+                Directory = Path.Combine(tempRoot, "attempts"),
+                Files = f.Files,
+                Models = () => f.Models,
+                RowFor = (_, _) => freshRow,
+                Inspect = _ => Obj("""{"git":false,"dirty":[]}"""),
+                Now = () => f.Clock,
+                LeadId = () => "lead",
+                SessionId = "reloaded",
+                Persist = () => { },
+                IsProcessAlive = _ => false
+            });
+
+            freshBridge.Restore("p", reloadedExec);
+            freshBridge.Restore("p", reloadedExec);
+            var restoredMega = freshBridge.Target("p", Text(f.Mega["id"]));
+            freshBridge.Reconcile(restoredMega);
+            var repainted = freshBridge.Paint(restoredMega);
+
+            Assert.Single(freshBridge.Data.Results);
+            Assert.Equal(CheckOutcomes.Failed, Text(freshBridge.Data.Results[0]!["checkOutcomes"]!["outcome"]));
+            Assert.Equal(0, freshBridge.Data.Results[0]!["checkOutcomes"]!["observed"]![CheckOutcomes.Passed]!.GetValue<int>());
+            Assert.Equal(CheckOutcomes.Failed, Text(restoredMega["checkOutcomes"]!["outcome"]));
+            Assert.Equal(CheckOutcomes.Failed, Text(repainted["checkOutcomes"]!["outcome"]));
+
+            var snapshot = freshStore.ToJsonString();
+            var rowSnapshot = freshRow.ToJsonString();
+            freshBridge.Reconcile(restoredMega);
+            freshBridge.Paint(restoredMega);
+            freshBridge.Restore("p", reloadedExec);
+            Assert.Equal(snapshot, freshStore.ToJsonString());
+            Assert.Equal(rowSnapshot, freshRow.ToJsonString());
+        }
+        finally { Directory.Delete(tempRoot, true); }
+    }
+
+    [Fact]
+    public void LegacyStoredRecordsWithoutCheckOutcomesNeverFabricatePassed()
+    {
+        var store = new JsonObject();
+        var row = new JsonObject();
+        var bridge = Execution.CreateExecutionBridge(new ExecutionOptions
+        {
+            Store = store,
+            Attempts = AttemptEngine.Create(new AttemptIo()),
+            Directory = Path.Combine(Path.GetTempPath(), "pw-legacy"),
+            Files = new MemoryFiles(),
+            Models = () => [],
+            RowFor = (_, _) => row,
+            Inspect = _ => Obj("""{"git":false,"dirty":[]}"""),
+            Now = () => "2026-01-01T00:00:00.000Z",
+            LeadId = () => "lead",
+            SessionId = "s",
+            Persist = () => { }
+        });
+
+        var legacyPayload = new JsonObject
+        {
+            ["megaTasks"] = new JsonArray(
+                new JsonObject { ["id"] = "MT-legacy-passed", ["projectId"] = "p", ["title"] = "Legacy Pass", ["status"] = "COMPLETE" },
+                new JsonObject { ["id"] = "MT-legacy-empty", ["projectId"] = "p", ["title"] = "Legacy Empty", ["status"] = "COMPLETE" },
+                new JsonObject { ["id"] = "MT-legacy-notrun", ["projectId"] = "p", ["title"] = "Legacy NotRun", ["status"] = "COMPLETE" }),
+            ["subTasks"] = new JsonArray(
+                new JsonObject { ["id"] = "ST-1", ["megaTaskId"] = "MT-legacy-passed", ["status"] = "COMPLETE" },
+                new JsonObject { ["id"] = "ST-2", ["megaTaskId"] = "MT-legacy-notrun", ["status"] = "COMPLETE" }),
+            ["results"] = new JsonArray(
+                new JsonObject
+                {
+                    ["resultId"] = "R-1", ["attemptId"] = "A-1", ["subTaskId"] = "ST-1", ["megaTaskId"] = "MT-legacy-passed",
+                    ["status"] = "COMPLETE", ["summary"] = "All tests passed", ["exitCode"] = 0,
+                    ["tests"] = new JsonArray(PassedTestClaim("dotnet test", "PASSED", "10 passed"))
+                },
+                new JsonObject
+                {
+                    ["resultId"] = "R-2", ["attemptId"] = "A-2", ["subTaskId"] = "ST-2", ["megaTaskId"] = "MT-legacy-notrun",
+                    ["status"] = "COMPLETE", ["summary"] = "Done", ["exitCode"] = 0,
+                    ["tests"] = new JsonArray(PassedTestClaim("dotnet test", "NOT_RUN", "exit code 127"))
+                })
+        };
+
+        bridge.Restore("p", legacyPayload);
+
+        var legacyPassedMega = bridge.Target("p", "MT-legacy-passed");
+        var legacyEmptyMega = bridge.Target("p", "MT-legacy-empty");
+        var legacyNotRunMega = bridge.Target("p", "MT-legacy-notrun");
+
+        Assert.Equal(CheckOutcomes.Unknown, Text(legacyPassedMega["checkOutcomes"]!["outcome"]));
+        Assert.Equal(0, legacyPassedMega["checkOutcomes"]!["testsObserved"]!.GetValue<int>());
+        Assert.Equal(1, legacyPassedMega["checkOutcomes"]!["testsReported"]!.GetValue<int>());
+        Assert.Equal(CheckOutcomes.Unknown, Text(legacyEmptyMega["checkOutcomes"]!["outcome"]));
+        Assert.Equal(CheckOutcomes.DidNotRun, Text(legacyNotRunMega["checkOutcomes"]!["outcome"]));
+
+        var paintedNotRun = bridge.Paint(legacyNotRunMega);
+        Assert.Equal(CheckOutcomes.DidNotRun, Text(paintedNotRun["checkOutcomes"]!["outcome"]));
+        bridge.Reconcile(legacyPassedMega);
+        Assert.Equal(CheckOutcomes.Unknown, Text(legacyPassedMega["checkOutcomes"]!["outcome"]));
+    }
+
+    [Fact]
+    public void RetryRecoveryAcrossReassignRemainingSupersedesFailureAndRetainsHistory()
+    {
+        var f = new CollectionFixture();
+        var firstAttemptId = Text(f.Part["attemptId"]);
+        f.Files.Content[Text(f.Part["logPath"])] = Encoding.UTF8.GetBytes(
+            CodexCommandEvent("dotnet test", 1, "failed test") + "\n");
+        f.Write(Text(f.Part["exitPath"]), new JsonObject
+        {
+            ["attemptId"] = firstAttemptId,
+            ["provider"] = f.Sub["provider"]?.DeepClone(),
+            ["model"] = f.Sub["cli"]?.DeepClone(),
+            ["exitCode"] = 1
+        });
+        var killed = false;
+        f.Kill = _ => { killed = true; return true; };
+        f.CheckAlive = _ => !killed;
+
+        f.Bridge.ReassignRemaining("p", Text(f.Mega["id"]), new JsonObject { [Text(f.Sub["id"])] = "b" }, "Retry on b");
+        Assert.Equal(CheckOutcomes.Failed, Text(f.Mega["checkOutcomes"]!["outcome"]));
+        Assert.Single(f.Bridge.Data.Results);
+
+        f.CheckAlive = null;
+        f.LaunchAgain();
+        var secondAttemptId = Text(f.Part["attemptId"]);
+        Assert.NotEqual(firstAttemptId, secondAttemptId);
+        f.Files.Content[Text(f.Part["logPath"])] = Encoding.UTF8.GetBytes(
+            CodexCommandEvent("dotnet test", 0, "all green") + "\n");
+        var secondResult = f.Result("COMPLETE");
+        secondResult["tests"] = new JsonArray(PassedTestClaim("dotnet test", "PASSED", "all green"));
+        f.Evidence(secondResult);
+        f.Collect();
+        var painted = f.Bridge.Paint(f.Mega);
+
+        Assert.Equal(2, f.Bridge.Data.Results.Count);
+        Assert.Equal(CheckOutcomes.Passed, Text(f.Mega["checkOutcomes"]!["outcome"]));
+        Assert.Equal(CheckOutcomes.Passed, Text(painted["checkOutcomes"]!["outcome"]));
+        var entries = f.Mega["checkOutcomes"]!["entries"]!.AsArray();
+        Assert.Contains(entries, e => Text(e!["attemptId"]) == firstAttemptId && Text(e["outcome"]) == CheckOutcomes.Failed);
+        Assert.Contains(entries, e => Text(e!["attemptId"]) == secondAttemptId && Text(e["outcome"]) == CheckOutcomes.Passed);
+    }
+
+    [Fact]
+    public void RetryRecoveryAcrossResumeSupersedesEarlierFailedAttempt()
+    {
+        var f = new CollectionFixture();
+        var item = ProposalItem();
+        var job = ProposalJob();
+        var firstAttemptId = Text(f.Part["attemptId"]);
+        f.Files.Content[Text(f.Part["logPath"])] = Encoding.UTF8.GetBytes(
+            CodexCommandEvent("dotnet test", 1, "initial failure") + "\n");
+        var firstResult = f.Result("FAILED");
+        firstResult["tests"] = new JsonArray(PassedTestClaim("dotnet test", "FAILED", "1 failed"));
+        f.Write(Text(f.Part["structuredResultPath"]), firstResult);
+        f.Write(Text(f.Part["exitPath"]), new JsonObject
+        {
+            ["attemptId"] = firstAttemptId,
+            ["provider"] = f.Sub["provider"]?.DeepClone(),
+            ["model"] = f.Sub["cli"]?.DeepClone(),
+            ["exitCode"] = 1
+        });
+        f.Alive = false;
+        f.Bridge.Advance(item, job, [], schedule: false);
+        Assert.Equal("FAILED", Text(f.Mega["status"]));
+        Assert.Equal(CheckOutcomes.Failed, Text(f.Mega["checkOutcomes"]!["outcome"]));
+
+        var cpId = Text(f.Bridge.Data.Checkpoints[0]!["id"]);
+        var resumed = f.Bridge.Resume(item, job, new JsonObject { ["checkpointId"] = cpId, ["megaTaskId"] = Text(f.Mega["id"]) });
+        Assert.True(resumed["ok"]!.GetValue<bool>());
+
+        f.LaunchAgain();
+        var secondAttemptId = Text(f.Part["attemptId"]);
+        f.Files.Content[Text(f.Part["logPath"])] = Encoding.UTF8.GetBytes(
+            CodexCommandEvent("dotnet test", 0, "10 passed") + "\n");
+        var secondResult = f.Result("COMPLETE");
+        secondResult["tests"] = new JsonArray(PassedTestClaim("dotnet test", "PASSED", "10 passed"));
+        f.Evidence(secondResult);
+        f.Collect();
+        var painted = f.Bridge.Paint(f.Mega);
+
+        Assert.Equal(2, f.Bridge.Data.Results.Count);
+        Assert.Equal(CheckOutcomes.Passed, Text(f.Mega["checkOutcomes"]!["outcome"]));
+        Assert.Equal(CheckOutcomes.Passed, Text(painted["checkOutcomes"]!["outcome"]));
+        Assert.Contains(f.Mega["checkOutcomes"]!["entries"]!.AsArray(), e => Text(e!["attemptId"]) == firstAttemptId && Text(e["outcome"]) == CheckOutcomes.Failed);
+        Assert.Contains(f.Mega["checkOutcomes"]!["entries"]!.AsArray(), e => Text(e!["attemptId"]) == secondAttemptId && Text(e["outcome"]) == CheckOutcomes.Passed);
+    }
+
+    [Fact]
+    public void RetryRecoveryAcrossRerouteNoVerdictRetainsFailedAttemptHistoryAndRecovers()
+    {
+        var f = new CollectionFixture();
+        var firstAttemptId = Text(f.Part["attemptId"]);
+        f.Files.Content[Text(f.Part["logPath"])] = Encoding.UTF8.GetBytes(
+            CodexCommandEvent("dotnet test", 127, "dotnet: command not found") + "\n");
+        f.Collect();
+        Assert.Equal("PENDING", Text(f.Sub["status"]));
+        Assert.Equal(1, f.Sub["noVerdictTries"]!.GetValue<int>());
+        var midPaint = f.Bridge.Paint(f.Mega);
+        Assert.Equal(CheckOutcomes.DidNotRun, Text(midPaint["checkOutcomes"]!["outcome"]));
+
+        f.LaunchAgain();
+        var secondAttemptId = Text(f.Part["attemptId"]);
+        f.Files.Content[Text(f.Part["logPath"])] = Encoding.UTF8.GetBytes(
+            CodexCommandEvent("dotnet test", 0, "ok") + "\n");
+        var secondResult = f.Result("COMPLETE");
+        secondResult["tests"] = new JsonArray(PassedTestClaim("dotnet test", "PASSED", "ok"));
+        f.Evidence(secondResult);
+        f.Collect();
+        var painted = f.Bridge.Paint(f.Mega);
+
+        Assert.Equal(CheckOutcomes.Passed, Text(painted["checkOutcomes"]!["outcome"]));
+        var entries = painted["checkOutcomes"]!["entries"]!.AsArray();
+        Assert.Contains(entries, e => Text(e!["attemptId"]) == firstAttemptId && Text(e["outcome"]) == CheckOutcomes.DidNotRun);
+        Assert.Contains(entries, e => Text(e!["attemptId"]) == secondAttemptId && Text(e["outcome"]) == CheckOutcomes.Passed);
+    }
+
+    [Fact]
+    public void RetryRecoveryAcrossNewSubTaskAttemptSupersedesEarlierCommandFailure()
+    {
+        var f = new CollectionFixture();
+        var item = ProposalItem();
+        var job = ProposalJob();
+        var firstAttemptId = Text(f.Part["attemptId"]);
+        f.Files.Content[Text(f.Part["logPath"])] = Encoding.UTF8.GetBytes(
+            CodexCommandEvent("dotnet build", 0, "ok") + "\n" +
+            CodexCommandEvent("dotnet test", 1, "1 failed") + "\n");
+        var firstResult = f.Result("COMPLETE");
+        firstResult["tests"] = new JsonArray(
+            PassedTestClaim("dotnet build", "PASSED", "ok"),
+            PassedTestClaim("dotnet test", "FAILED", "1 failed"));
+        f.Evidence(firstResult);
+        f.Collect();
+        Assert.Equal(CheckOutcomes.Failed, Text(f.Mega["checkOutcomes"]!["outcome"]));
+
+        f.Alive = true;
+        var added = f.Bridge.AppendAddition(item, job, Text(f.Mega["id"]), new JsonObject
+        {
+            ["title"] = "Fix failing test",
+            ["files"] = new JsonArray("src/fix.cs"),
+            ["modelId"] = "b"
+        });
+        Assert.True(added["ok"]!.GetValue<bool>());
+
+        var newSub = f.Bridge.Data.SubTasks.OfType<JsonObject>().Single(s => Text(s["title"]) == "Fix failing test");
+        var newPart = f.Row["dispatch"]!.AsArray().OfType<JsonObject>().Single(p => JsonNode.DeepEquals(p["subTaskId"], newSub["id"]));
+        var secondAttemptId = Text(newPart["attemptId"]);
+        f.Files.Content[Text(newPart["logPath"])] = Encoding.UTF8.GetBytes(
+            CodexCommandEvent("dotnet test", 0, "all green") + "\n");
+        var secondResult = new JsonObject
+        {
+            ["resultId"] = "R-" + secondAttemptId,
+            ["attemptId"] = secondAttemptId,
+            ["subTaskId"] = newSub["id"]?.DeepClone(),
+            ["megaTaskId"] = f.Mega["id"]?.DeepClone(),
+            ["status"] = "COMPLETE",
+            ["summary"] = "Fixed test",
+            ["filesChanged"] = new JsonArray("src/fix.cs"),
+            ["tests"] = new JsonArray(PassedTestClaim("dotnet test", "PASSED", "all green")),
+            ["blockers"] = new JsonArray(),
+            ["nextAction"] = "Done"
+        };
+        f.Write(Text(newPart["structuredResultPath"]), secondResult);
+        f.Write(Text(newPart["exitPath"]), new JsonObject
+        {
+            ["attemptId"] = secondAttemptId,
+            ["provider"] = newSub["provider"]?.DeepClone(),
+            ["model"] = newSub["cli"]?.DeepClone(),
+            ["exitCode"] = 0
+        });
+        f.Alive = false;
+        f.Bridge.Reconcile(f.Mega);
+        var painted = f.Bridge.Paint(f.Mega);
+
+        Assert.Equal(CheckOutcomes.Passed, Text(painted["checkOutcomes"]!["outcome"]));
+        var entries = painted["checkOutcomes"]!["entries"]!.AsArray();
+        Assert.Contains(entries, e => Text(e!["attemptId"]) == firstAttemptId && Text(e["normalizedCommand"]) == "dotnet test" && Text(e["outcome"]) == CheckOutcomes.Failed);
+        Assert.Contains(entries, e => Text(e!["attemptId"]) == secondAttemptId && Text(e["normalizedCommand"]) == "dotnet test" && Text(e["outcome"]) == CheckOutcomes.Passed);
+    }
 }

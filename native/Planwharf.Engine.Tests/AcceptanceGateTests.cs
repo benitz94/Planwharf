@@ -1265,6 +1265,193 @@ public sealed class AcceptanceGateTests : IDisposable
         Assert.False(AcceptanceGate.IsAcceptedPass(Attempts(), Project, "lock-job", secondRun.RunId!, Claim(secondRun, attempt: "attempt-2")));
     }
 
+    [Fact]
+    public void MapCheckOutcome_follows_the_fixed_vocabulary_and_never_returns_passed_for_anything_but_pass()
+    {
+        Assert.Equal(CheckOutcomes.Passed, AcceptanceGate.MapCheckOutcome("pass"));
+        foreach (var reason in new[] { "nonzero-exit", "assertion-failed", "output-limit", "tamper", "path-escape", "crashed" })
+            Assert.Equal(CheckOutcomes.Failed, AcceptanceGate.MapCheckOutcome(reason));
+        foreach (var reason in new[] { "spawn-error", "cancelled", "missing-manifest" })
+            Assert.Equal(CheckOutcomes.DidNotRun, AcceptanceGate.MapCheckOutcome(reason));
+        Assert.Equal(CheckOutcomes.TimedOut, AcceptanceGate.MapCheckOutcome("timeout"));
+        foreach (var reason in new[] { "evidence-failure", "waiting", "needs-owner-review", "unexpected-future-reason", null })
+            Assert.Equal(CheckOutcomes.Unknown, AcceptanceGate.MapCheckOutcome(reason));
+    }
+
+    [Fact]
+    public async Task A_nonzero_exit_maps_to_a_failed_check_outcome_not_a_passed_one()
+    {
+        var sha = Store("build");
+        var hash = WriteManifest(new JsonArray { EngineCheck("build", sha) });
+        var work = Work("src/a.txt", "one");
+        var nonzero = await AcceptanceGate.Run(Gate(hash, work, (_, events) => { events.Output("nope"); events.Exit(2); }));
+        Assert.Equal("nonzero-exit", nonzero.Reason);
+
+        var mapped = AcceptanceGate.GateCheckOutcomes(Attempts(), Project, Job, nonzero.RunId!);
+        Assert.Equal(CheckOutcomes.Failed, mapped["outcome"]!.GetValue<string>());
+        var command = mapped["commands"]!.AsArray().Cast<JsonObject>().Single();
+        Assert.Equal("build", command["command"]!.GetValue<string>());
+        Assert.Equal(CheckOutcomes.Failed, command["outcome"]!.GetValue<string>());
+        Assert.Equal(CheckOutcomes.Reported, command["provenance"]!.GetValue<string>());
+
+        var viaOutcome = AcceptanceGate.ToCheckOutcomes(Attempts(), Project, Job, nonzero);
+        Assert.Equal(CheckOutcomes.Failed, viaOutcome["outcome"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task An_assertion_failure_with_a_zero_exit_code_still_maps_to_failed()
+    {
+        var build = Store("build");
+        var test = Store("test");
+        var hash = WriteManifest(new JsonArray { EngineCheck("build", build), EngineCheck("test", test, "passed") });
+        var work = Work("src/a.txt", "one");
+        var missed = await AcceptanceGate.Run(Gate(hash, work, (_, events) => { events.Output("ok"); events.Exit(0); }));
+        Assert.Equal("assertion-failed", missed.Reason);
+
+        var mapped = AcceptanceGate.GateCheckOutcomes(Attempts(), Project, Job, missed.RunId!);
+        var byId = mapped["commands"]!.AsArray().Cast<JsonObject>().ToDictionary(row => row["command"]!.GetValue<string>());
+        Assert.Equal(CheckOutcomes.Passed, byId["build"]["outcome"]!.GetValue<string>());
+        Assert.Equal(CheckOutcomes.Failed, byId["test"]["outcome"]!.GetValue<string>());
+        Assert.Equal(CheckOutcomes.Failed, mapped["outcome"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task A_spawn_error_maps_to_did_not_run()
+    {
+        var sha = Store("build");
+        var hash = WriteManifest(new JsonArray { EngineCheck("build", sha) });
+        var work = Work("src/a.txt", "one");
+        File.Delete(Path.Combine(JobDir(), "check-store", "build", "check.exe"));
+        var missing = await AcceptanceGate.Run(Gate(hash, work, (_, _) => throw new InvalidOperationException("should not start")));
+        Assert.Equal("spawn-error", missing.Reason);
+
+        var mapped = AcceptanceGate.GateCheckOutcomes(Attempts(), Project, Job, missing.RunId!);
+        Assert.Equal(CheckOutcomes.DidNotRun, mapped["outcome"]!.GetValue<string>());
+        var command = mapped["commands"]!.AsArray().Cast<JsonObject>().Single();
+        Assert.Equal(CheckOutcomes.DidNotRun, command["outcome"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task A_timeout_maps_to_timed_out()
+    {
+        var slow = EngineCheck("build", Store("build"));
+        slow["timeoutSeconds"] = 1;
+        var hash = WriteManifest(new JsonArray { slow });
+        var work = Work("src/a.txt", "one");
+        var timed = await AcceptanceGate.Run(Gate(hash, work, (_, events) =>
+        {
+            events.Output("ok");
+            events.KillTree = () => { };
+        }));
+        Assert.Equal("timeout", timed.Reason);
+
+        var mapped = AcceptanceGate.GateCheckOutcomes(Attempts(), Project, Job, timed.RunId!);
+        Assert.Equal(CheckOutcomes.TimedOut, mapped["outcome"]!.GetValue<string>());
+        var command = mapped["commands"]!.AsArray().Cast<JsonObject>().Single();
+        Assert.Equal(CheckOutcomes.TimedOut, command["outcome"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task A_missing_or_tampered_seal_is_never_read_as_a_passed_check_outcome()
+    {
+        var sha = Store("build");
+        var hash = WriteManifest(new JsonArray { EngineCheck("build", sha) });
+        var work = Work("src/a.txt", "one");
+        var passed = await AcceptanceGate.Run(Gate(hash, work, (_, events) => { events.Output("ok"); events.Exit(0); }));
+        Assert.Equal("pass", passed.Status);
+        var runFile = Evidence(passed);
+        Assert.Equal(CheckOutcomes.Passed, AcceptanceGate.GateCheckOutcomes(Attempts(), Project, Job, passed.RunId!)["outcome"]!.GetValue<string>());
+
+        var sealFile = runFile[..^".json".Length] + ".seal";
+        var sealBytes = File.ReadAllBytes(sealFile);
+        File.Delete(sealFile);
+        var missingSeal = AcceptanceGate.GateCheckOutcomes(Attempts(), Project, Job, passed.RunId!);
+        Assert.NotEqual(CheckOutcomes.Passed, missingSeal["outcome"]!.GetValue<string>());
+        Assert.Equal(CheckOutcomes.Unknown, missingSeal["commands"]!.AsArray().Cast<JsonObject>().Single()["outcome"]!.GetValue<string>());
+
+        File.WriteAllBytes(sealFile, sealBytes);
+        var runJson = JsonNode.Parse(File.ReadAllText(runFile))!.AsObject();
+        ((JsonArray)runJson["commands"]!)[0]!.AsObject()["outcome"] = "pass";
+        runJson["outcome"] = "pass";
+        File.WriteAllBytes(runFile, Utf8.GetBytes(runJson.ToJsonString() + " "));
+        var tampered = AcceptanceGate.GateCheckOutcomes(Attempts(), Project, Job, passed.RunId!);
+        Assert.NotEqual(CheckOutcomes.Passed, tampered["outcome"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task A_retry_that_passes_supersedes_an_earlier_failed_run_while_keeping_both_run_records()
+    {
+        var sha = Store("build");
+        var hash = WriteManifest(new JsonArray { EngineCheck("build", sha) });
+        var work = Work("src/a.txt", "one");
+        var failed = await AcceptanceGate.Run(Gate(hash, work, (_, events) => { events.Output("nope"); events.Exit(2); }));
+        Assert.Equal("nonzero-exit", failed.Reason);
+        var failedBytes = File.ReadAllBytes(Evidence(failed));
+
+        var passed = await AcceptanceGate.Run(Gate(hash, work, (_, events) => { events.Output("ok"); events.Exit(0); }, attempt: "attempt-2"));
+        Assert.Equal("pass", passed.Status);
+        Assert.NotEqual(failed.RunId, passed.RunId);
+
+        var onlyEarlier = AcceptanceGate.GateCheckOutcomes(Attempts(), Project, Job, failed.RunId!);
+        Assert.Equal(CheckOutcomes.Failed, onlyEarlier["outcome"]!.GetValue<string>());
+
+        var history = AcceptanceGate.GateCheckOutcomes(Attempts(), Project, Job, [failed.RunId!, passed.RunId!]);
+        Assert.Equal(CheckOutcomes.Passed, history["outcome"]!.GetValue<string>());
+        var command = history["commands"]!.AsArray().Cast<JsonObject>().Single();
+        Assert.Equal(CheckOutcomes.Passed, command["outcome"]!.GetValue<string>());
+        Assert.Equal(2, history["entries"]!.AsArray().Count);
+        Assert.Equal(failedBytes, File.ReadAllBytes(Evidence(failed)));
+
+        var reversed = AcceptanceGate.GateCheckOutcomes(Attempts(), Project, Job, [passed.RunId!, failed.RunId!]);
+        Assert.Equal(CheckOutcomes.Failed, reversed["outcome"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task A_load_failure_with_no_recorded_run_maps_through_the_outcome_fallback_and_never_passes()
+    {
+        var work = Work("src/a.txt", "one");
+        var waiting = await AcceptanceGate.Run(Gate(Hex(9), work, (_, _) => { }));
+        Assert.Equal("waiting", waiting.Status);
+        Assert.Equal("missing-manifest", waiting.Reason);
+        Assert.Null(waiting.RunId);
+
+        var mapped = AcceptanceGate.ToCheckOutcomes(Attempts(), Project, Job, waiting);
+        Assert.Equal(CheckOutcomes.DidNotRun, mapped["outcome"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task A_blocked_gate_run_with_passing_commands_never_maps_to_passed()
+    {
+        var sha = Store("build");
+        var hash = WriteManifest(new JsonArray { EngineCheck("build", sha) });
+        var work = Work("src/a.txt", "one");
+        var changed = await AcceptanceGate.Run(Gate(hash, work, (_, events) =>
+        {
+            File.WriteAllText(Path.Combine(work, "src", "a.txt"), "mutated");
+            events.Output("ok");
+            events.Exit(0);
+        }));
+        Assert.Equal("blocked", changed.Status);
+        Assert.Equal("changed-during-run", changed.Reason);
+
+        var mapped = AcceptanceGate.GateCheckOutcomes(Attempts(), Project, Job, changed.RunId!);
+        Assert.NotEqual(CheckOutcomes.Passed, mapped["outcome"]!.GetValue<string>());
+        Assert.Equal(CheckOutcomes.Unknown, mapped["outcome"]!.GetValue<string>());
+
+        var passed = await AcceptanceGate.Run(Gate(hash, work, (_, events) => { events.Output("ok"); events.Exit(0); }, attempt: "attempt-2"));
+        Assert.Equal("pass", passed.Status);
+        var recovered = AcceptanceGate.GateCheckOutcomes(Attempts(), Project, Job, [changed.RunId!, passed.RunId!]);
+        Assert.Equal(CheckOutcomes.Passed, recovered["outcome"]!.GetValue<string>());
+
+        // A sealed file copied under another runId must not be trusted as passed.
+        var copiedId = "r-copied-" + Guid.NewGuid().ToString("N");
+        var gateRuns = Path.Combine(JobDir(), "gate-runs");
+        File.Copy(Path.Combine(gateRuns, passed.RunId! + ".json"), Path.Combine(gateRuns, copiedId + ".json"));
+        File.Copy(Path.Combine(gateRuns, passed.RunId! + ".seal"), Path.Combine(gateRuns, copiedId + ".seal"));
+        var spoofed = AcceptanceGate.GateCheckOutcomes(Attempts(), Project, Job, copiedId);
+        Assert.Equal(CheckOutcomes.Unknown, spoofed["outcome"]!.GetValue<string>());
+    }
+
     void RewritePointer(string hash)
     {
         var job = JsonNode.Parse(File.ReadAllText(Path.Combine(JobDir(), "job.json")))!.AsObject();

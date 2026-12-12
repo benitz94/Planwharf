@@ -279,4 +279,101 @@ public sealed class WorkerResultTests : IDisposable
             Assert.False(WorkerResult.ReportExists(claim, folder));
         }
     }
+
+    static JsonObject Claiming(string status, string evidence, string workerStatus = "COMPLETE", string summary = "done")
+    {
+        var r = Result();
+        r["status"] = workerStatus;
+        r["summary"] = summary;
+        r["tests"] = new JsonArray(new JsonObject { ["command"] = "dotnet test", ["status"] = status, ["evidence"] = evidence });
+        return r;
+    }
+
+    static string Outcome(JsonObject checks) => checks["outcome"]!.GetValue<string>();
+
+    [Fact]
+    public void PassedClaimWithoutRecordedExitIsReportedOnly()
+    {
+        var result = Claiming("PASSED", "all green");
+        var raw = result["tests"]!.ToJsonString();
+        var checks = WorkerResult.ClassifyChecks(result, 0);
+        Assert.NotEqual("passed", Outcome(checks));
+        Assert.Equal(0, checks["testsObserved"]!.GetValue<int>());
+        Assert.Equal(1, checks["testsReported"]!.GetValue<int>());
+        Assert.Equal(raw, result["tests"]!.ToJsonString());
+        // Stream entries with no exit code stay reported-only too.
+        var stream = JsonNode.Parse("""{"entries":[{"command":"dotnet test","output":"ok"}]}""")!.AsObject();
+        Assert.NotEqual("passed", Outcome(WorkerResult.ClassifyChecks(result, 0, stream)));
+    }
+
+    [Fact]
+    public void ObservedExitZeroConfirmsPassedClaim()
+    {
+        var stream = JsonNode.Parse("""{"entries":[{"command":"dotnet test","exitCode":0,"output":"ok"}]}""")!.AsObject();
+        var checks = WorkerResult.ClassifyChecks(Claiming("PASSED", "all green"), 0, stream);
+        Assert.Equal("passed", Outcome(checks));
+        Assert.Equal(1, checks["testsObserved"]!.GetValue<int>());
+    }
+
+    [Theory]
+    [InlineData("NOT_RUN", "dotnet missing", "did not run")]
+    [InlineData("PASSED", "bash: dotnet: command not found", "did not run")]
+    [InlineData("PASSED", "exited with code 127", "did not run")]
+    [InlineData("PASSED", "tests were not executed", "did not run")]
+    [InlineData("PASSED", "run timed out after 60s", "timed out")]
+    [InlineData("FAILED", "2 failures", "failed")]
+    public void NegativeEvidenceOutranksCompletePassedClaims(string status, string evidence, string expected)
+    {
+        var checks = WorkerResult.ClassifyChecks(Claiming(status, evidence), 0);
+        Assert.Equal(expected, Outcome(checks));
+    }
+
+    [Fact]
+    public void ObservedExit127OutranksPassedClaim()
+    {
+        var stream = JsonNode.Parse("""{"entries":[{"command":"dotnet test","exitCode":127,"output":"x"}]}""")!.AsObject();
+        var notRun = WorkerResult.ClassifyChecks(Claiming("PASSED", "green"), 0, stream);
+        Assert.Equal("did not run", Outcome(notRun));
+        Assert.Equal(1, notRun["testsObserved"]!.GetValue<int>());
+        Assert.Equal(1, notRun["observed"]!["did not run"]!.GetValue<int>());
+        var repeatedNegative = WorkerResult.ClassifyChecks(Claiming("NOT_RUN", "exit 127"), 0, stream);
+        Assert.Equal(1, repeatedNegative["testsObserved"]!.GetValue<int>());
+        Assert.Equal(1, repeatedNegative["observed"]!["did not run"]!.GetValue<int>());
+        var failed = JsonNode.Parse("""{"entries":[{"command":"dotnet test","exitCode":1,"output":"x"}]}""")!.AsObject();
+        Assert.Equal("failed", Outcome(WorkerResult.ClassifyChecks(Claiming("PASSED", "green"), 0, failed)));
+    }
+
+    [Fact]
+    public void SummaryAndProcessExitCanOutrankClaims()
+    {
+        var summary = Claiming("PASSED", "green", summary: "Tests were NOT_RUN here");
+        Assert.Equal("did not run", Outcome(WorkerResult.ClassifyChecks(summary, 0)));
+        Assert.Equal("failed", Outcome(WorkerResult.ClassifyChecks(Claiming("PASSED", "green"), 2)));
+        Assert.Equal("did not run", Outcome(WorkerResult.ClassifyChecks(Claiming("PASSED", "green"), 127)));
+        var blocked = Claiming("PASSED", "green");
+        blocked["blockers"] = new JsonArray("command not found: dotnet");
+        Assert.Equal("did not run", Outcome(WorkerResult.ClassifyChecks(blocked, 0)));
+    }
+
+    [Fact]
+    public void NoTestsIsNotPassed()
+    {
+        Assert.Equal("unknown", Outcome(WorkerResult.ClassifyChecks(Result(), 0)));
+    }
+
+    [Fact]
+    public void StructuredFinalExtractsClaimsAndNegativeControls()
+    {
+        var result = Claiming("NOT_RUN", "exit 127");
+        var claims = StructuredFinal.TestClaims(result);
+        Assert.Single(claims);
+        Assert.Equal("dotnet test", claims[0]!["normalizedCommand"]!.GetValue<string>());
+        Assert.Equal("did not run", claims[0]!["claimed"]!.GetValue<string>());
+        Assert.Equal("did not run", claims[0]!["negativeControl"]!.GetValue<string>());
+        var sources = StructuredFinal.NegativeControls(result).Select(n => n!["source"]!.GetValue<string>()).ToArray();
+        Assert.Contains("tests[0].status", sources);
+        Assert.Contains("tests[0].evidence", sources);
+        Assert.Empty(StructuredFinal.NegativeControls(Claiming("PASSED", "green")));
+        Assert.Empty(StructuredFinal.TestClaims(null));
+    }
 }

@@ -257,7 +257,50 @@ public static class StepOutcomes
             ["quota"] = quotaInfo?.DeepClone()
         };
 
+        if (input.ContainsKey("checkOutcomes") || input.ContainsKey("observedExecutions") ||
+            input.ContainsKey("testsObserved") || input.ContainsKey("effectiveOutcome") ||
+            ObservedFields.Any(field => input.ContainsKey(field.Field)))
+        {
+            // Derived counters are never evidence. Legacy reports keep their original shape;
+            // an explicit check input without retained evidence has zero observations.
+            var checks = input["checkOutcomes"] is JsonObject stored
+                ? CheckOutcomes.Recompute(stored)
+                : CheckOutcomes.Aggregate((input["observedExecutions"] as JsonArray ?? [])
+                    .Select(entry => entry as JsonObject ?? new JsonObject { ["unparsedEvidence"] = entry?.DeepClone() }));
+            record["checkOutcomes"] = checks;
+            record["testsObserved"] = checks["testsObserved"]?.DeepClone();
+            var observed = (JsonObject)checks["observed"]!;
+            foreach (var (field, state) in ObservedFields)
+                record[field] = observed[state]?.DeepClone();
+            record["effectiveOutcome"] = checks["outcome"]?.DeepClone();
+        }
+
         return record;
+    }
+
+    private static readonly (string Field, string State)[] ObservedFields =
+    [
+        ("observedPassed", CheckOutcomes.Passed),
+        ("observedFailed", CheckOutcomes.Failed),
+        ("observedDidNotRun", CheckOutcomes.DidNotRun),
+        ("observedTimedOut", CheckOutcomes.TimedOut),
+        ("observedSkipped", CheckOutcomes.Skipped),
+        ("observedUnknown", CheckOutcomes.Unknown)
+    ];
+
+    /// <summary>
+    /// Adds recomputable check evidence to a legacy outcome input. Worker tests remain reported
+    /// counts; only effective commands classified as observed contribute to observed counts.
+    /// A null check aggregate explicitly records zero observations and an unknown outcome.
+    /// The one-argument form also accepts checkOutcomes or an observedExecutions array of
+    /// CheckOutcomes command records, whose provenance must be established by the caller.
+    /// </summary>
+    public static JsonObject? StepOutcomeRecord(JsonObject? input, JsonObject? checkOutcomes)
+    {
+        if (input == null) return null;
+        var source = (JsonObject)input.DeepClone();
+        source["checkOutcomes"] = checkOutcomes?.DeepClone();
+        return StepOutcomeRecord(source);
     }
 
     public static string OutcomesFile(string dir) => Path.Combine(dir, "step-outcomes.jsonl");
