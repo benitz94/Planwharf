@@ -212,20 +212,51 @@ public static class Autonomy
         };
     }
 
-    public static bool CleanFinish(JsonArray? results, JsonObject? checks)
+    public static bool CleanFinish(JsonArray? results, JsonObject? checks) =>
+        CleanFinish(results, checks, null);
+
+    public static bool CleanFinish(JsonArray? results, JsonObject? checks, JsonObject? checkOutcomes)
     {
         if (results is null || results.Count < 2 || checks is null) return false;
         var exitIsZero = checks.TryGetPropertyValue("exitCode", out var exitNode) && exitNode is JsonValue exitValue && exitValue.GetValueKind() == JsonValueKind.Number && Number(exitValue) == 0;
         if (Truthy(checks, "timedOut") || !exitIsZero) return false;
+        if (CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.NormalizeCheckResult(checks))) return false;
+        if (checks["checkOutcomes"] is JsonObject checksOutcomes && CheckOutcomes.HasUnmetRequiredChecks(checksOutcomes)) return false;
+        if (CheckOutcomes.HasUnmetRequiredChecks(checkOutcomes)) return false;
 
         foreach (var r in results)
         {
             if (r is not JsonObject rObj) return false;
-            if (rObj["status"]?.GetValue<string>() != "COMPLETE") return false;
+            if (TryString(rObj["status"]) != "COMPLETE") return false;
             if (rObj["blockers"] is JsonArray blockers && blockers.Count > 0) return false;
+            if (rObj["checkOutcomes"] is JsonObject resultOutcomes && CheckOutcomes.HasUnmetRequiredChecks(resultOutcomes)) return false;
         }
 
         return true;
+    }
+
+    static List<string> CheckOutcomesText(JsonObject checkOutcomes)
+    {
+        if (CheckOutcomes.HasUnmetRequiredChecks(checkOutcomes))
+        {
+            var summary = CheckOutcomes.FormatUnmetSummary(checkOutcomes);
+            return new List<string>
+            {
+                $"Derived check outcomes: {summary}",
+                "Required checks are unmet: do NOT set done to true. Put the work needed to resolve and re-run the checks in next."
+            };
+        }
+
+        var effective = checkOutcomes["entries"] is JsonArray { Count: > 0 }
+            ? CheckOutcomes.Recompute(checkOutcomes)
+            : checkOutcomes;
+        var state = CheckOutcomes.CanonicalState(TryString(effective["outcome"]));
+        return state switch
+        {
+            CheckOutcomes.Passed => ["Derived check outcomes: passed."],
+            CheckOutcomes.Skipped => ["Derived check outcomes: skipped."],
+            _ => ["Derived check outcomes: no required runtime checks recorded."]
+        };
     }
 
     public static string EvaluationPrompt(JsonObject options)
@@ -235,6 +266,9 @@ public static class Autonomy
         var checksNode = options.TryGetPropertyValue("checks", out var cn) ? cn : null;
         var checks = checksNode as JsonObject;
         var isNullChecks = checksNode is null && options.ContainsKey("checks");
+        var derivedOutcomes = options.ContainsKey("checkOutcomes")
+            ? options["checkOutcomes"] as JsonObject
+            : checks?["checkOutcomes"] as JsonObject;
 
         var lines = ResultLines(results);
 
@@ -251,6 +285,11 @@ public static class Autonomy
         if (options.ContainsKey("checks"))
         {
             parts.AddRange(ChecksText(checks, checksNode is null));
+        }
+
+        if (derivedOutcomes is not null)
+        {
+            parts.AddRange(CheckOutcomesText(derivedOutcomes));
         }
 
         parts.Add("A worker that did part of the goal is not the end of it: if the goal is not met, put all the remaining work in next, so the crew continues.");

@@ -488,4 +488,241 @@ public class AutonomyTests
         settings["continued"] = new JsonArray("m1");
         Assert.Equal("idle", Autonomy.NextStep("auto", "s1", settings, (JsonObject)row.DeepClone(), new JsonArray(), now: 1)["reason"]!.GetValue<string>());
     }
+
+    static JsonObject Evidence(string command = "dotnet test", int? exitCode = null, string provenance = CheckOutcomes.Observed,
+        string? status = null, bool timedOut = false, string? output = null)
+    {
+        var obj = new JsonObject
+        {
+            ["command"] = command,
+            ["provenance"] = provenance
+        };
+        if (exitCode.HasValue) obj["exitCode"] = exitCode.Value;
+        if (status is not null) obj["status"] = status;
+        if (timedOut) obj["timedOut"] = true;
+        if (output is not null) obj["output"] = output;
+        return obj;
+    }
+
+    [Fact]
+    public void Check_outcomes_gating_helpers_handle_passed_skipped_zero_check_and_all_unmet_states()
+    {
+        Assert.False(CheckOutcomes.HasUnmetRequiredChecks(null));
+        Assert.Null(CheckOutcomes.FormatUnmetSummary(null));
+
+        var passed = CheckOutcomes.Aggregate([Evidence("dotnet test", exitCode: 0)]);
+        Assert.False(CheckOutcomes.HasUnmetRequiredChecks(passed));
+        Assert.Empty(CheckOutcomes.UnresolvedRequiredCommands(passed));
+        Assert.Null(CheckOutcomes.FormatUnmetSummary(passed));
+
+        var skipped = CheckOutcomes.Aggregate([Evidence("dotnet test", provenance: CheckOutcomes.Reported, status: "SKIPPED")]);
+        Assert.False(CheckOutcomes.HasUnmetRequiredChecks(skipped));
+        Assert.Empty(CheckOutcomes.UnresolvedRequiredCommands(skipped));
+        Assert.Null(CheckOutcomes.FormatUnmetSummary(skipped));
+
+        var docOnlyZeroCheck = CheckOutcomes.Aggregate([]);
+        Assert.Equal(CheckOutcomes.Unknown, docOnlyZeroCheck["outcome"]!.GetValue<string>());
+        Assert.False(CheckOutcomes.HasUnmetRequiredChecks(docOnlyZeroCheck));
+        Assert.Null(CheckOutcomes.FormatUnmetSummary(docOnlyZeroCheck));
+
+        var syntheticZeroCheck = new JsonObject
+        {
+            ["outcome"] = CheckOutcomes.Unknown,
+            ["requiredChecks"] = 0,
+            ["runtimeChecks"] = 0,
+            ["entries"] = new JsonArray()
+        };
+        Assert.False(CheckOutcomes.HasUnmetRequiredChecks(syntheticZeroCheck));
+
+        var failed = CheckOutcomes.Aggregate([Evidence("dotnet test", exitCode: 1)]);
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(failed));
+        Assert.Single(CheckOutcomes.UnresolvedRequiredCommands(failed));
+        var failedSummary = CheckOutcomes.FormatUnmetSummary(failed);
+        Assert.Contains("failed", failedSummary);
+        Assert.Contains("dotnet test", failedSummary);
+
+        var timedOut = CheckOutcomes.Aggregate([Evidence("npm test", timedOut: true)]);
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(timedOut));
+        var timedOutSummary = CheckOutcomes.FormatUnmetSummary(timedOut);
+        Assert.Contains("timed out", timedOutSummary);
+        Assert.Contains("npm test", timedOutSummary);
+
+        var didNotRun = CheckOutcomes.Aggregate([Evidence("pytest", exitCode: 127)]);
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(didNotRun));
+        var didNotRunSummary = CheckOutcomes.FormatUnmetSummary(didNotRun);
+        Assert.Contains("did not run", didNotRunSummary);
+        Assert.Contains("pytest", didNotRunSummary);
+
+        var reportedOnlyUnknown = CheckOutcomes.Aggregate([Evidence("vitest", provenance: CheckOutcomes.Reported, status: "PASSED")]);
+        Assert.Equal(CheckOutcomes.Unknown, reportedOnlyUnknown["outcome"]!.GetValue<string>());
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(reportedOnlyUnknown));
+        var unknownSummary = CheckOutcomes.FormatUnmetSummary(reportedOnlyUnknown);
+        Assert.Contains("unknown", unknownSummary);
+        Assert.Contains("vitest", unknownSummary);
+        Assert.Contains("reported only", unknownSummary);
+
+        // Unknown with non-empty entries (e.g. non-runtime entry) still blocks.
+        var nonRuntime = Evidence("notes check", exitCode: 0);
+        nonRuntime["runtime"] = false;
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([nonRuntime])));
+
+        // Synthetic unknown without requiredChecks blocks.
+        var syntheticUnknownOmitted = new JsonObject { ["outcome"] = CheckOutcomes.Unknown };
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(syntheticUnknownOmitted));
+        Assert.Contains("unknown", CheckOutcomes.FormatUnmetSummary(syntheticUnknownOmitted));
+
+        // Tampered top-level outcome cannot hide a failing raw entry.
+        var tampered = (JsonObject)failed.DeepClone();
+        tampered["outcome"] = CheckOutcomes.Passed;
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(tampered));
+    }
+
+    [Fact]
+    public void Normalize_check_result_detects_exit_codes_timeouts_and_negative_controls()
+    {
+        var passed = CheckOutcomes.NormalizeCheckResult(new ProjectChecks.CheckResult("dotnet test", 0, false, 1.2, "Passed: 5"));
+        Assert.Equal(CheckOutcomes.Passed, passed["outcome"]!.GetValue<string>());
+        Assert.False(CheckOutcomes.HasUnmetRequiredChecks(passed));
+
+        var failed = CheckOutcomes.NormalizeCheckResult(new ProjectChecks.CheckResult("dotnet test", 1, false, 0.9, "1 failed"));
+        Assert.Equal(CheckOutcomes.Failed, failed["outcome"]!.GetValue<string>());
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(failed));
+
+        var timedOut = CheckOutcomes.NormalizeCheckResult(new ProjectChecks.CheckResult("npm test", 0, true, 600.0, ""));
+        Assert.Equal(CheckOutcomes.TimedOut, timedOut["outcome"]!.GetValue<string>());
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(timedOut));
+
+        var exit127 = CheckOutcomes.NormalizeCheckResult(new ProjectChecks.CheckResult("npm test", 127, false, 0.1, ""));
+        Assert.Equal(CheckOutcomes.DidNotRun, exit127["outcome"]!.GetValue<string>());
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(exit127));
+
+        var zeroExitNotRun = CheckOutcomes.NormalizeCheckResult(new JsonObject
+        {
+            ["label"] = "npm test",
+            ["exitCode"] = 0,
+            ["timedOut"] = false,
+            ["output"] = "sh: vitest: command not found"
+        });
+        Assert.Equal(CheckOutcomes.DidNotRun, zeroExitNotRun["outcome"]!.GetValue<string>());
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(zeroExitNotRun));
+
+        var zeroExitTimeoutText = CheckOutcomes.NormalizeCheckResult(new JsonObject
+        {
+            ["label"] = "npm test",
+            ["exitCode"] = 0,
+            ["timedOut"] = false,
+            ["output"] = "Test execution timed out"
+        });
+        Assert.Equal(CheckOutcomes.TimedOut, zeroExitTimeoutText["outcome"]!.GetValue<string>());
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(zeroExitTimeoutText));
+
+        var missingExit = CheckOutcomes.NormalizeCheckResult(new ProjectChecks.CheckResult("npm test", null, false, 0.1, "spawn failed"));
+        Assert.Equal(CheckOutcomes.DidNotRun, missingExit["outcome"]!.GetValue<string>());
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(missingExit));
+
+        var missingExecutable = CheckOutcomes.NormalizeCheckResult(new ProjectChecks.CheckResult("npm test", null, false, 0.1, "No such file or directory"));
+        Assert.Equal(CheckOutcomes.DidNotRun, missingExecutable["outcome"]!.GetValue<string>());
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(missingExecutable));
+
+        var stringExitZero = CheckOutcomes.NormalizeCheckResult(new JsonObject
+        {
+            ["label"] = "npm test",
+            ["exitCode"] = "0",
+            ["timedOut"] = false,
+            ["output"] = "ok"
+        });
+        Assert.Equal(CheckOutcomes.Unknown, stringExitZero["outcome"]!.GetValue<string>());
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(stringExitZero));
+    }
+
+    [Fact]
+    public void Clean_finish_rejects_unmet_checks_negative_controls_and_result_level_check_outcomes()
+    {
+        static JsonObject CompleteResult(JsonObject? checkOutcomes = null)
+        {
+            var result = new JsonObject { ["status"] = "COMPLETE", ["blockers"] = new JsonArray() };
+            if (checkOutcomes is not null) result["checkOutcomes"] = checkOutcomes.DeepClone();
+            return result;
+        }
+
+        var cleanChecks = new JsonObject { ["label"] = "dotnet test", ["exitCode"] = 0, ["timedOut"] = false, ["output"] = "ok" };
+        var twoCleanResults = new JsonArray { CompleteResult(), CompleteResult() };
+
+        Assert.True(Autonomy.CleanFinish(twoCleanResults, cleanChecks));
+        Assert.True(Autonomy.CleanFinish(twoCleanResults, cleanChecks, CheckOutcomes.Aggregate([Evidence("dotnet test", exitCode: 0)])));
+        Assert.True(Autonomy.CleanFinish(twoCleanResults, cleanChecks, CheckOutcomes.Aggregate([Evidence("dotnet test", provenance: CheckOutcomes.Reported, status: "SKIPPED")])));
+        Assert.True(Autonomy.CleanFinish(twoCleanResults, cleanChecks, CheckOutcomes.Aggregate([])));
+
+        // Negative control in checks output with exitCode 0 is rejected.
+        var negativeControlNotRun = new JsonObject { ["label"] = "npm test", ["exitCode"] = 0, ["timedOut"] = false, ["output"] = "NOT_RUN: missing runner" };
+        Assert.False(Autonomy.CleanFinish(twoCleanResults, negativeControlNotRun));
+
+        var negativeControlTimeout = new JsonObject { ["label"] = "npm test", ["exitCode"] = 0, ["timedOut"] = false, ["output"] = "operation timed out" };
+        Assert.False(Autonomy.CleanFinish(twoCleanResults, negativeControlTimeout));
+
+        // Derived checkOutcomes parameter rejects every unmet state.
+        JsonObject[] unmetStates =
+        [
+            CheckOutcomes.Aggregate([Evidence("dotnet test", exitCode: 1)]),
+            CheckOutcomes.Aggregate([Evidence("dotnet test", timedOut: true)]),
+            CheckOutcomes.Aggregate([Evidence("dotnet test", exitCode: 127)]),
+            CheckOutcomes.Aggregate([Evidence("dotnet test", provenance: CheckOutcomes.Reported, status: "PASSED")]),
+            new JsonObject { ["outcome"] = CheckOutcomes.Unknown }
+        ];
+
+        foreach (var unmet in unmetStates)
+        {
+            Assert.False(Autonomy.CleanFinish(twoCleanResults, cleanChecks, unmet));
+
+            var withChecksEmbedded = (JsonObject)cleanChecks.DeepClone();
+            withChecksEmbedded["checkOutcomes"] = unmet.DeepClone();
+            Assert.False(Autonomy.CleanFinish(twoCleanResults, withChecksEmbedded));
+
+            var withResultEmbedded = new JsonArray { CompleteResult(unmet), CompleteResult() };
+            Assert.False(Autonomy.CleanFinish(withResultEmbedded, cleanChecks));
+        }
+    }
+
+    [Fact]
+    public void Evaluation_prompt_includes_derived_check_outcomes_when_present()
+    {
+        var baseOptions = new JsonObject
+        {
+            ["name"] = "Proj",
+            ["goal"] = "Ship feature",
+            ["results"] = new JsonArray { new JsonObject { ["status"] = "COMPLETE", ["summary"] = "done" } },
+            ["checks"] = new JsonObject { ["label"] = "dotnet test", ["exitCode"] = 0, ["seconds"] = 1, ["output"] = "ok" }
+        };
+
+        var baseline = Autonomy.EvaluationPrompt(baseOptions);
+        Assert.DoesNotContain("Derived check outcomes:", baseline);
+
+        var failedOptions = (JsonObject)baseOptions.DeepClone();
+        failedOptions["checkOutcomes"] = CheckOutcomes.Aggregate([Evidence("dotnet test", exitCode: 1)]);
+        var failedPrompt = Autonomy.EvaluationPrompt(failedOptions);
+        Assert.Contains("Derived check outcomes:", failedPrompt);
+        Assert.Contains("failed", failedPrompt);
+        Assert.Contains("dotnet test", failedPrompt);
+        Assert.Contains("do NOT set done to true", failedPrompt);
+
+        var unknownOptions = (JsonObject)baseOptions.DeepClone();
+        unknownOptions["checkOutcomes"] = CheckOutcomes.Aggregate([Evidence("vitest", provenance: CheckOutcomes.Reported, status: "PASSED")]);
+        var unknownPrompt = Autonomy.EvaluationPrompt(unknownOptions);
+        Assert.Contains("Derived check outcomes:", unknownPrompt);
+        Assert.Contains("unknown", unknownPrompt);
+        Assert.Contains("vitest", unknownPrompt);
+        Assert.Contains("do NOT set done to true", unknownPrompt);
+
+        var passedOptions = (JsonObject)baseOptions.DeepClone();
+        passedOptions["checkOutcomes"] = CheckOutcomes.Aggregate([Evidence("dotnet test", exitCode: 0)]);
+        var passedPrompt = Autonomy.EvaluationPrompt(passedOptions);
+        Assert.Contains("Derived check outcomes: passed.", passedPrompt);
+        Assert.DoesNotContain("do NOT set done to true", passedPrompt);
+
+        var zeroCheckOptions = (JsonObject)baseOptions.DeepClone();
+        zeroCheckOptions["checkOutcomes"] = CheckOutcomes.Aggregate([]);
+        var zeroCheckPrompt = Autonomy.EvaluationPrompt(zeroCheckOptions);
+        Assert.Contains("Derived check outcomes: no required runtime checks recorded.", zeroCheckPrompt);
+        Assert.DoesNotContain("do NOT set done to true", zeroCheckPrompt);
+    }
 }

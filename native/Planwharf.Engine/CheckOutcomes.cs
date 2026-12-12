@@ -250,6 +250,186 @@ public static class CheckOutcomes
     public static JsonObject Deserialize(string json) => Recompute(
         JsonNode.Parse(json) as JsonObject ?? throw new System.Text.Json.JsonException("Check outcomes must be an object."));
 
+    /// <summary>
+    /// Evaluates whether a derived CheckOutcomes object blocks completion.
+    /// Failed, timed-out, and did-not-run checks always block; unknown blocks whenever
+    /// requiredChecks is omitted or non-zero, runtimeChecks is non-zero, or entries is non-empty.
+    /// Truly zero-check records (requiredChecks == 0, runtimeChecks == 0, empty entries) do not block.
+    /// </summary>
+    public static bool HasUnmetRequiredChecks(JsonObject? checkOutcomes)
+    {
+        if (checkOutcomes is null) return false;
+        var effective = EffectiveOutcomes(checkOutcomes);
+        var outcome = CanonicalState(Text(effective["outcome"]));
+        if (outcome is Failed or TimedOut or DidNotRun) return true;
+        if (UnresolvedRequiredCommands(effective).Count > 0) return true;
+        if (outcome is Passed or Skipped) return false;
+
+        var entriesCount = (effective["entries"] as JsonArray)?.Count ?? 0;
+        if (entriesCount > 0) return true;
+
+        var requiredChecks = Integer(effective["requiredChecks"]);
+        if (!requiredChecks.HasValue || requiredChecks.Value != 0) return true;
+
+        var runtimeChecks = Integer(effective["runtimeChecks"]);
+        return runtimeChecks.HasValue && runtimeChecks.Value != 0;
+    }
+
+    /// <summary>
+    /// Returns unresolved required runtime command records from a CheckOutcomes aggregate.
+    /// Reported-only passes are treated as unresolved unless verified by an observed exit code.
+    /// </summary>
+    public static IReadOnlyList<JsonObject> UnresolvedRequiredCommands(JsonObject? checkOutcomes)
+    {
+        if (checkOutcomes is null) return [];
+        var effective = EffectiveOutcomes(checkOutcomes);
+        var effectiveOutcome = CanonicalState(Text(effective["outcome"]));
+        if (effective["commands"] is not JsonArray commands || commands.Count == 0) return [];
+
+        var unresolved = new List<JsonObject>();
+        foreach (var cmd in commands.OfType<JsonObject>())
+        {
+            if (IsFalse(cmd["runtime"]) || IsFalse(cmd["required"])) continue;
+            var state = CanonicalState(Text(cmd["outcome"]) ?? Text(cmd["status"]) ?? Text(cmd["state"]));
+            var provenance = Text(cmd["provenance"]);
+            var isUnresolved = state switch
+            {
+                Failed or TimedOut or DidNotRun or Unknown => true,
+                Passed => provenance == Reported || (provenance != Observed && effectiveOutcome != Passed),
+                Skipped => false,
+                _ => true
+            };
+            if (isUnresolved) unresolved.Add((JsonObject)cmd.DeepClone());
+        }
+        return unresolved;
+    }
+
+    /// <summary>
+    /// Formats a concise summary of unresolved required checks and actionable retry guidance,
+    /// or null when no required checks are unmet.
+    /// </summary>
+    public static string? FormatUnmetSummary(JsonObject? checkOutcomes)
+    {
+        if (!HasUnmetRequiredChecks(checkOutcomes)) return null;
+        var effective = EffectiveOutcomes(checkOutcomes!);
+        var unresolved = UnresolvedRequiredCommands(effective);
+        var state = EffectiveUnmetState(CanonicalState(Text(effective["outcome"])), unresolved);
+        var guidance = state switch
+        {
+            DidNotRun => "Re-run the required check(s) where the command can launch and record an observed exit code 0.",
+            TimedOut => "Re-run the timed-out check(s) until they finish with an observed exit code 0.",
+            Failed => "Fix the failing check(s) and re-run until they pass with an observed exit code 0.",
+            _ => "Run the required check(s) directly so an observed exit code 0 is recorded."
+        };
+        if (unresolved.Count == 0)
+            return $"Required checks {state} (no observed passing required checks). {guidance}";
+
+        var items = unresolved.Take(5).Select(cmd =>
+        {
+            var name = Text(cmd["command"]) ?? Text(cmd["normalizedCommand"]);
+            if (string.IsNullOrWhiteSpace(name)) name = "(unnamed check)";
+            var cmdState = CanonicalState(Text(cmd["outcome"]) ?? Text(cmd["status"]) ?? Text(cmd["state"]));
+            var label = cmdState == Passed ? "reported only, unverified" : cmdState;
+            return $"{name} ({label})";
+        });
+        var extra = unresolved.Count > 5 ? $" (+{unresolved.Count - 5} more)" : "";
+        return $"Required checks {state} ({string.Join(", ", items)}{extra}). {guidance}";
+    }
+
+    /// <summary>
+    /// Normalizes a ProjectChecks / AutonomyRunChecks result into a CheckOutcomes aggregate,
+    /// converting exitCode, timedOut, and NegativeControl signals in output into derived outcomes.
+    /// </summary>
+    public static JsonObject NormalizeCheckResult(ProjectChecks.CheckResult check) =>
+        NormalizeCheckResult(new JsonObject
+        {
+            ["label"] = check.Label,
+            ["exitCode"] = check.ExitCode,
+            ["timedOut"] = check.TimedOut,
+            ["seconds"] = check.Seconds,
+            ["output"] = check.Output
+        });
+
+    /// <summary>
+    /// Normalizes a check-run JsonObject (label/command, exitCode, timedOut, output) into a CheckOutcomes aggregate.
+    /// </summary>
+    public static JsonObject NormalizeCheckResult(JsonObject check)
+    {
+        var command = Text(check["command"]) ?? Text(check["label"]);
+        if (string.IsNullOrWhiteSpace(command)) command = "project check";
+        var exit = Integer(check["exitCode"]);
+        var timedOut = Flag(check, "timedOut");
+        var hasDeclaredState = !string.IsNullOrWhiteSpace(Text(check["status"])) || !string.IsNullOrWhiteSpace(Text(check["state"]));
+        var explicitNullExit = !exit.HasValue && check.ContainsKey("exitCode") && check["exitCode"] is null;
+        var launchFailed = Flag(check, "launchFailed") || (explicitNullExit && !timedOut && !hasDeclaredState);
+        var raw = new JsonObject
+        {
+            ["command"] = command,
+            ["provenance"] = exit.HasValue || timedOut || launchFailed ? Observed : Reported,
+            ["exitCode"] = exit,
+            ["timedOut"] = timedOut,
+            ["launchFailed"] = launchFailed,
+            ["required"] = !IsFalse(check["required"]),
+            ["runtime"] = !IsFalse(check["runtime"])
+        };
+        if (Text(check["attemptId"]) is { Length: > 0 } attemptId) raw["attemptId"] = attemptId;
+        if (Text(check["output"]) is { Length: > 0 } output) raw["output"] = output;
+        if (Text(check["status"]) is { Length: > 0 } status) raw["status"] = status;
+        if (Text(check["state"]) is { Length: > 0 } state) raw["state"] = state;
+        return Aggregate([raw]);
+    }
+
+    /// <summary>
+    /// Re-aggregates a CheckOutcomes object after excluding older failed "(worker process)" wrapper entries
+    /// for subtasks that have since completed on a newer attempt.
+    /// </summary>
+    public static JsonObject WithoutSupersededWorkerProcessEntries(JsonObject outcomes, IEnumerable<JsonObject> subTasks)
+    {
+        if (outcomes["entries"] is not JsonArray entries || entries.Count == 0)
+            return outcomes;
+        var latestCompleteAttempts = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var sub in subTasks)
+        {
+            if (!string.Equals(Text(sub["status"]), "COMPLETE", StringComparison.Ordinal)) continue;
+            var id = Text(sub["id"]) ?? "";
+            if (id.Length == 0) continue;
+            var latestAttempt = (sub["attemptIds"] as JsonArray ?? [])
+                .Select(Text)
+                .LastOrDefault(a => !string.IsNullOrEmpty(a)) ?? "";
+            if (latestAttempt.Length > 0) latestCompleteAttempts[id] = latestAttempt;
+        }
+        if (latestCompleteAttempts.Count == 0)
+            return outcomes;
+        var filtered = entries.OfType<JsonObject>().Where(entry =>
+        {
+            if (!string.Equals(Text(entry["command"]), "(worker process)", StringComparison.Ordinal)) return true;
+            var subId = Text(entry["subTaskId"]) ?? Text((entry["rawEvidence"] as JsonObject)?["subTaskId"]);
+            var attemptId = Text(entry["attemptId"]) ?? Text((entry["rawEvidence"] as JsonObject)?["attemptId"]);
+            return !(subId is { Length: > 0 }
+                && attemptId is { Length: > 0 }
+                && latestCompleteAttempts.TryGetValue(subId, out var latestAttempt)
+                && latestAttempt.Length > 0
+                && !string.Equals(latestAttempt, attemptId, StringComparison.Ordinal));
+        }).ToList();
+        return filtered.Count == entries.Count ? outcomes : Aggregate(filtered);
+    }
+
+    static JsonObject EffectiveOutcomes(JsonObject checkOutcomes) =>
+        checkOutcomes["entries"] is JsonArray entries && entries.Count > 0
+            ? Recompute(checkOutcomes)
+            : checkOutcomes;
+
+    static string EffectiveUnmetState(string outcome, IReadOnlyList<JsonObject> unresolved)
+    {
+        if (outcome is DidNotRun or TimedOut or Failed or Unknown) return outcome;
+        var states = unresolved
+            .Select(cmd => CanonicalState(Text(cmd["outcome"]) ?? Text(cmd["status"]) ?? Text(cmd["state"])))
+            .ToList();
+        foreach (var candidate in new[] { DidNotRun, TimedOut, Failed })
+            if (states.Contains(candidate, StringComparer.Ordinal)) return candidate;
+        return Unknown;
+    }
+
     static string? Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
     // Read the JSON representation so in-memory long values and their persisted form agree.
     // Strings, fractional numbers and values outside the process exit-code range are not exits.

@@ -2370,6 +2370,249 @@ public class OrchestratorLeadQuestionsTests
         Assert.Contains("Crew changed. Approve the work to start it.", crewOk.Answer);
     }
 
+    private static JsonObject CheckEvidence(
+        string command,
+        int? exitCode = null,
+        string provenance = CheckOutcomes.Observed,
+        string? status = null,
+        bool timedOut = false)
+    {
+        var obj = new JsonObject
+        {
+            ["command"] = command,
+            ["provenance"] = provenance
+        };
+        if (exitCode.HasValue) obj["exitCode"] = exitCode.Value;
+        if (status is not null) obj["status"] = status;
+        if (timedOut) obj["timedOut"] = true;
+        return obj;
+    }
+
+    [Theory]
+    [InlineData(CheckOutcomes.Failed, false)]
+    [InlineData(CheckOutcomes.Failed, true)]
+    [InlineData(CheckOutcomes.TimedOut, false)]
+    [InlineData(CheckOutcomes.TimedOut, true)]
+    [InlineData(CheckOutcomes.DidNotRun, false)]
+    [InlineData(CheckOutcomes.DidNotRun, true)]
+    [InlineData(CheckOutcomes.Unknown, false)]
+    [InlineData(CheckOutcomes.Unknown, true)]
+    public async Task AskLeadDecisionAsync_DoneTrue_BlocksGoalReachedWhenRequiredChecksUnmet(string unmetState, bool viaService)
+    {
+        var lead = MakeModel("lead-1", "Lead One", provider: "codex", cli: "gpt-6-astra");
+        var item = new OrchestratorLeadQuestions.Item(Obj("""{"project":{"id":"p1","name":"Demo"},"revisions":[{"direction":"Ship"}]}"""));
+        var effects = new List<OrchestratorLeadQuestions.LeadEffect>();
+        var adapter = new FakeLeadAdapter
+        {
+            Handler = (_, _) => ValueTask.FromResult(new OrchestratorLeadQuestions.LeadSpokenResponse("""{"done":true,"next":null,"summary":"Ready."}"""))
+        };
+
+        var (command, outcomes) = unmetState switch
+        {
+            CheckOutcomes.Failed => ("dotnet test", CheckOutcomes.Aggregate([CheckEvidence("dotnet test", exitCode: 1)])),
+            CheckOutcomes.TimedOut => ("npm test", CheckOutcomes.Aggregate([CheckEvidence("npm test", timedOut: true)])),
+            CheckOutcomes.DidNotRun => ("pytest", CheckOutcomes.Aggregate([CheckEvidence("pytest", exitCode: 127)])),
+            _ => ("vitest", CheckOutcomes.Aggregate([CheckEvidence("vitest", provenance: CheckOutcomes.Reported, status: "PASSED")]))
+        };
+
+        string? requestedProjectId = null;
+        string? requestedMegaTaskId = null;
+        var services = new OrchestratorLeadQuestions.LeadServices
+        {
+            LeadModel = () => lead,
+            OnEffect = effects.Add,
+            CheckOutcomesFor = viaService
+                ? (pid, megaId) =>
+                {
+                    requestedProjectId = pid;
+                    requestedMegaTaskId = megaId;
+                    return outcomes;
+                }
+                : null
+        };
+
+        var request = new OrchestratorLeadQuestions.LeadDecisionRequest(
+            "p1",
+            item,
+            new JsonObject(),
+            "Evaluate?",
+            [lead],
+            EvalMegaTaskId: "mt-9",
+            CheckOutcomes: viaService ? null : outcomes);
+
+        var result = await OrchestratorLeadQuestions.AskLeadDecisionAsync(request, adapter, services);
+
+        Assert.False(result.Ok);
+        Assert.Equal("CHECKS_UNMET", result.StopReason);
+        Assert.Equal("CHECKS_UNMET", result.FailureReason);
+        Assert.Equal("CHECKS_UNMET", result.Settings?["stopReason"]?.GetValue<string>());
+        Assert.NotNull(result.Decision);
+        Assert.True(result.Decision!["done"]!.GetValue<bool>());
+
+        if (viaService)
+        {
+            Assert.Equal("p1", requestedProjectId);
+            Assert.Equal("mt-9", requestedMegaTaskId);
+        }
+
+        Assert.DoesNotContain(effects, e => e.Kind == "stop_autonomy" && e.Payload["reason"]?.GetValue<string>() == "GOAL_REACHED");
+        Assert.Contains(effects, e => e.Kind == "stop_autonomy" && e.Payload["reason"]?.GetValue<string>() == "CHECKS_UNMET");
+
+        var noteTexts = effects
+            .Where(e => e.Kind == "note")
+            .Select(e => e.Payload["text"]?.GetValue<string>() ?? "")
+            .ToList();
+        Assert.Contains(noteTexts, text =>
+            text.Contains(command, StringComparison.Ordinal)
+            && text.Contains("exit code 0", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AskLeadDecisionAsync_DoneTrue_AllowsGoalReachedForPassedSkippedNullAndDocOnlyChecks()
+    {
+        var lead = MakeModel("lead-1", "Lead One", provider: "codex", cli: "gpt-6-astra");
+        var item = new OrchestratorLeadQuestions.Item(Obj("""{"project":{"id":"p1","name":"Demo"},"revisions":[]}"""));
+        var adapter = new FakeLeadAdapter
+        {
+            Handler = (_, _) => ValueTask.FromResult(new OrchestratorLeadQuestions.LeadSpokenResponse("""{"done":true,"next":null}"""))
+        };
+
+        var allowedCases = new (JsonObject? RequestOutcomes, Func<string, string?, JsonObject?>? ServiceLookup)[]
+        {
+            (CheckOutcomes.Aggregate([CheckEvidence("dotnet test", exitCode: 0)]), null),
+            (null, (_, _) => CheckOutcomes.Aggregate([CheckEvidence("dotnet test", provenance: CheckOutcomes.Reported, status: "SKIPPED")])),
+            (null, null),
+            (null, (_, _) => null),
+            (CheckOutcomes.Aggregate([]), null),
+            (Obj("""{"outcome":"unknown","requiredChecks":0,"runtimeChecks":0,"entries":[]}"""), null)
+        };
+
+        foreach (var (reqOutcomes, serviceLookup) in allowedCases)
+        {
+            var effects = new List<OrchestratorLeadQuestions.LeadEffect>();
+            var services = new OrchestratorLeadQuestions.LeadServices
+            {
+                LeadModel = () => lead,
+                OnEffect = effects.Add,
+                CheckOutcomesFor = serviceLookup
+            };
+            var result = await OrchestratorLeadQuestions.AskLeadDecisionAsync(
+                new OrchestratorLeadQuestions.LeadDecisionRequest("p1", item, new JsonObject(), "Evaluate?", [lead], "mt-1", CheckOutcomes: reqOutcomes),
+                adapter,
+                services);
+
+            Assert.True(result.Ok);
+            Assert.Equal("GOAL_REACHED", result.StopReason);
+            Assert.Null(result.FailureReason);
+            Assert.Contains(effects, e => e.Kind == "stop_autonomy" && e.Payload["reason"]?.GetValue<string>() == "GOAL_REACHED");
+        }
+    }
+
+    [Fact]
+    public async Task AskLeadDecisionAsync_CheckOutcomesPrecedenceTamperedEntriesSyntheticUnknownAndDoneFalse()
+    {
+        var lead = MakeModel("lead-1", "Lead One", provider: "codex", cli: "gpt-6-astra");
+        var item = new OrchestratorLeadQuestions.Item(Obj("""{"project":{"id":"p1","name":"Demo"},"revisions":[]}"""));
+        var effects = new List<OrchestratorLeadQuestions.LeadEffect>();
+        var adapter = new FakeLeadAdapter
+        {
+            Handler = (_, _) => ValueTask.FromResult(new OrchestratorLeadQuestions.LeadSpokenResponse("""{"done":true,"next":null}"""))
+        };
+
+        // 1. request.CheckOutcomes takes precedence over services.CheckOutcomesFor.
+        var serviceInvoked = false;
+        var services = new OrchestratorLeadQuestions.LeadServices
+        {
+            LeadModel = () => lead,
+            OnEffect = effects.Add,
+            CheckOutcomesFor = (_, _) =>
+            {
+                serviceInvoked = true;
+                return CheckOutcomes.Aggregate([CheckEvidence("dotnet test", exitCode: 1)]);
+            }
+        };
+        var precedenceResult = await OrchestratorLeadQuestions.AskLeadDecisionAsync(
+            new OrchestratorLeadQuestions.LeadDecisionRequest(
+                "p1",
+                item,
+                new JsonObject(),
+                "Evaluate?",
+                [lead],
+                "mt-2",
+                CheckOutcomes: CheckOutcomes.Aggregate([CheckEvidence("dotnet test", exitCode: 0)])),
+            adapter,
+            services);
+        Assert.True(precedenceResult.Ok);
+        Assert.Equal("GOAL_REACHED", precedenceResult.StopReason);
+        Assert.False(serviceInvoked);
+
+        // 2. Tampered rollup claiming "passed" while raw entries contain only a reported check is blocked.
+        effects.Clear();
+        var tampered = CheckOutcomes.Aggregate([CheckEvidence("cargo test", provenance: CheckOutcomes.Reported, status: "PASSED")]);
+        tampered["outcome"] = CheckOutcomes.Passed;
+        var tamperedResult = await OrchestratorLeadQuestions.AskLeadDecisionAsync(
+            new OrchestratorLeadQuestions.LeadDecisionRequest("p1", item, new JsonObject(), "Evaluate?", [lead], CheckOutcomes: tampered),
+            adapter,
+            new OrchestratorLeadQuestions.LeadServices { LeadModel = () => lead, OnEffect = effects.Add });
+        Assert.False(tamperedResult.Ok);
+        Assert.Equal("CHECKS_UNMET", tamperedResult.StopReason);
+        Assert.Contains(effects, e => e.Kind == "note" && (e.Payload["text"]?.GetValue<string>() ?? "").Contains("cargo test", StringComparison.Ordinal));
+
+        // 3. Synthetic unknown with requiredChecks > 0 (and empty commands) blocks GOAL_REACHED.
+        effects.Clear();
+        var syntheticUnknown = Obj("""{"outcome":"unknown","requiredChecks":2,"runtimeChecks":2,"entries":[]}""");
+        var syntheticResult = await OrchestratorLeadQuestions.AskLeadDecisionAsync(
+            new OrchestratorLeadQuestions.LeadDecisionRequest("p1", item, new JsonObject(), "Evaluate?", [lead], CheckOutcomes: syntheticUnknown),
+            adapter,
+            new OrchestratorLeadQuestions.LeadServices { LeadModel = () => lead, OnEffect = effects.Add });
+        Assert.False(syntheticResult.Ok);
+        Assert.Equal("CHECKS_UNMET", syntheticResult.StopReason);
+        Assert.Contains(effects, e => e.Kind == "note" && (e.Payload["text"]?.GetValue<string>() ?? "").Contains("unknown", StringComparison.OrdinalIgnoreCase));
+
+        // 4. done=false with next prepares follow-up work instead of blocking with CHECKS_UNMET.
+        effects.Clear();
+        var preparedCount = 0;
+        adapter.Handler = (_, _) => ValueTask.FromResult(new OrchestratorLeadQuestions.LeadSpokenResponse("""{"done":false,"next":"Fix failing test"}"""));
+        var nextResult = await OrchestratorLeadQuestions.AskLeadDecisionAsync(
+            new OrchestratorLeadQuestions.LeadDecisionRequest(
+                "p1",
+                item,
+                new JsonObject(),
+                "Evaluate?",
+                [lead],
+                CheckOutcomes: CheckOutcomes.Aggregate([CheckEvidence("dotnet test", exitCode: 1)])),
+            adapter,
+            new OrchestratorLeadQuestions.LeadServices
+            {
+                LeadModel = () => lead,
+                OnEffect = effects.Add,
+                PrepareTaskWithContext = (_, _) => { preparedCount++; return ValueTask.FromResult(Obj("""{"ok":true}""")); }
+            });
+        Assert.True(nextResult.Ok);
+        Assert.Null(nextResult.StopReason);
+        Assert.Equal(1, preparedCount);
+
+        // 5. Convenience overload honors services.CheckOutcomesFor.
+        effects.Clear();
+        adapter.Handler = (_, _) => ValueTask.FromResult(new OrchestratorLeadQuestions.LeadSpokenResponse("""{"done":true,"next":null}"""));
+        var overloadResult = await OrchestratorLeadQuestions.AskLeadDecisionAsync(
+            "p1",
+            item,
+            new JsonObject(),
+            "Evaluate?",
+            adapter,
+            [lead],
+            new OrchestratorLeadQuestions.LeadServices
+            {
+                LeadModel = () => lead,
+                OnEffect = effects.Add,
+                CheckOutcomesFor = (_, _) => CheckOutcomes.Aggregate([CheckEvidence("npm test", exitCode: 1)])
+            },
+            "mt-overload");
+        Assert.False(overloadResult.Ok);
+        Assert.Equal("CHECKS_UNMET", overloadResult.StopReason);
+    }
+
     // Composition-root cases deferred to Job 52 (Orchestrator.cs / server integration):
     // - HTTP routes (/api/orchestrator, /api/orchestrator/ask, /api/orchestrator/ask/cancel, /api/orchestrator/lead, /api/orchestrator/research/*).
     // - Durable orchestrator.json persistence (store.asks mutations, briefingBaselines, atomic persist/renameWithRetry, restart recovery).
