@@ -960,6 +960,9 @@ public sealed partial class Orchestrator
                     if (Truthy(record["chainPaused"]) || !ReferenceEquals(settings, Store["autonomy"]?[projectId])
                         || !Truthy(settings["enabled"])
                         || (Truthy(settings["stopReason"]) && Text(settings["stopReason"]) != "GOAL_PART_BUILT")) return false;
+                    // Job 75a: the next part waits for the project's tools like any other approval.
+                    if (!(await CheckProjectPrerequisitesAsync(projectId, fresh.Item.Folder, cancellationToken, reuseRecent: true).ConfigureAwait(false)).Ready)
+                        return false;
                     Bridge.Approve(projectId, target, JsonValue.Create("autonomy-setting"));
                 }
                 else

@@ -182,6 +182,19 @@ public sealed partial class Orchestrator
                 (task.Id == Text(pending["wholeSourceTaskId"]) || task.Id == Text(pending["wholeTaskId"]))) == true)
             return;
         var itemJson = AutonomyItemJson(item);
+        var approveStep = Text(step["type"]) == "approve";
+        var approveTask = approveStep ? item.Tasks?.FirstOrDefault(task => task.Status == "running") : null;
+        var approveMega = approveStep && approveTask?.ExecutionVersion == 2 ? Bridge.Find(projectId, approveTask.Id) : null;
+        var researchApproval = approveStep
+            && (Text(approveTask?.Raw?["kind"]) == "research"
+                || approveMega?["detached"]?.GetValueKind() == System.Text.Json.JsonValueKind.True);
+        if ((Text(step["type"]) == "start" || (approveStep && !researchApproval))
+            && !(await CheckProjectPrerequisitesAsync(projectId, item.Folder, cancellationToken, reuseRecent: true).ConfigureAwait(false)).Ready)
+        {
+            // Job 75a: missing or unknown tools hold autonomy without spending a start or an approval; the
+            // proposal stays as it is, and the next tick after Check again goes on by itself.
+            return;
+        }
         if (Text(step["type"]) == "start")
         {
             settings["started"] = true;
@@ -239,6 +252,14 @@ public sealed partial class Orchestrator
             else settings["failed"] = 0;
             // After a split (74b) the target is part 1's proposal, not the cancelled one the step named.
             var megaTaskId = target;
+            if (!await AutonomyPlanByLeadAsync(projectId, itemJson, megaTaskId, cancellationToken).ConfigureAwait(false))
+                await AutonomyAssignByLeadAsync(projectId, itemJson, megaTaskId, cancellationToken).ConfigureAwait(false);
+            if (!researchApproval
+                && !(await CheckProjectPrerequisitesAsync(projectId, item.Folder, cancellationToken, reuseRecent: true).ConfigureAwait(false)).Ready)
+            {
+                // Job 75a: a tool removed while the lead was planning still holds approval and keeps the proposal.
+                return;
+            }
             if (!failed)
             {
                 var approved = settings["approved"] as JsonArray ?? new JsonArray();
@@ -247,8 +268,6 @@ public sealed partial class Orchestrator
                 settings["approved"] = approved;
             }
             Persist();
-            if (!await AutonomyPlanByLeadAsync(projectId, itemJson, megaTaskId, cancellationToken).ConfigureAwait(false))
-                await AutonomyAssignByLeadAsync(projectId, itemJson, megaTaskId, cancellationToken).ConfigureAwait(false);
             JsonObject? approveResult;
             try { approveResult = Bridge.Approve(projectId, megaTaskId, JsonValue.Create("autonomy-setting")); }
             catch (Exception ex) { AutonomyStop(projectId, settings, "APPROVAL_REFUSED: " + ex.Message); return; }

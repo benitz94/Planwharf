@@ -1103,6 +1103,9 @@ public static partial class EngineRoutes
                 copy["goalSize"] = goalSize.DeepClone();
             if (storedRow?["goalSplit"] is JsonObject goalSplit)
                 copy["goalSplit"] = goalSplit.DeepClone();
+            // Job 75a: the last tool check that stopped the work, for the missing-tools block.
+            if (storedRow?["prerequisites"] is JsonObject prerequisites)
+                copy["prerequisites"] = prerequisites.DeepClone();
             copy["progressAt"] = storedRow?["progressAt"]?.DeepClone();
             copy["tried"] = storedRow?["tried"] is JsonArray triedArr ? triedArr.DeepClone() : new JsonArray();
 

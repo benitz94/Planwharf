@@ -30,6 +30,23 @@ public static partial class EngineRoutes
         table["POST /api/grill-start"] = GrillStartRoute;
         table["POST /api/orchestrator/grill"] = OrchestratorGrillRoute;
         table["POST /api/orchestrator/start"] = OrchestratorStartRoute;
+        table["POST /api/orchestrator/prerequisites/check"] = PrerequisitesCheckRoute;
+    }
+
+    // Job 75a "Check again": checks the project's tools now and records the result. It never starts,
+    // approves or resumes work; the owner presses the pending Start or Approve again.
+    static async Task<EngineReply> PrerequisitesCheckRoute(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken ct)
+    {
+        var input = RequireObject(ReadJson(request));
+        if (!IsString(input["projectId"], out var projectId) || string.IsNullOrWhiteSpace(projectId) || !OnlyKeys(input, "projectId"))
+            throw new RouteFailure(400, "Invalid data.");
+        var result = await services.InWriteQueueAsync(
+            () => services.Orchestrator.CheckPrerequisitesAgainAsync(projectId, ct), ct).ConfigureAwait(false);
+        if (result["ok"]?.GetValue<bool>() != true) throw new RouteFailure(400, ReasonOr(result, "Invalid data."));
+        var snapshot = await services.Orchestrator.SnapshotAsync(projectId, ct).ConfigureAwait(false);
+        var body = (JsonObject)result.DeepClone();
+        body["snapshot"] = BuildOrderedSnapshot(snapshot, services);
+        return Ok(body);
     }
 
     static async Task<EngineReply> GetPlan(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken ct)

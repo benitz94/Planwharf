@@ -139,6 +139,9 @@ public sealed record OrchestratorOptions
     public Func<int, bool>? IsProcessAlive { get; init; }
     public Func<int, bool>? KillWorker { get; init; }
     public Func<JsonObject, JsonObject>? SpawnWorker { get; init; }
+    // Job 75a: the project tool check before any worker starts. Null runs the real check
+    // (manifests in the linked folder, bounded version probes); tests inject a fake.
+    public Func<string?, CancellationToken, Task<ProjectPrerequisiteReport>>? CheckPrerequisites { get; init; }
     public Func<string, IReadOnlyList<string>, JsonObject?, Task<JsonObject>>? RunCommand { get; init; }
     // The lead model adapter and the calls in flight.
     public OrchestratorLeadQuestions.ILeadModelAdapter? AskModel { get; init; }
@@ -349,6 +352,7 @@ public sealed partial class Orchestrator
             // leadId: () => leadModel()?.id || null
             LeadId = () => LeadModel() is JsonObject lead && Text(lead["id"]) is { Length: > 0 } id ? id : null,
             SpawnWorker = _options.SpawnWorker,
+            PrerequisiteBlock = (projectId, folder) => PrerequisiteBlockForDispatch(projectId, folder),
             IsProcessAlive = options.IsProcessAlive,
             KillWorker = options.KillWorker,
             IsAutoDecide = (projectId, item) => IsAutoDecide(projectId, item?["project"] as JsonObject),

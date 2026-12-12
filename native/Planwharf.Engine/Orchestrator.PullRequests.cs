@@ -417,6 +417,15 @@ public sealed partial class Orchestrator
                 return;
             }
 
+            // Job 75a: the fix builds and tests the pull request's own worktree; its tools must be there first.
+            var tools = await RunPrerequisiteCheckAsync(worktree, CancellationToken.None).ConfigureAwait(false);
+            if (!tools.Ready)
+            {
+                keepLocal = true;
+                Done("PR_FIX_FAILED", $"Pull request #{number} was not fixed: " + ProjectPrerequisites.Message(tools));
+                return;
+            }
+
             var tried = new HashSet<string>(StringComparer.Ordinal);
             JsonObject? model = null;
             JsonObject? info = null;
