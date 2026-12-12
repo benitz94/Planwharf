@@ -15,6 +15,9 @@ jobs itself, one at a time, in the order below; each one is reviewed before it i
 3. If the folder has uncommitted changes, stop and tell the owner which files: do not start.
 4. Create the job's branch (its name is in the list) from the refreshed `origin/main`, whatever branch
    the folder is on: `git fetch origin`, then `git switch -c <branch> origin/main`.
+   **Except for a part of a split goal:** when Planwharf has already put the folder on a part branch
+   (`planwharf/...-part-N`) for this work, stay on that branch and commit there. Planwharf marks the part
+   built only from a commit on its own branch; on another branch the chain stops with `GOAL_PART_NOT_BUILT`.
 5. **A job with a sheet:** plan it as its sheet says (the sheets are in `native/porting/jobs/` and in
    the sections at the end of this file): build, then a verification by another available
    model (of another company when one is free: a preference, not a requirement).
