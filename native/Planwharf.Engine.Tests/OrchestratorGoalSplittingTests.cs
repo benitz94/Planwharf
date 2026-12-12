@@ -973,6 +973,31 @@ public sealed class OrchestratorGoalSplittingTests
     }
 
     [Fact]
+    public async Task The_leads_new_proposal_finishes_a_part_that_stopped_without_a_second_split()
+    {
+        // Owner, 12 December 2026: job 75 part 1 stopped on a blocked worker; the lead proposed to finish it with one
+        // worker, and Approve answered only "This goal was already split", forever.
+        using var f = new Fixture(canSplit: true);
+        await SplitByApprovalAsync(f);
+        f.Complete(f.Spawned[0], "BLOCKED");
+        await f.Root.TickAsync("a");
+        await f.Root.TickAsync("a");
+        var spawned = f.Spawned.Count;
+        f.Projects["a"] = ("Build a page", Fixture.Job("job-finish"));
+        await f.Root.TickAsync("a");
+        var finish = Text(f.Root.Bridge.Find("a", "job-finish")?["id"]);
+
+        var started = await f.Root.ApproveAsync("a", finish);
+
+        Assert.True(started.Ok, started.Reason);
+        Assert.Equal(spawned + 1, f.Spawned.Count);
+        Assert.Single(f.Lead.SizeCalls);
+        Assert.Single(f.Prepared);
+        Assert.Equal("job-finish", Text(f.Split()?["partTaskId"]));
+        Assert.Equal(finish, Text(f.Split()?["replacementMegaTaskId"]));
+    }
+
+    [Fact]
     public async Task Splitting_one_project_leaves_another_untouched()
     {
         using var f = new Fixture(canSplit: true, projects: ["a", "b"]);
