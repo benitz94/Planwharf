@@ -704,4 +704,314 @@ public sealed class PhoneTests
         Assert.Single(sentMessages);
         Assert.Contains("This chat memory is clear. Commands are unchanged.", sentMessages[0]);
     }
+
+    [Fact]
+    public async Task Split_chain_alerts_deliver_once_to_telegram_and_ntfy_without_startup_replay()
+    {
+        using var store = new TempStore();
+        Phone.SavePhoneSettings(store.Path, new JsonObject
+        {
+            ["telegram"] = new JsonObject { ["enabled"] = true, ["pairedChatId"] = "owner-chat" },
+            ["ntfy"] = new JsonObject { ["enabled"] = true, ["topic"] = "alerts" }
+        }, newToken: "fake-token");
+
+        var sentNtfy = new List<string>();
+        var sentTelegram = new List<string>();
+        Task<HttpResponseMessage> FakeHttp(HttpRequestMessage req, CancellationToken ct)
+        {
+            var body = req.Content?.ReadAsStringAsync(ct).GetAwaiter().GetResult() ?? "";
+            if (req.RequestUri!.AbsolutePath.Contains("sendMessage"))
+            {
+                var node = JsonNode.Parse(body)!;
+                sentTelegram.Add(node["text"]!.GetValue<string>());
+            }
+            else if (req.RequestUri.Host == "ntfy.sh")
+            {
+                sentNtfy.Add(body);
+            }
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"ok":true,"result":{}}""", System.Text.Encoding.UTF8, "application/json")
+            });
+        }
+
+        var project = new JsonObject
+        {
+            ["id"] = "proj-split",
+            ["name"] = "Harbor Split",
+            ["status"] = "complete",
+            ["goal"] = "Split big feature",
+            ["goalSplit"] = new JsonObject
+            {
+                ["chainAlert"] = new JsonObject
+                {
+                    ["key"] = "baseline-key",
+                    ["type"] = "started",
+                    ["text"] = "Old startup alert that must not replay.",
+                    ["done"] = false
+                }
+            }
+        };
+        var snapshot = new JsonObject { ["projects"] = new JsonArray { project } };
+
+        var notifier = Phone.CreatePhoneNotifier(new PhoneNotifierOptions
+        {
+            StoreDir = store.Path,
+            Fetch = FakeHttp,
+            GetSnapshot = () => Task.FromResult<JsonObject?>(snapshot.DeepClone()!.AsObject())
+        });
+
+        // 1. Startup baseline records existing chainAlert key without replaying it.
+        await notifier.CheckTransitionsAsync();
+        await notifier.CheckTransitionsAsync();
+        Assert.Empty(sentTelegram);
+        Assert.Empty(sentNtfy);
+
+        // 2. Continuation alert + status transition -> delivers once without duplicate AlertForStatus alert.
+        project["status"] = "watching";
+        project["goalSplit"]!["chainAlert"] = new JsonObject
+        {
+            ["key"] = "part-started:g-1-p2",
+            ["type"] = "started",
+            ["text"] = "Part 1 of 3 was merged: Planwharf started part 2, Build UI.",
+            ["done"] = false
+        };
+        await notifier.CheckTransitionsAsync();
+        Assert.Single(sentTelegram);
+        Assert.Single(sentNtfy);
+        Assert.Contains("Started ▶️", sentTelegram[0]);
+        Assert.Contains("Part 1 of 3 was merged: Planwharf started part 2, Build UI.", sentTelegram[0]);
+        Assert.Contains("Status: Started ▶️", sentNtfy[0]);
+        Assert.Contains("Part 1 of 3 was merged: Planwharf started part 2, Build UI.", sentNtfy[0]);
+
+        // Repeated poll with same key sends nothing.
+        sentTelegram.Clear();
+        sentNtfy.Clear();
+        await notifier.CheckTransitionsAsync();
+        Assert.Empty(sentTelegram);
+        Assert.Empty(sentNtfy);
+
+        // 3. Chain paused alert -> needs_owner delivered once without duplicate generic alert.
+        project["status"] = "waiting_on_you";
+        project["goalSplit"]!["chainAlert"] = new JsonObject
+        {
+            ["key"] = "pr-closed:g-1-p2",
+            ["type"] = "needs_owner",
+            ["text"] = "Pull request for part 2 was closed without merging.",
+            ["done"] = false
+        };
+        await notifier.CheckTransitionsAsync();
+        Assert.Single(sentTelegram);
+        Assert.Single(sentNtfy);
+        Assert.Contains("Needs your attention 🔔", sentTelegram[0]);
+        Assert.Contains("Pull request for part 2 was closed without merging.", sentTelegram[0]);
+        Assert.Contains("Status: Needs your attention 🔔", sentNtfy[0]);
+        Assert.Contains("Pull request for part 2 was closed without merging.", sentNtfy[0]);
+
+        // 4. All parts merged alert -> done delivered once without duplicate generic alert.
+        sentTelegram.Clear();
+        sentNtfy.Clear();
+        project["status"] = "complete";
+        project["goalSplit"]!["chainAlert"] = new JsonObject
+        {
+            ["key"] = "goal-merged:g-1",
+            ["type"] = "done",
+            ["text"] = "All 3 parts merged.",
+            ["done"] = true
+        };
+        await notifier.CheckTransitionsAsync();
+        Assert.Single(sentTelegram);
+        Assert.Single(sentNtfy);
+        Assert.Contains("Done ✅", sentTelegram[0]);
+        Assert.Contains("All 3 parts merged.", sentTelegram[0]);
+        Assert.Contains("Status: Done ✅", sentNtfy[0]);
+        Assert.Contains("All 3 parts merged.", sentNtfy[0]);
+    }
+
+    [Fact]
+    public async Task Split_chain_alert_is_not_replayed_after_restart()
+    {
+        using var store = new TempStore();
+        Phone.SavePhoneSettings(store.Path, new JsonObject
+        {
+            ["ntfy"] = new JsonObject { ["enabled"] = true, ["topic"] = "alerts" }
+        }, newToken: "fake-token");
+        var sent = 0;
+        Task<HttpResponseMessage> FakeHttp(HttpRequestMessage req, CancellationToken ct)
+        {
+            if (req.RequestUri!.Host == "ntfy.sh") sent++;
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"ok":true,"result":{}}""", System.Text.Encoding.UTF8, "application/json")
+            });
+        }
+        var project = new JsonObject
+        {
+            ["id"] = "proj-r",
+            ["name"] = "Restart",
+            ["status"] = "watching",
+            ["goalSplit"] = new JsonObject { ["chainAlert"] = new JsonObject { ["key"] = "part-started:p2", ["type"] = "started", ["text"] = "Part 1 of 2 was merged.", ["done"] = false } }
+        };
+        PhoneNotifier Make() => Phone.CreatePhoneNotifier(new PhoneNotifierOptions
+        {
+            StoreDir = store.Path,
+            Fetch = FakeHttp,
+            GetSnapshot = () => Task.FromResult<JsonObject?>(new JsonObject { ["projects"] = new JsonArray { project.DeepClone() } })
+        });
+        var first = Make();
+        await first.CheckTransitionsAsync();
+        await first.CheckTransitionsAsync();
+        var second = Make(); // simulated restart
+        await second.CheckTransitionsAsync();
+        await second.CheckTransitionsAsync();
+        Assert.Equal(0, sent);
+        project["goalSplit"]!["chainAlert"] = new JsonObject { ["key"] = "part-started:p3", ["type"] = "started", ["text"] = "Part 2 of 3 was merged.", ["done"] = false };
+        await second.CheckTransitionsAsync();
+        await second.CheckTransitionsAsync();
+        Assert.Equal(1, sent);
+    }
+
+    [Fact]
+    public async Task Split_chain_alerts_handle_stopped_paused_text_changes_and_multi_part_progression()
+    {
+        using var store = new TempStore();
+        Phone.SavePhoneSettings(store.Path, new JsonObject
+        {
+            ["telegram"] = new JsonObject { ["enabled"] = true, ["pairedChatId"] = "owner-chat" },
+            ["ntfy"] = new JsonObject { ["enabled"] = true, ["topic"] = "alerts" }
+        }, newToken: "fake-token");
+
+        var sentTelegram = new List<string>();
+        var sentNtfy = new List<string>();
+        Task<HttpResponseMessage> FakeHttp(HttpRequestMessage req, CancellationToken ct)
+        {
+            var body = req.Content?.ReadAsStringAsync(ct).GetAwaiter().GetResult() ?? "";
+            if (req.RequestUri!.AbsolutePath.Contains("sendMessage"))
+                sentTelegram.Add(JsonNode.Parse(body)!["text"]!.GetValue<string>());
+            else if (req.RequestUri.Host == "ntfy.sh")
+                sentNtfy.Add(body);
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"ok":true,"result":{}}""", System.Text.Encoding.UTF8, "application/json")
+            });
+        }
+
+        var project = new JsonObject
+        {
+            ["id"] = "proj-multi",
+            ["name"] = "Harbor Multi",
+            ["status"] = "watching",
+            ["goal"] = "Large multi-part goal"
+        };
+
+        PhoneNotifier Make() => Phone.CreatePhoneNotifier(new PhoneNotifierOptions
+        {
+            StoreDir = store.Path,
+            Fetch = FakeHttp,
+            GetSnapshot = () => Task.FromResult<JsonObject?>(new JsonObject { ["projects"] = new JsonArray { project.DeepClone() } })
+        });
+
+        var notifier = Make();
+        await notifier.CheckTransitionsAsync(); // baseline with no chainAlert
+
+        // 1. Part 1 merged -> Part 2 started
+        project["goalSplit"] = new JsonObject
+        {
+            ["chainAlert"] = new JsonObject
+            {
+                ["key"] = "part-started:g-2-p2",
+                ["type"] = "started",
+                ["text"] = "Part 1 of 3 was merged: Planwharf started part 2, Engine.",
+                ["done"] = false
+            }
+        };
+        await notifier.CheckTransitionsAsync();
+        Assert.Single(sentTelegram);
+        Assert.Single(sentNtfy);
+        Assert.Contains("Started ▶️", sentTelegram[0]);
+        Assert.Contains("Part 1 of 3 was merged: Planwharf started part 2, Engine.", sentNtfy[0]);
+
+        // 2. Same key with changed text -> delivers updated text once, then deduplicates
+        sentTelegram.Clear();
+        sentNtfy.Clear();
+        project["goalSplit"]!["chainAlert"] = new JsonObject
+        {
+            ["key"] = "part-started:g-2-p2",
+            ["type"] = "started",
+            ["text"] = "Part 1 of 3 was merged: Planwharf started part 2, Engine core.",
+            ["done"] = false
+        };
+        await notifier.CheckTransitionsAsync();
+        await notifier.CheckTransitionsAsync();
+        Assert.Single(sentTelegram);
+        Assert.Single(sentNtfy);
+        Assert.Contains("Engine core.", sentTelegram[0]);
+
+        // 3. Paused / stopped alert with status transition -> maps paused to stopped without duplicate status alert
+        sentTelegram.Clear();
+        sentNtfy.Clear();
+        project["status"] = "checkpointed";
+        project["goalSplit"]!["chainAlert"] = new JsonObject
+        {
+            ["key"] = "part-paused:g-2-p2:OWNER_STOPPED",
+            ["type"] = "paused",
+            ["text"] = "Chain paused after owner stop.",
+            ["done"] = false
+        };
+        await notifier.CheckTransitionsAsync();
+        await notifier.CheckTransitionsAsync();
+        Assert.Single(sentTelegram);
+        Assert.Single(sentNtfy);
+        Assert.Contains("Stopped ⏹", sentTelegram[0]);
+        Assert.Contains("Chain paused after owner stop.", sentTelegram[0]);
+        Assert.Contains("Status: Stopped ⏹", sentNtfy[0]);
+        Assert.Contains("Chain paused after owner stop.", sentNtfy[0]);
+
+        // 4. Restart while paused does not replay the paused alert
+        sentTelegram.Clear();
+        sentNtfy.Clear();
+        var restarted = Make();
+        await restarted.CheckTransitionsAsync();
+        await restarted.CheckTransitionsAsync();
+        Assert.Empty(sentTelegram);
+        Assert.Empty(sentNtfy);
+
+        // 5. Multi-part progression resumes: part 3 started (done=false fallback), then all parts merged (done=true fallback)
+        project["status"] = "watching";
+        project["goalSplit"]!["chainAlert"] = new JsonObject
+        {
+            ["key"] = "part-started:g-2-p3",
+            ["text"] = "Part 2 of 3 was merged: Planwharf started part 3, UI.",
+            ["done"] = false
+        };
+        await restarted.CheckTransitionsAsync();
+        Assert.Single(sentTelegram);
+        Assert.Single(sentNtfy);
+        Assert.Contains("Started ▶️", sentTelegram[0]);
+        Assert.Contains("Part 2 of 3 was merged: Planwharf started part 3, UI.", sentNtfy[0]);
+
+        sentTelegram.Clear();
+        sentNtfy.Clear();
+        project["status"] = "complete";
+        project["goalSplit"]!["chainAlert"] = new JsonObject
+        {
+            ["key"] = "goal-merged:g-2",
+            ["text"] = "All 3 parts merged.",
+            ["done"] = true
+        };
+        await restarted.CheckTransitionsAsync();
+        Assert.Single(sentTelegram);
+        Assert.Single(sentNtfy);
+        Assert.Contains("Done ✅", sentTelegram[0]);
+        Assert.Contains("All 3 parts merged.", sentNtfy[0]);
+
+        // 6. Later status transition without a new chainAlert still sends normal status alert
+        sentTelegram.Clear();
+        sentNtfy.Clear();
+        project["status"] = "failed";
+        await restarted.CheckTransitionsAsync();
+        Assert.Single(sentTelegram);
+        Assert.Single(sentNtfy);
+        Assert.Contains("Failed ❌", sentTelegram[0]);
+    }
 }

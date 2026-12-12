@@ -10,14 +10,15 @@ public sealed record AlertOptions(bool Notification = true, bool Flash = true, b
     static bool Flag(JsonNode? node) => node is not JsonValue v || !v.TryGetValue<bool>(out var flag) || flag;
 }
 
-public sealed record WorkAlert(string Goal, bool Done, AlertOptions Options)
+public sealed record WorkAlert(string Goal, bool Done, AlertOptions Options, string? CustomMessage = null)
 {
-    public string Message => $"{Goal} {(Done ? Strings.T("is done") : Strings.T("needs you"))}";
+    public string Message => !string.IsNullOrEmpty(CustomMessage) ? CustomMessage : $"{Goal} {(Done ? Strings.T("is done") : Strings.T("needs you"))}";
 }
 
 public static class WorkAlerts
 {
     static string S(JsonNode? node) => node is JsonValue v && v.TryGetValue<string>(out var text) ? text : "";
+    static bool B(JsonNode? node) => node is JsonValue v && v.TryGetValue<bool>(out var flag) && flag;
 
     // Compare whole works, never steps. The first snapshot establishes a baseline without replaying old work.
     public static IReadOnlyList<WorkAlert> Decide(JsonNode? previous, JsonNode current, AlertOptions options)
@@ -29,12 +30,25 @@ public static class WorkAlerts
             var id = S(row["id"]);
             var old = (previous["projects"] as JsonArray ?? []).OfType<JsonObject>().FirstOrDefault(p => S(p["id"]) == id);
             if (old == null) continue;
-            var outcome = Outcome(current, row);
-            if (outcome.Length == 0) continue;
-            if (S(old["megaTask"]?["id"]) == S(row["megaTask"]?["id"]) && Outcome(previous, old) == outcome) continue;
             var goal = S(row["megaTask"]?["title"]);
             if (goal.Length == 0) goal = S(row["goal"]);
             if (goal.Length == 0) goal = S(row["name"]);
+            if (row["goalSplit"]?["chainAlert"] is JsonObject chainAlert)
+            {
+                var key = S(chainAlert["key"]);
+                var text = S(chainAlert["text"]);
+                var oldChainAlert = old["goalSplit"]?["chainAlert"] as JsonObject;
+                if (!string.IsNullOrWhiteSpace(key) && !string.IsNullOrWhiteSpace(text)
+                    && (key != S(oldChainAlert?["key"]) || text != S(oldChainAlert?["text"])))
+                {
+                    var done = chainAlert["done"] is JsonValue ? B(chainAlert["done"]) : S(chainAlert["type"]).Equals("done", StringComparison.OrdinalIgnoreCase);
+                    alerts.Add(new WorkAlert(goal, done, options, CustomMessage: text));
+                    continue;
+                }
+            }
+            var outcome = Outcome(current, row);
+            if (outcome.Length == 0) continue;
+            if (S(old["megaTask"]?["id"]) == S(row["megaTask"]?["id"]) && Outcome(previous, old) == outcome) continue;
             alerts.Add(new WorkAlert(goal, outcome == "done", options));
         }
         return alerts;

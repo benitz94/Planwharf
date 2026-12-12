@@ -233,9 +233,24 @@ public sealed partial class Orchestrator
             return new(false, "The explicit checkpoint does not belong to this legacy job.");
         try
         {
+            GoalSplitTrackIfComplete(projectId);
+            if (GoalSplitRecord(projectId) is { } chain && Truthy(chain["chainPaused"])
+                && (Text(chain["stage"]) is "built" or "merged" or "preparing" or "prepared" or "tasked"
+                    || Text(chain["stage"]) == "proposed"
+                    && Text(Bridge.Target(projectId, Text(chain["replacementMegaTaskId"]))["status"]) == "READY_FOR_APPROVAL"))
+            {
+                if (Text(request?["megaTaskId"]) is { Length: > 0 } requested && requested != Text(chain["replacementMegaTaskId"]))
+                    return new(false, "MegaTask does not belong to the current job.");
+                if (request?["checkpointId"] is not null)
+                    return new(false, "The explicit checkpoint does not belong to this legacy job.");
+                GoalSplitUnpause(projectId);
+                await GoalSplitContinueProjectAsync(projectId, cancellationToken).ConfigureAwait(false);
+                return new(true, Snapshot: await SnapshotAsync(projectId, cancellationToken).ConfigureAwait(false));
+            }
             var result = Bridge.Resume(CoreItemJson(item), CoreTaskJson(job), request ?? new JsonObject());
             if (result["ok"]?.GetValue<bool>() != true)
                 return new(false, Text(result["reason"]), Details: result);
+            GoalSplitUnpause(projectId);
             return new(true, Snapshot: await TickAsync(projectId, cancellationToken).ConfigureAwait(false),
                 MegaTaskId: Text(result["megaTaskId"]), Details: result);
         }
@@ -371,6 +386,13 @@ public sealed partial class Orchestrator
             return new(false, "The legacy job has no matching MegaTask stop target.");
         try
         {
+            GoalSplitTrackIfComplete(projectId);
+            if (GoalSplitRecord(projectId) is { } chain && Text(chain["stage"]) is "built" or "merged" or "preparing" or "prepared" or "tasked"
+                && (string.IsNullOrEmpty(megaTaskId) || megaTaskId == Text(chain["replacementMegaTaskId"])))
+            {
+                GoalSplitPause(projectId, "OWNER_STOPPED", "The owner stopped the split chain. Continue when ready.");
+                return new(true, Snapshot: await SnapshotAsync(projectId, cancellationToken).ConfigureAwait(false));
+            }
             if (job.ExecutionVersion == 2)
                 Bridge.Stop(CoreItemJson(item), CoreTaskJson(job), megaTaskId ?? Text(row["megaTaskId"]));
             else
@@ -381,6 +403,7 @@ public sealed partial class Orchestrator
                 CoreApplyCheckpoint(item, job, facts, "stop");
                 Persist();
             }
+            GoalSplitPause(projectId, "OWNER_STOPPED", "The owner stopped the split chain. Continue when ready.");
             return new(true, Snapshot: await TickAsync(projectId, cancellationToken).ConfigureAwait(false));
         }
         catch (Exception error) when (error is InvalidOperationException or ArgumentException or IOException)
@@ -394,7 +417,15 @@ public sealed partial class Orchestrator
         if (item is null || job?.ExecutionVersion != 2) return new(false, "No running MegaTask on this project.");
         try
         {
+            GoalSplitTrackIfComplete(projectId);
+            if (GoalSplitRecord(projectId) is { } chain && Text(chain["stage"]) is "built" or "merged" or "preparing" or "prepared" or "tasked"
+                && (string.IsNullOrEmpty(megaTaskId) || megaTaskId == Text(chain["replacementMegaTaskId"])))
+            {
+                GoalSplitPause(projectId, "OWNER_STOPPED", "The owner stopped the split chain. Continue when ready.");
+                return new(true, Snapshot: await SnapshotAsync(projectId, cancellationToken).ConfigureAwait(false));
+            }
             Bridge.Stop(CoreItemJson(item), CoreTaskJson(job), megaTaskId, true);
+            GoalSplitPause(projectId, "OWNER_STOPPED", "The owner stopped the split chain. Continue when ready.");
             return new(true, Snapshot: await TickAsync(projectId, cancellationToken).ConfigureAwait(false));
         }
         catch (Exception error) when (error is InvalidOperationException or ArgumentException or IOException)

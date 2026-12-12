@@ -68,6 +68,33 @@ public sealed class StringsTests
         }
         Assert.Equal("User-authored goal", Strings.T("User-authored goal", "it"));
         Assert.Equal("en", Strings.CurrentLanguage);
+
+        string[] splitStopKeys =
+        [
+            "Too big for one pull request: split into {0} parts",
+            "Part {0}: {1} · {2} · branch {3}",
+            "Do it all at once",
+            "building",
+            "built",
+            "merged",
+            "dropped",
+            "suggested",
+            "Part built: waiting for merge",
+            "Stopped: part pull request closed",
+            "Stopped: split chain paused",
+            "Stopped: split part failed",
+            "The current part is built. Merge its pull request so Planwharf can start the next part.",
+            "The split part pull request was closed without merging. Review it, then press Resume or Let the crew do it to continue.",
+            "The split goal chain paused before the next part could start. Review the work plan and press Resume or Let the crew do it to continue.",
+            "A part of the split goal failed or is blocked. Review the result before continuing the chain."
+        ];
+        var english = English();
+        foreach (var key in splitStopKeys)
+        {
+            Assert.True(english.ContainsKey(key), $"Missing English key '{key}'");
+            Assert.True(italian.ContainsKey(key), $"Missing Italian entry for '{key}'");
+            Assert.NotEqual(key, Strings.T(key, "it"));
+        }
     }
 
 }

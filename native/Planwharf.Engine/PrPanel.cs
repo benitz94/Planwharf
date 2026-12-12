@@ -7,6 +7,13 @@ using System.Text.RegularExpressions;
 
 namespace Planwharf.Engine;
 
+public sealed record BranchPullRequestStatus(string State = "UNKNOWN", string? MergedAt = null)
+{
+    public bool Merged => State == "MERGED";
+    public bool ClosedWithoutMerge => State == "CLOSED";
+    public bool Readable => State != "UNKNOWN";
+}
+
 /// <summary>The Pull requests panel reads GitHub through the user's own <c>gh</c>. Planwharf keeps no token.</summary>
 public static class PrPanel
 {
@@ -21,6 +28,32 @@ public static class PrPanel
     static readonly Regex OpenedByPlanwharf = new(@"Opened by Planwharf", RegexOptions.IgnoreCase | RegexOptions.ECMAScript);
     static readonly string[] PanelStates = ["open", "merged", "closed"];
     static readonly string[] PanelAuthors = ["planwharf", "others", "all"];
+
+    public static async Task<BranchPullRequestStatus> ReadBranchPullRequestAsync(
+        string? folder, string branch, PrCommand? run = null)
+    {
+        if (string.IsNullOrEmpty(folder) || string.IsNullOrEmpty(branch)) return new();
+        var command = run ?? SpawnRun;
+        var reads = await Task.WhenAll(new[] { "merged", "closed", "open" }.Select(state =>
+            ReadGh(command, folder, ["pr", "list", "--state", state, "--limit", "200", "--json", "headRefName,state,mergedAt"])));
+        var rows = new List<JsonObject>();
+        foreach (var read in reads)
+        {
+            var parsed = ParseJson(read, "");
+            if (Missing(read) || !parsed.Ok) return new();
+            // The panel tolerates non-array JSON; merge evidence must be stricter.
+            if (string.IsNullOrWhiteSpace(read.Stdout) || JsonNode.Parse(read.Stdout) is not JsonArray) return new();
+            rows.AddRange(parsed.Rows.OfType<JsonObject>().Where(row => Text(row["headRefName"]) == branch));
+        }
+        foreach (var row in rows)
+            if (Text(row["state"]).Equals("MERGED", StringComparison.OrdinalIgnoreCase)
+                && Stamp(row["mergedAt"]) is { Iso: { } mergedAt })
+                return new("MERGED", mergedAt);
+        // A reopened replacement pull request on the same branch means the owner is still working: keep waiting.
+        if (rows.Any(row => Text(row["state"]).Equals("OPEN", StringComparison.OrdinalIgnoreCase))) return new("OPEN");
+        return new(rows.Any(row => Text(row["state"]).Equals("CLOSED", StringComparison.OrdinalIgnoreCase)
+            && Text(row["mergedAt"]).Length == 0) ? "CLOSED" : "MISSING");
+    }
 
     /// <summary>
     /// Open pull requests, merged and closed history, and the last 30 days, from one fakeable <c>gh</c>.

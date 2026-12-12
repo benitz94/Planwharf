@@ -51,6 +51,7 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
     readonly List<JsonObject> _connections = [];
     readonly List<AccountFolderRecord> _addedAccounts = [];
     static readonly HttpClient ClaudeQuotaHttp = new() { Timeout = TimeSpan.FromSeconds(10) };
+    static readonly HttpClient PhoneHttp = new();
     readonly Dictionary<string, ProviderAccounts.AccountMetadata> _accountStates = new(StringComparer.Ordinal);
     readonly Dictionary<string, Func<Task<JsonObject>>> _claudeQuotaReaders = new(StringComparer.Ordinal);
     readonly Func<JsonObject, bool, Task<JsonObject>> _inspectRepository = Repository.CreateRepositoryInspector();
@@ -74,6 +75,7 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
     CancellationTokenSource? _monitorCts;
     Task _monitorLoop = Task.CompletedTask;
     Task? _activeMonitorTick;
+    Task _monitorBackground = Task.CompletedTask;
 
     internal int AcceptCallbacks => Volatile.Read(ref _acceptCallbacks);
     internal Func<JsonObject, Task<ProviderAccounts.AccountMetadata?>>? ReadAccount { get; set; }
@@ -87,6 +89,8 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
     internal Func<int, bool>? KillWorkerOverride { get; set; }
     internal Func<JsonObject, Task>? BeforeNotebookSave { get; set; }
     internal Func<JsonObject, bool, Task<JsonObject>>? RepositoryInspectorOverride { get; set; }
+    internal Func<string, IReadOnlyList<string>, JsonObject?, Task<JsonObject>>? RunCommandOverride { get; set; }
+    internal Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? PhoneFetchOverride { get; set; }
 
     public async Task SaveNotebookAsync(JsonObject notebook, CancellationToken ct = default)
     {
@@ -98,6 +102,7 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
     internal PhoneNotifier? PhoneNotifier => _phoneNotifier;
 
     internal void MonitorTick() => _ = MonitorTickAsync();
+    internal Task WaitMonitorBackgroundAsync() => Volatile.Read(ref _monitorBackground);
 
     public async Task StartAsync(string version, TimeSpan timeout, CancellationToken ct = default)
     {
@@ -342,6 +347,7 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
             IsProcessAlive = IsProcessAliveOverride ?? Runner.IsProcessAlive,
             KillWorker = KillWorkerOverride ?? Runner.KillWorker,
             SpawnWorker = SpawnWorkerOverride ?? LaunchWorker,
+            RunCommand = RunCommandAsync,
             InspectFolder = OrchestratorState.DefaultInspectJson,
             ReadRepository = ReadRepositoryAsync,
             AskModel = AskModelOverride ?? new PromptedLead(),
@@ -395,11 +401,29 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
             raw["error"] is null ? null : Text(raw["error"]));
     }
 
+    async Task<JsonObject> RunCommandAsync(string command, IReadOnlyList<string> args, JsonObject? options)
+    {
+        if (RunCommandOverride is { } runOverride)
+            return await runOverride(command, args, options).ConfigureAwait(false);
+        var folder = Text(options?["cwd"]);
+        var result = command == "gh" && EngineRoutes.PullCommand.Value is { } pull
+            ? await pull(folder, command, [.. args]).ConfigureAwait(false)
+            : await PrPanel.SpawnRun(folder, command, [.. args]).ConfigureAwait(false);
+        return new JsonObject
+        {
+            ["status"] = result.Status,
+            ["stdout"] = result.Stdout,
+            ["stderr"] = result.Stderr
+        };
+    }
+
     // The snapshot the phone reads. Each sub-task goes as it is stored, as the screens get it, because the phone's
     // crew lines read the step's model (assignedModelId) from there; the plain record keeps it only inside "raw".
-    internal static JsonObject? PhoneSnapshot(OrchestratorStateSnapshot snap)
+    // When store is supplied, include goalSize (only for too-big) and goalSplit without mutating ProjectSnapshot.
+    internal static JsonObject? PhoneSnapshot(OrchestratorStateSnapshot snap, JsonObject? store = null)
     {
         if (JsonSerializer.SerializeToNode(snap, CamelJson) is not JsonObject json) return null;
+        var storeProjects = store?["projects"] as JsonObject;
         if (json["projects"] is JsonArray rows)
         {
             for (var i = 0; i < rows.Count && i < snap.Projects.Count; i++)
@@ -408,6 +432,13 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
                 row["subTasks"] = new JsonArray(snap.Projects[i].SubTasks
                     .Select(sub => sub.Raw?.DeepClone() ?? JsonSerializer.SerializeToNode(sub, CamelJson))
                     .ToArray());
+                if (snap.Projects[i].Id is { Length: > 0 } projectId && storeProjects?[projectId] is JsonObject storedRow)
+                {
+                    if (storedRow["goalSize"] is JsonObject goalSize && Text(goalSize["verdict"]) == GoalSplitting.TooBig)
+                        row["goalSize"] = goalSize.DeepClone();
+                    if (storedRow["goalSplit"] is JsonObject goalSplit)
+                        row["goalSplit"] = goalSplit.DeepClone();
+                }
             }
         }
         return json;
@@ -416,7 +447,10 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
     PhoneNotifier CreatePhoneNotifier() => new(new PhoneNotifierOptions
     {
         StoreDir = AttemptsFolder,
-        GetSnapshot = async () => PhoneSnapshot(await Orchestrator.SnapshotAsync().ConfigureAwait(false)),
+        Fetch = (req, ct) =>
+            (PhoneFetchOverride ?? EngineRoutes.PhoneFetch.Value)?.Invoke(req, ct)
+            ?? PhoneHttp.SendAsync(req, ct),
+        GetSnapshot = async () => PhoneSnapshot(await Orchestrator.SnapshotAsync().ConfigureAwait(false), Orchestrator.Store),
         OnStopProject = projectId => InWriteQueueAsync(async () =>
         {
             await Orchestrator.StopAsync(projectId).ConfigureAwait(false);
@@ -1558,13 +1592,18 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
         {
             if (Volatile.Read(ref _acceptCallbacks) != 0 && Volatile.Read(ref _accepting) != 0)
             {
-                _ = ObserveBackgroundAsync(() => Orchestrator.AutonomyTickAsync(), "Project autonomy failed: ");
-                _ = ObserveBackgroundAsync(() => Orchestrator.QuotaWatchTickAsync(), "Automatic model switch failed: ");
+                var background = new List<Task>
+                {
+                    ObserveBackgroundAsync(() => Orchestrator.AutonomyTickAsync(), "Project autonomy failed: "),
+                    ObserveBackgroundAsync(() => Orchestrator.GoalSplitTickAsync(), "Split goal continuation failed: "),
+                    ObserveBackgroundAsync(() => Orchestrator.QuotaWatchTickAsync(), "Automatic model switch failed: ")
+                };
                 if (_phoneNotifier is not null)
                 {
-                    _ = ObserveBackgroundAsync(() => _phoneNotifier.CheckTransitionsAsync(), "Phone alert transitions failed: ");
-                    _ = ObserveBackgroundAsync(() => _phoneNotifier.PollUpdatesAsync(), "Telegram bot polling failed: ");
+                    background.Add(ObserveBackgroundAsync(() => _phoneNotifier.CheckTransitionsAsync(), "Phone alert transitions failed: "));
+                    background.Add(ObserveBackgroundAsync(() => _phoneNotifier.PollUpdatesAsync(), "Telegram bot polling failed: "));
                 }
+                Volatile.Write(ref _monitorBackground, Task.WhenAll(background));
             }
         }
         finally
