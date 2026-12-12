@@ -218,6 +218,18 @@ public sealed partial class Orchestrator
         if (folder is null || goalId.Length == 0) return proceed;
         if (GoalSplitRecord(projectId) is { } done && Text(done["goalId"]) == goalId && GoalSplitStarted(done))
         {
+            // A part that stopped with no worker alive (a blocked or failed step) may be finished by the lead's new
+            // proposal: it goes on as that part, without a second judgement (owner, 12 December 2026, job 75 part 1).
+            if (Text(done["stage"]) is "tasked" or "proposed" && GoalSplitPartStopped(done))
+            {
+                done["partTaskId"] = task.Id;
+                done["stage"] = "tasked";
+                GoalSplitAdopt(projectId, done, task, mega);
+                NoteOnce(projectId, "goal-split-recovery:" + goalId + ":" + task.Id,
+                    $"Part 1 (\"{Text(done["partTitle"])}\") stopped before it was finished; this work finishes it. The goal is not split again.");
+                Persist();
+                return proceed;
+            }
             // Never split the same goal twice: another task for it waits until the owner starts the goal again.
             var held = $"This goal was already split into parts; part 1 is \"{Text(done["partTitle"])}\". " +
                 "Planwharf does not split it again or start other work for it. Start the goal again to have it judged anew.";
@@ -452,6 +464,17 @@ public sealed partial class Orchestrator
         => EntryRow(projectId)["goalSplit"] is JsonObject record && record["version"]?.ToJsonString() == "1" ? record : null;
 
     // Beyond "prepared" the whole-goal proposal is gone: the goal counts as split.
+    // The part's proposal was approved, a step of it blocked or failed, and no worker of it is still running. Steps
+    // still pending behind the stopped one stay as they are: the new proposal replaces them.
+    bool GoalSplitPartStopped(JsonObject record)
+    {
+        var id = Text(record["replacementMegaTaskId"]);
+        if (id.Length == 0) return false;
+        var subs = WholeGoalSubs(id);
+        return !subs.Any(sub => Text(sub["status"]) == "RUNNING")
+            && subs.Any(sub => Text(sub["status"]) is "BLOCKED" or "FAILED");
+    }
+
     static bool GoalSplitStarted(JsonObject record) => Text(record["stage"]) is "cancelled" or "tasked" or "proposed" or "built" or "merged" or "complete";
 
     // The part task: its recorded ID, or, before the ID came back, the new task carrying the part's exact detail.
