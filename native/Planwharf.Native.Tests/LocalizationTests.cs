@@ -138,4 +138,56 @@ public sealed class LocalizationTests : IDisposable
         Assert.Equal(["dropped", "dropped", "dropped"], dropped.Parts.Select(p => p.Status));
         Assert.False(dropped.CanDoWhole);
     }
+
+    [Fact]
+    public void Truthful_check_outcome_labels_and_lines_have_Italian_translations()
+    {
+        var translations = new (string English, string ExpectedItalian)[]
+        {
+            ("Tests did not run", "I test non sono stati eseguiti"),
+            ("Tests did not run: {0}", "I test non sono stati eseguiti: {0}"),
+            ("Tests failed: {0}", "I test non sono riusciti: {0}"),
+            ("Tests or checks failed.", "I test o i controlli non sono riusciti."),
+            ("Tests timed out: {0}", "Tempo scaduto per i test: {0}"),
+            ("Tests timed out.", "Tempo scaduto per i test."),
+            ("Tests were reported, but execution was not observed.", "I test sono stati segnalati, ma l’esecuzione non è stata osservata."),
+            ("Check results could not be confirmed.", "Non è stato possibile confermare i risultati dei controlli."),
+            ("No runtime tests were required or run.", "Nessun test di esecuzione è stato richiesto o eseguito."),
+            ("No observed test results recorded.", "Nessun risultato osservato dei test registrato."),
+            ("Tests passed, but the lead did not confirm the goal: check the result.", "I test sono stati superati, ma il lead non ha confermato l’obiettivo: controlla il risultato."),
+            ("Work finished, but the lead did not confirm the goal: check the result.", "Lavoro terminato, ma il lead non ha confermato l’obiettivo: controlla il risultato."),
+            ("Checks failed", "Controlli non riusciti"),
+            ("Checks timed out", "Tempo scaduto per i controlli"),
+            ("Finished: check the result", "Terminato: controlla il risultato"),
+            ("All {0} finished, but tests did not run: check the result before you rely on it.", "Tutti i {0} sono terminati, ma i test non sono stati eseguiti: controlla il risultato prima di farvi affidamento."),
+            ("All {0} finished, but checks failed: check the result before you rely on it.", "Tutti i {0} sono terminati, ma i controlli non sono riusciti: controlla il risultato prima di farvi affidamento."),
+            ("All {0} finished, but checks timed out: check the result before you rely on it.", "Tutti i {0} sono terminati, ma è scaduto il tempo dei controlli: controlla il risultato prima di farvi affidamento."),
+            ("All {0} finished, but no observed checks were recorded: check the result before you rely on it.", "Tutti i {0} sono terminati, ma non sono stati registrati controlli osservati: controlla il risultato prima di farvi affidamento."),
+            ("Run the required checks so observed results are recorded, or tell the lead to fix it.", "Esegui i controlli richiesti per registrare i risultati osservati oppure di’ al lead di sistemare."),
+            ("Tests passed and verification confirmed the goal.", "I test sono stati superati e la verifica ha confermato l’obiettivo."),
+        };
+
+        foreach (var (english, expectedItalian) in translations)
+        {
+            Assert.Equal(english, Strings.T(english));
+            Assert.Equal(english, Strings.T(english, "en"));
+            Assert.Equal(english, Strings.T(english, "fr"));
+            var actualItalian = Strings.T(english, "it");
+            Assert.Equal(expectedItalian, actualItalian);
+            Assert.NotEqual(english, actualItalian);
+            if (english.Contains("{0}", StringComparison.Ordinal))
+            {
+                var formattedEnglish = Strings.Format(english, "npm test");
+                Assert.Contains("npm test", formattedEnglish, StringComparison.Ordinal);
+                Assert.DoesNotContain("{0}", formattedEnglish, StringComparison.Ordinal);
+
+                var formattedItalian = string.Format(Strings.Culture, actualItalian, "npm test");
+                Assert.Contains("npm test", formattedItalian, StringComparison.Ordinal);
+                Assert.DoesNotContain("{0}", formattedItalian, StringComparison.Ordinal);
+            }
+        }
+        Assert.Equal(translations.Length, translations.Select(t => t.English).Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(translations.Length, translations.Select(t => t.ExpectedItalian).Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal("en", Strings.CurrentLanguage);
+    }
 }

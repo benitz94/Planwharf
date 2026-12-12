@@ -56,11 +56,12 @@ public static class WorkAlerts
 
     static string Outcome(JsonNode snapshot, JsonObject row)
     {
+        var checks = ProjectViews.ResolveCheckOutcomes(row);
         var stop = S(snapshot["autonomy"]?[S(row["id"])]?["stopReason"]);
-        if (stop == "GOAL_REACHED") return "done";
+        if (stop == "GOAL_REACHED") return !checks.IsLegacy && !checks.HasUnmet ? "done" : "needs you";
         if (stop.Length > 0) return "needs you";
         var status = S(row["megaTask"]?["status"]).ToUpperInvariant();
-        if (status == "COMPLETE") return "done";
+        if (status == "COMPLETE") return !checks.IsLegacy && !checks.HasUnmet ? "done" : "needs you";
         if (status is "FAILED" or "BLOCKED" or "PAUSED" or "READY_FOR_APPROVAL") return "needs you";
         return "";
     }

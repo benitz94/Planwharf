@@ -511,6 +511,7 @@ public class ClearerScreensTests
             window.Show(answered);
             window.UpdateLayout();
             Assert.DoesNotContain("Needs your decision", Texts(window));
+            Assert.Contains("Tests passed and verification confirmed the goal.", Texts(window));
             Assert.Contains("Try the result in the project folder.", Texts(window));
 
             // An open decision is answered on the card itself, with buttons, not by pasting it into the chat.
@@ -518,6 +519,7 @@ public class ClearerScreensTests
             decided["projects"]![0]!["openDecisions"] = JsonNode.Parse("""[{ "id": "d1", "text": "Keep the sample charts?", "suggestion": "Keep them" }]""");
             window.Show(decided);
             window.UpdateLayout();
+            Assert.Contains("Tests passed and verification confirmed the goal.", Texts(window));
             Assert.Contains("Answer the decision below to go on.", Texts(window));
             Assert.Contains("Keep the sample charts?", Texts(window));
             Assert.Contains("Suggestion: Keep them", Texts(window));
@@ -828,5 +830,301 @@ public class ClearerScreensTests
         var blankPlainView = ProjectViews.Project(blankPlain, "shop")!;
         Assert.Equal(megaTitle, blankPlainView.Work!.PlainSummary);
         Assert.Equal("fallback", blankPlainView.Work.PlainSummaryFrom);
+    }
+
+    static void RenderFinished(JsonObject? checkOutcomes, Action<MainWindow, List<string>> assert, string? stopReason = "GOAL_REACHED")
+    {
+        var state = SampleState.Finished(stopReason: stopReason, includeCheckOutcomes: false);
+        if (checkOutcomes != null)
+            state["projects"]![0]!["checkOutcomes"] = checkOutcomes;
+        var window = new MainWindow("v0.2.24");
+        window.Show();
+        try
+        {
+            window.Show(state);
+            window.UpdateLayout();
+            assert(window, Texts(window).ToList());
+        }
+        finally { window.Close(); }
+    }
+
+    static TextBlock? FindTextBlock(Control root, Func<string, bool> predicate) =>
+        root.GetVisualDescendants().OfType<TextBlock>().FirstOrDefault(tb => predicate(tb.Text ?? ""));
+
+    [AvaloniaFact]
+    public void WorkCard_shows_Tests_did_not_run_in_warn_orange_across_all_not_run_causes()
+    {
+        var cases = new (string ExpectedLine, JsonObject CheckOutcomes)[]
+        {
+            ("Tests did not run: dotnet test", CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Observed, ["exitCode"] = 127 }])),
+            ("Tests did not run: pytest", CheckOutcomes.Aggregate([new JsonObject { ["command"] = "pytest", ["provenance"] = CheckOutcomes.Observed, ["exitCode"] = 1, ["output"] = "bash: pytest: command not found" }])),
+            ("Tests did not run: vitest run", CheckOutcomes.Aggregate([new JsonObject { ["command"] = "vitest run", ["provenance"] = CheckOutcomes.Observed, ["launchFailed"] = true }])),
+            ("Tests did not run: cargo test", CheckOutcomes.Aggregate([new JsonObject { ["command"] = "cargo test", ["status"] = "NOT_RUN" }])),
+            ("Tests did not run", CheckOutcomes.Aggregate([new JsonObject { ["command"] = "", ["provenance"] = CheckOutcomes.Observed, ["launchFailed"] = true }]))
+        };
+
+        foreach (var (expectedLine, outcomes) in cases)
+        {
+            RenderFinished(outcomes, (window, texts) =>
+            {
+                var line = FindTextBlock(window, text => text == expectedLine);
+                Assert.NotNull(line);
+                Assert.Equal(Palette.ColorOf(Palette.Warn), Palette.ColorOf(line!.Foreground!));
+                Assert.Contains("Tests did not run", texts);
+                Assert.DoesNotContain(texts, text => text.Contains("Tests passed", StringComparison.Ordinal));
+                Assert.DoesNotContain("Goal reached", texts);
+                Assert.Contains("Run the required checks so observed results are recorded, or tell the lead to fix it.", texts);
+                Assert.NotNull(ButtonNamed(window, "Tell the lead to fix it"));
+            });
+        }
+    }
+
+    [AvaloniaFact]
+    public void WorkCard_shows_failed_and_timed_out_checks_in_danger_red()
+    {
+        var cases = new (string ExpectedLine, string ExpectedBadge, JsonObject CheckOutcomes)[]
+        {
+            ("Tests failed: dotnet test", "Checks failed", CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Observed, ["exitCode"] = 1 }])),
+            ("Tests or checks failed.", "Checks failed", CheckOutcomes.Aggregate([new JsonObject { ["command"] = "", ["provenance"] = CheckOutcomes.Observed, ["exitCode"] = 2 }])),
+            ("Tests timed out: playwright test", "Checks timed out", CheckOutcomes.Aggregate([new JsonObject { ["command"] = "playwright test", ["provenance"] = CheckOutcomes.Observed, ["timedOut"] = true }])),
+            ("Tests timed out.", "Checks timed out", CheckOutcomes.Aggregate([new JsonObject { ["command"] = "", ["provenance"] = CheckOutcomes.Observed, ["timedOut"] = true }]))
+        };
+
+        foreach (var (expectedLine, expectedBadge, outcomes) in cases)
+        {
+            RenderFinished(outcomes, (window, texts) =>
+            {
+                var line = FindTextBlock(window, text => text == expectedLine);
+                Assert.NotNull(line);
+                Assert.Equal(Palette.ColorOf(Palette.Danger), Palette.ColorOf(line!.Foreground!));
+                Assert.Contains(expectedBadge, texts);
+                Assert.DoesNotContain(texts, text => text.Contains("Tests passed", StringComparison.Ordinal));
+                Assert.DoesNotContain("Goal reached", texts);
+                Assert.Contains("Run the required checks so observed results are recorded, or tell the lead to fix it.", texts);
+                Assert.NotNull(ButtonNamed(window, "Tell the lead to fix it"));
+            });
+        }
+    }
+
+    [AvaloniaFact]
+    public void WorkCard_shows_neutral_text_for_reported_only_unknown_and_zero_runtime_checks()
+    {
+        var cases = new (string ExpectedLine, Avalonia.Media.IBrush ExpectedBrush, JsonObject CheckOutcomes)[]
+        {
+            ("Tests were reported, but execution was not observed.", Palette.Warn, CheckOutcomes.Aggregate([new JsonObject { ["command"] = "npm test", ["status"] = "PASSED" }])),
+            ("Check results could not be confirmed.", Palette.Warn, CheckOutcomes.Aggregate([new JsonObject { ["command"] = "npm test", ["status"] = "COMPLETE" }])),
+            ("Check results could not be confirmed.", Palette.Warn, new JsonObject
+            {
+                ["schemaVersion"] = CheckOutcomes.SchemaVersion,
+                ["outcome"] = CheckOutcomes.Unknown,
+                ["runtimeChecks"] = 1,
+                ["requiredChecks"] = 1,
+                ["testsObserved"] = 0,
+                ["testsReported"] = 0,
+                ["entries"] = new JsonArray(),
+                ["commands"] = new JsonArray(new JsonObject
+                {
+                    ["command"] = "npm test",
+                    ["outcome"] = CheckOutcomes.Unknown,
+                    ["required"] = true,
+                    ["runtime"] = true
+                })
+            }),
+            ("No runtime tests were required or run.", Palette.Muted, CheckOutcomes.Aggregate([])),
+            ("No runtime tests were required or run.", Palette.Muted, CheckOutcomes.Aggregate([new JsonObject { ["command"] = "npm test", ["status"] = "SKIPPED" }]))
+        };
+
+        foreach (var (expectedLine, expectedBrush, outcomes) in cases)
+        {
+            RenderFinished(outcomes, (window, texts) =>
+            {
+                var line = FindTextBlock(window, text => text == expectedLine);
+                Assert.NotNull(line);
+                Assert.Equal(Palette.ColorOf(expectedBrush), Palette.ColorOf(line!.Foreground!));
+                Assert.DoesNotContain(texts, text => text.Contains("Tests passed", StringComparison.Ordinal));
+                Assert.DoesNotContain(texts, text => text.Contains("Tests finished", StringComparison.Ordinal));
+            });
+        }
+    }
+
+    [AvaloniaTheory]
+    [InlineData("GOAL_REACHED")]
+    [InlineData("LEAD_UNCONFIRMED")]
+    [InlineData("UNREADABLE_LEAD_DECISION")]
+    public void WorkCard_shows_neutral_legacy_line_when_checkOutcomes_are_absent(string stopReason)
+    {
+        var window = new MainWindow("v0.2.24");
+        window.Show();
+        try
+        {
+            window.Show(SampleState.Finished(stopReason: stopReason, includeCheckOutcomes: false));
+            window.UpdateLayout();
+            var texts = Texts(window).ToList();
+            var line = FindTextBlock(window, text => text == "No observed test results recorded.");
+            Assert.NotNull(line);
+            Assert.Equal(Palette.ColorOf(Palette.Warn), Palette.ColorOf(line!.Foreground!));
+            Assert.DoesNotContain(texts, text => text.Contains("Tests passed", StringComparison.Ordinal));
+            Assert.DoesNotContain(texts, text => text.Contains("Tests finished", StringComparison.Ordinal));
+            Assert.DoesNotContain("Goal reached", texts);
+            Assert.Contains("Finished: check the result", texts);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaTheory]
+    [InlineData("LEAD_UNCONFIRMED")]
+    [InlineData("UNREADABLE_LEAD_DECISION")]
+    public void WorkCard_shows_tests_passed_but_lead_unconfirmed_when_observed_pass_exists(string stopReason)
+    {
+        var window = new MainWindow("v0.2.24");
+        window.Show();
+        try
+        {
+            window.Show(SampleState.Finished(stopReason: stopReason, includeCheckOutcomes: true));
+            window.UpdateLayout();
+            var texts = Texts(window).ToList();
+            var line = FindTextBlock(window, text => text == "Tests passed, but the lead did not confirm the goal: check the result.");
+            Assert.NotNull(line);
+            Assert.Equal(Palette.ColorOf(Palette.Warn), Palette.ColorOf(line!.Foreground!));
+            Assert.DoesNotContain("Tests finished, but the lead did not confirm the goal: check the result.", texts);
+            Assert.DoesNotContain("Tests passed and verification confirmed the goal.", texts);
+            Assert.Contains("Finished: check the result", texts);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void WorkCard_rerenders_when_only_checkOutcomes_change_on_open_window()
+    {
+        var window = new MainWindow("v0.2.24");
+        window.Show();
+        try
+        {
+            // Same LEAD_UNCONFIRMED summary, transitioning from observed pass to did-not-run must redraw WorkCard.
+            var initial = SampleState.Finished(stopReason: "LEAD_UNCONFIRMED", includeCheckOutcomes: true);
+            window.Show(initial);
+            window.UpdateLayout();
+            var passedLine = FindTextBlock(window, text => text == "Tests passed, but the lead did not confirm the goal: check the result.");
+            Assert.NotNull(passedLine);
+
+            var updated = SampleState.Finished(stopReason: "LEAD_UNCONFIRMED", includeCheckOutcomes: false);
+            updated["projects"]![0]!["checkOutcomes"] = CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Observed, ["exitCode"] = 127 }]);
+            window.Show(updated);
+            window.UpdateLayout();
+
+            var didNotRunLine = FindTextBlock(window, text => text == "Tests did not run: dotnet test");
+            Assert.NotNull(didNotRunLine);
+            Assert.Equal(Palette.ColorOf(Palette.Warn), Palette.ColorOf(didNotRunLine!.Foreground!));
+            Assert.Null(FindTextBlock(window, text => text == "Tests passed, but the lead did not confirm the goal: check the result."));
+
+            // Same GOAL_REACHED summary, transitioning from unknown to reported-only must redraw WorkCard.
+            var unknownState = SampleState.Finished(stopReason: "GOAL_REACHED", includeCheckOutcomes: false);
+            unknownState["projects"]![0]!["checkOutcomes"] = CheckOutcomes.Aggregate([new JsonObject { ["command"] = "npm test", ["status"] = "COMPLETE" }]);
+            window.Show(unknownState);
+            window.UpdateLayout();
+            Assert.NotNull(FindTextBlock(window, text => text == "Check results could not be confirmed."));
+
+            var reportedState = SampleState.Finished(stopReason: "GOAL_REACHED", includeCheckOutcomes: false);
+            reportedState["projects"]![0]!["checkOutcomes"] = CheckOutcomes.Aggregate([new JsonObject { ["command"] = "npm test", ["status"] = "PASSED" }]);
+            window.Show(reportedState);
+            window.UpdateLayout();
+            Assert.NotNull(FindTextBlock(window, text => text == "Tests were reported, but execution was not observed."));
+            Assert.Null(FindTextBlock(window, text => text == "Check results could not be confirmed."));
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaTheory]
+    [InlineData("did-not-run", "Tests did not run", "Tests did not run: dotnet test")]
+    [InlineData("failed", "Checks failed", "Tests failed: dotnet test")]
+    [InlineData("timed-out", "Checks timed out", "Tests timed out: dotnet test")]
+    [InlineData("reported-only", "Finished: check the result", "Tests were reported, but execution was not observed.")]
+    [InlineData("legacy", "Finished: check the result", "No observed test results recorded.")]
+    public void Top_badge_and_sidebar_list_render_warn_orange_for_unmet_and_legacy_megaTask_checks(
+        string kind, string expectedStatus, string expectedCardLine)
+    {
+        var outcomes = kind switch
+        {
+            "did-not-run" => CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Observed, ["exitCode"] = 127 }]),
+            "failed" => CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Observed, ["exitCode"] = 1 }]),
+            "timed-out" => CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Observed, ["timedOut"] = true }]),
+            "reported-only" => CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["status"] = "PASSED" }]),
+            _ => null
+        };
+
+        var state = SampleState.Finished(stopReason: "GOAL_REACHED", includeCheckOutcomes: false);
+        if (outcomes != null)
+            state["projects"]![0]!["megaTask"]!["checkOutcomes"] = outcomes;
+
+        var window = new MainWindow("v0.2.24");
+        window.Show();
+        try
+        {
+            window.Show(state);
+            window.UpdateLayout();
+
+            var statusBlocks = window.GetVisualDescendants().OfType<TextBlock>()
+                .Where(tb => tb.Text == expectedStatus)
+                .ToList();
+            Assert.True(statusBlocks.Count >= 2, $"Expected top badge and sidebar status '{expectedStatus}', found {statusBlocks.Count}");
+            Assert.All(statusBlocks, tb => Assert.Equal(Palette.ColorOf(Palette.Warn), Palette.ColorOf(tb.Foreground!)));
+
+            var topBadgeBorder = statusBlocks
+                .Select(tb => tb.Parent as Border)
+                .FirstOrDefault(b => b != null && Equals(b.Background, Palette.WarnSoft));
+            Assert.NotNull(topBadgeBorder);
+
+            Assert.NotNull(FindTextBlock(window, text => text == expectedCardLine));
+            Assert.Null(FindTextBlock(window, text => text == "Goal reached"));
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void WorkCard_shows_tests_passed_in_accent_when_observed_pass_and_goal_reached()
+    {
+        var window = new MainWindow("v0.2.24");
+        window.Show();
+        try
+        {
+            window.Show(SampleState.Finished(stopReason: "GOAL_REACHED", includeCheckOutcomes: true));
+            window.UpdateLayout();
+
+            var line = FindTextBlock(window, text => text == "Tests passed and verification confirmed the goal.");
+            Assert.NotNull(line);
+            Assert.Equal(Palette.ColorOf(Palette.Accent), Palette.ColorOf(line!.Foreground!));
+
+            var topBadge = window.GetVisualDescendants().OfType<TextBlock>()
+                .FirstOrDefault(tb => tb.Text == "Goal reached" && tb.Parent is Border b && Equals(b.Background, Palette.AccentSoft));
+            Assert.NotNull(topBadge);
+            Assert.Equal(Palette.ColorOf(Palette.Accent), Palette.ColorOf(topBadge!.Foreground!));
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void WorkCard_never_shows_Tests_passed_for_LEAD_UNCONFIRMED_without_observed_pass()
+    {
+        var cases = new (string ExpectedLine, JsonObject? CheckOutcomes)[]
+        {
+            ("Tests were reported, but execution was not observed.", CheckOutcomes.Aggregate([new JsonObject { ["command"] = "npm test", ["status"] = "PASSED" }])),
+            ("Check results could not be confirmed.", CheckOutcomes.Aggregate([new JsonObject { ["command"] = "npm test", ["status"] = "COMPLETE" }])),
+            ("No runtime tests were required or run.", CheckOutcomes.Aggregate([])),
+            ("No runtime tests were required or run.", CheckOutcomes.Aggregate([new JsonObject { ["command"] = "npm test", ["status"] = "SKIPPED" }])),
+            ("Tests did not run: dotnet test", CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Observed, ["exitCode"] = 127 }])),
+            ("Tests failed: dotnet test", CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Observed, ["exitCode"] = 1 }])),
+            ("Tests timed out: dotnet test", CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Observed, ["timedOut"] = true }])),
+            ("No observed test results recorded.", null)
+        };
+
+        foreach (var (expectedLine, outcomes) in cases)
+        {
+            RenderFinished(outcomes, (window, texts) =>
+            {
+                Assert.NotNull(FindTextBlock(window, text => text == expectedLine));
+                Assert.DoesNotContain(texts, text => text.Contains("Tests passed", StringComparison.Ordinal));
+                Assert.DoesNotContain(texts, text => text.Contains("Tests finished", StringComparison.Ordinal));
+            }, stopReason: "LEAD_UNCONFIRMED");
+        }
     }
 }

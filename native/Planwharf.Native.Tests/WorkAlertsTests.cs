@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using Planwharf.Engine;
 using Planwharf.Native.Core;
 using Xunit;
 
@@ -6,6 +7,21 @@ namespace Planwharf.Native.Tests;
 
 public class WorkAlertsTests
 {
+    static JsonObject CheckOutcomesFor(string kind) => kind switch
+    {
+        "did-not-run" => CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Observed, ["exitCode"] = 127 }]),
+        "command-not-found" => CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Observed, ["output"] = "dotnet: command not found" }]),
+        "not-run" => CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["status"] = "NOT_RUN" }]),
+        "launch-failed" => CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Observed, ["launchFailed"] = true }]),
+        "failed" => CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Observed, ["exitCode"] = 1 }]),
+        "timed-out" => CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Observed, ["timedOut"] = true }]),
+        "reported-only" => CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Reported, ["status"] = "PASSED" }]),
+        "unknown" => CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Reported, ["status"] = "COMPLETE" }]),
+        "zero-runtime" => CheckOutcomes.Aggregate([]),
+        "skipped" => CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Reported, ["status"] = "SKIPPED" }]),
+        "passed" => CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Observed, ["exitCode"] = 0 }]),
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null)
+    };
     [Fact]
     public void Resuming_the_same_work_rearms_its_next_pause()
     {
@@ -53,6 +69,8 @@ public class WorkAlertsTests
         var before = SampleState.Working();
         var after = before.DeepClone();
         after["projects"]![0]!["megaTask"]!["status"] = status;
+        if (done)
+            after["projects"]![0]!["checkOutcomes"] = CheckOutcomesFor("passed");
         var alert = Assert.Single(WorkAlerts.Decide(before, after, new()));
         Assert.Equal(done, alert.Done);
         Assert.EndsWith(done ? "is done" : "needs you", alert.Message);
@@ -78,6 +96,8 @@ public class WorkAlertsTests
         var before = SampleState.Working();
         var after = before.DeepClone();
         after["autonomy"]!["weather"]!["stopReason"] = reason;
+        if (done)
+            after["projects"]![0]!["checkOutcomes"] = CheckOutcomesFor("passed");
         Assert.Equal(done, Assert.Single(WorkAlerts.Decide(before, after, new())).Done);
     }
 
@@ -234,6 +254,7 @@ public class WorkAlertsTests
         // A later status transition without a new chainAlert still emits the generic alert.
         var laterComplete = initial.DeepClone();
         laterComplete["projects"]![0]!["megaTask"]!["status"] = "COMPLETE";
+        laterComplete["projects"]![0]!["checkOutcomes"] = CheckOutcomesFor("passed");
         var generic = Assert.Single(WorkAlerts.Decide(initial, laterComplete, new()));
         Assert.True(generic.Done);
         Assert.EndsWith("is done", generic.Message);
@@ -295,5 +316,62 @@ public class WorkAlertsTests
         Assert.True(doneAlert.Done);
         Assert.Equal("All 2 parts merged.", doneAlert.Message);
         Assert.Empty(WorkAlerts.Decide(doneFallback, doneFallback.DeepClone(), new()));
+    }
+
+    [Theory]
+    [InlineData("did-not-run", false)]
+    [InlineData("command-not-found", false)]
+    [InlineData("not-run", false)]
+    [InlineData("launch-failed", false)]
+    [InlineData("failed", false)]
+    [InlineData("timed-out", false)]
+    [InlineData("reported-only", false)]
+    [InlineData("unknown", false)]
+    [InlineData("legacy", false)]
+    [InlineData("zero-runtime", true)]
+    [InlineData("skipped", true)]
+    [InlineData("passed", true)]
+    public void Check_outcomes_guard_prevents_done_alert_for_unmet_and_legacy_checks(string kind, bool expectedDone)
+    {
+        var checkOutcomes = kind == "legacy" ? null : CheckOutcomesFor(kind);
+
+        var before = SampleState.Working();
+        var afterGoal = before.DeepClone();
+        afterGoal["autonomy"]!["weather"]!["stopReason"] = "GOAL_REACHED";
+        afterGoal["projects"]![0]!["checkOutcomes"] = checkOutcomes?.DeepClone();
+        var goalAlert = Assert.Single(WorkAlerts.Decide(before, afterGoal, new()));
+        Assert.Equal(expectedDone, goalAlert.Done);
+        Assert.EndsWith(expectedDone ? "is done" : "needs you", goalAlert.Message);
+
+        var afterComplete = before.DeepClone();
+        afterComplete["projects"]![0]!["megaTask"]!["status"] = "COMPLETE";
+        afterComplete["projects"]![0]!["checkOutcomes"] = checkOutcomes?.DeepClone();
+        var completeAlert = Assert.Single(WorkAlerts.Decide(before, afterComplete, new()));
+        Assert.Equal(expectedDone, completeAlert.Done);
+        Assert.EndsWith(expectedDone ? "is done" : "needs you", completeAlert.Message);
+    }
+
+    [Fact]
+    public void Check_outcomes_guard_reads_nested_outcomes_and_alerts_when_checks_recover_to_observed_pass()
+    {
+        var before = SampleState.Working();
+
+        var nestedUnmet = before.DeepClone();
+        nestedUnmet["autonomy"]!["weather"]!["stopReason"] = "GOAL_REACHED";
+        nestedUnmet["projects"]![0]!["megaTask"]!["checkOutcomes"] = CheckOutcomesFor("did-not-run");
+        var firstAlert = Assert.Single(WorkAlerts.Decide(before, nestedUnmet, new()));
+        Assert.False(firstAlert.Done);
+        Assert.EndsWith("needs you", firstAlert.Message);
+
+        var legacyFinished = SampleState.Finished(includeCheckOutcomes: false);
+        var legacyAlert = Assert.Single(WorkAlerts.Decide(before, legacyFinished, new()));
+        Assert.False(legacyAlert.Done);
+        Assert.EndsWith("needs you", legacyAlert.Message);
+
+        var recovered = legacyFinished.DeepClone();
+        recovered["projects"]![0]!["results"]![0]!["checkOutcomes"] = CheckOutcomesFor("passed");
+        var recoveredAlert = Assert.Single(WorkAlerts.Decide(legacyFinished, recovered, new()));
+        Assert.True(recoveredAlert.Done);
+        Assert.EndsWith("is done", recoveredAlert.Message);
     }
 }

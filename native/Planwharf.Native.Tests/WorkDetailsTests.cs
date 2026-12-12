@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json.Nodes;
+using Planwharf.Engine;
 using Planwharf.Native.Core;
 using Xunit;
 
@@ -16,6 +17,22 @@ public class WorkDetailsTests
     static readonly (string? Stop, int? Changed)[] Cases = [("GOAL_REACHED", 3), ("LEAD_UNCONFIRMED: no answer", 0), (null, null), ("TIME_LIMIT", 1)];
     static string Label(string id) => id switch { "opus" => "Opus 5.5", "astra" => "GPT-6 Astra", "grok" => "Grok 4.7", _ => "" };
 
+    static JsonObject CheckOutcomesFor(string kind) => kind switch
+    {
+        "did-not-run" => CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Observed, ["exitCode"] = 127 }]),
+        "command-not-found" => CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Observed, ["output"] = "dotnet: command not found" }]),
+        "not-run" => CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["status"] = "NOT_RUN" }]),
+        "launch-failed" => CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Observed, ["launchFailed"] = true }]),
+        "failed" => CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Observed, ["exitCode"] = 1 }]),
+        "timed-out" => CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Observed, ["timedOut"] = true }]),
+        "reported-only" => CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Reported, ["status"] = "PASSED" }]),
+        "unknown" => CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Reported, ["status"] = "COMPLETE" }]),
+        "zero-runtime" => CheckOutcomes.Aggregate([]),
+        "skipped" => CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Reported, ["status"] = "SKIPPED" }]),
+        "passed" => CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Observed, ["exitCode"] = 0 }]),
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null)
+    };
+
     // The native summary says exactly what the web and desktop summary (work-summary.js) says.
     [Fact]
     public void Summary_matches_the_chat_page()
@@ -27,7 +44,12 @@ public class WorkDetailsTests
             const labels = { opus: 'Opus 5.5', astra: 'GPT-6 Astra', grok: 'Grok 4.7' };
             process.stdout.write(JSON.stringify(input.map(({ row, stop, changed }) => workSummary(row, { stopReason: stop, changedFiles: changed, modelLabel: id => labels[id] || '' }))));
             """;
-        var input = new JsonArray(Rows.SelectMany(row => Cases.Select(c => (JsonNode)new JsonObject { ["row"] = JsonNode.Parse(row), ["stop"] = c.Stop, ["changed"] = c.Changed })).ToArray());
+        var input = new JsonArray(Rows.SelectMany(row => Cases.Select(c =>
+        {
+            var obj = JsonNode.Parse(row)!.AsObject();
+            obj["checkOutcomes"] = CheckOutcomesFor("passed");
+            return (JsonNode)new JsonObject { ["row"] = obj, ["stop"] = c.Stop, ["changed"] = c.Changed };
+        })).ToArray());
         var node = Process.Start(new ProcessStartInfo(ServerHost.FindNode(AppContext.BaseDirectory)) { ArgumentList = { "-e", script, Path.Combine(app, "work-summary.js") }, RedirectStandardInput = true, RedirectStandardOutput = true, UseShellExecute = false })!;
         node.StandardInput.Write(input.ToJsonString()); node.StandardInput.Close();
         var expected = JsonNode.Parse(node.StandardOutput.ReadToEnd())!.AsArray();
@@ -35,7 +57,11 @@ public class WorkDetailsTests
         var i = 0;
         foreach (var row in Rows)
             foreach (var (stop, changed) in Cases)
-                Assert.Equal(expected[i++]!.AsArray().Select(line => line!.GetValue<string>()), WorkDetails.Summary(JsonNode.Parse(row)!.AsObject(), stop, changed, Label));
+            {
+                var obj = JsonNode.Parse(row)!.AsObject();
+                obj["checkOutcomes"] = CheckOutcomesFor("passed");
+                Assert.Equal(expected[i++]!.AsArray().Select(line => line!.GetValue<string>()), WorkDetails.Summary(obj, stop, changed, Label));
+            }
     }
 
     [Fact]
@@ -87,5 +113,46 @@ public class WorkDetailsTests
         Assert.Empty(WorkDetails.OpenProblems(results));
         var still = new[] { Result("wire", "COMPLETE", "Wired"), Result("check", "FAILED", "Tests fail") };
         Assert.Equal("Tests fail", WorkDetails.OpenProblems(still).Single()["summary"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData("did-not-run", "All 2 steps finished, but tests did not run: check the result before you rely on it.")]
+    [InlineData("command-not-found", "All 2 steps finished, but tests did not run: check the result before you rely on it.")]
+    [InlineData("not-run", "All 2 steps finished, but tests did not run: check the result before you rely on it.")]
+    [InlineData("launch-failed", "All 2 steps finished, but tests did not run: check the result before you rely on it.")]
+    [InlineData("failed", "All 2 steps finished, but checks failed: check the result before you rely on it.")]
+    [InlineData("timed-out", "All 2 steps finished, but checks timed out: check the result before you rely on it.")]
+    [InlineData("reported-only", "All 2 steps finished, but no observed checks were recorded: check the result before you rely on it.")]
+    [InlineData("unknown", "All 2 steps finished, but no observed checks were recorded: check the result before you rely on it.")]
+    [InlineData("legacy", "All 2 steps finished, but no observed checks were recorded: check the result before you rely on it.")]
+    [InlineData("zero-runtime", "All 2 steps finished and the lead confirmed the goal.")]
+    [InlineData("skipped", "All 2 steps finished and the lead confirmed the goal.")]
+    [InlineData("passed", "All 2 steps finished and the lead confirmed the goal.")]
+    public void Summary_with_goal_reached_reflects_check_outcomes_truthfully(string kind, string expectedFirstLine)
+    {
+        var row = JsonNode.Parse(Rows[0])!.AsObject();
+        if (kind != "legacy")
+            row["checkOutcomes"] = CheckOutcomesFor(kind);
+        var summary = WorkDetails.Summary(row, "GOAL_REACHED", 3, Label);
+        Assert.Equal(expectedFirstLine, summary[0]);
+    }
+
+    [Fact]
+    public void Summary_reads_nested_megaTask_and_results_checkOutcomes_and_singular_step_counts()
+    {
+        var megaTaskFailed = JsonNode.Parse(Rows[0])!.AsObject();
+        megaTaskFailed["megaTask"] = new JsonObject { ["checkOutcomes"] = CheckOutcomesFor("failed") };
+        Assert.Equal("All 2 steps finished, but checks failed: check the result before you rely on it.",
+            WorkDetails.Summary(megaTaskFailed, "GOAL_REACHED", 0, Label)[0]);
+
+        var resultsDidNotRun = JsonNode.Parse(Rows[2])!.AsObject();
+        resultsDidNotRun["results"]![0]!["checkOutcomes"] = CheckOutcomesFor("command-not-found");
+        Assert.Equal("All 1 step finished, but tests did not run: check the result before you rely on it.",
+            WorkDetails.Summary(resultsDidNotRun, "GOAL_REACHED", 1, Label)[0]);
+
+        var resultsPassed = JsonNode.Parse(Rows[2])!.AsObject();
+        resultsPassed["results"]![0]!["checkOutcomes"] = CheckOutcomesFor("passed");
+        Assert.Equal("All 1 step finished and the lead confirmed the goal.",
+            WorkDetails.Summary(resultsPassed, "GOAL_REACHED", 1, Label)[0]);
     }
 }

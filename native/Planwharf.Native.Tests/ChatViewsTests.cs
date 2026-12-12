@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using Planwharf.Engine;
 using Planwharf.Native.Core;
 using Xunit;
 
@@ -7,6 +8,22 @@ namespace Planwharf.Native.Tests;
 public class ChatViewsTests
 {
     static string Label(string id) => id == "opus" ? "Opus 5.5" : id == "grok" ? "Grok 4.7" : "";
+
+    static JsonObject CheckOutcomesFor(string kind) => kind switch
+    {
+        "did-not-run" => CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Observed, ["exitCode"] = 127 }]),
+        "command-not-found" => CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Observed, ["output"] = "dotnet: command not found" }]),
+        "not-run" => CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["status"] = "NOT_RUN" }]),
+        "launch-failed" => CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Observed, ["launchFailed"] = true }]),
+        "failed" => CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Observed, ["exitCode"] = 1 }]),
+        "timed-out" => CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Observed, ["timedOut"] = true }]),
+        "reported-only" => CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Reported, ["status"] = "PASSED" }]),
+        "unknown" => CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Reported, ["status"] = "COMPLETE" }]),
+        "zero-runtime" => CheckOutcomes.Aggregate([]),
+        "skipped" => CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Reported, ["status"] = "SKIPPED" }]),
+        "passed" => CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Observed, ["exitCode"] = 0 }]),
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null)
+    };
 
     [Theory]
     [InlineData("""{ "autonomy": { "p": { "enabled": true, "stopReason": "GOAL_REACHED" } } }""", "running", "Goal reached", "done")]
@@ -17,8 +34,85 @@ public class ChatViewsTests
     [InlineData("""{}""", "needs_approval", "Needs you", "attention")]
     [InlineData("""{}""", "complete", "Done", "done")]
     [InlineData("""{}""", "idle", "Ready", "")]
-    public void Project_status_reads_as_in_the_chat_page(string snapshot, string status, string text, string kind) =>
-        Assert.Equal(new ProjectStatusView(text, kind), ChatViews.Status(JsonNode.Parse(snapshot)!, new JsonObject { ["id"] = "p", ["status"] = status }));
+    public void Project_status_reads_as_in_the_chat_page(string snapshot, string status, string text, string kind)
+    {
+        var row = new JsonObject { ["id"] = "p", ["status"] = status };
+        if (kind == "done")
+            row["checkOutcomes"] = CheckOutcomesFor("passed");
+        Assert.Equal(new ProjectStatusView(text, kind), ChatViews.Status(JsonNode.Parse(snapshot)!, row));
+    }
+
+    [Theory]
+    [InlineData("did-not-run", "Tests did not run")]
+    [InlineData("command-not-found", "Tests did not run")]
+    [InlineData("not-run", "Tests did not run")]
+    [InlineData("launch-failed", "Tests did not run")]
+    [InlineData("failed", "Checks failed")]
+    [InlineData("timed-out", "Checks timed out")]
+    [InlineData("reported-only", "Finished: check the result")]
+    [InlineData("unknown", "Finished: check the result")]
+    [InlineData("legacy", "Finished: check the result")]
+    public void Project_status_never_claims_done_when_checks_are_unmet_or_legacy(string checkKind, string expectedText)
+    {
+        var checkOutcomes = checkKind == "legacy" ? null : CheckOutcomesFor(checkKind);
+
+        var goalRow = new JsonObject { ["id"] = "p", ["status"] = "running", ["checkOutcomes"] = checkOutcomes?.DeepClone() };
+        var goalStatus = ChatViews.Status(JsonNode.Parse("""{ "autonomy": { "p": { "enabled": true, "stopReason": "GOAL_REACHED" } } }""")!, goalRow);
+        Assert.Equal(expectedText, goalStatus.Text);
+        Assert.Equal("attention", goalStatus.Kind);
+
+        var completeRow = new JsonObject { ["id"] = "p", ["status"] = "complete", ["checkOutcomes"] = checkOutcomes?.DeepClone() };
+        var completeStatus = ChatViews.Status(JsonNode.Parse("""{}""")!, completeRow);
+        Assert.Equal(expectedText, completeStatus.Text);
+        Assert.Equal("attention", completeStatus.Kind);
+    }
+
+    [Theory]
+    [InlineData("zero-runtime")]
+    [InlineData("skipped")]
+    [InlineData("passed")]
+    public void Project_status_allows_done_for_zero_runtime_skipped_and_passed_checks(string checkKind)
+    {
+        var checkOutcomes = CheckOutcomesFor(checkKind);
+        var goalRow = new JsonObject { ["id"] = "p", ["status"] = "running", ["checkOutcomes"] = checkOutcomes.DeepClone() };
+        Assert.Equal(new ProjectStatusView("Goal reached", "done"),
+            ChatViews.Status(JsonNode.Parse("""{ "autonomy": { "p": { "enabled": true, "stopReason": "GOAL_REACHED" } } }""")!, goalRow));
+
+        var completeRow = new JsonObject { ["id"] = "p", ["status"] = "complete", ["checkOutcomes"] = checkOutcomes.DeepClone() };
+        Assert.Equal(new ProjectStatusView("Done", "done"),
+            ChatViews.Status(JsonNode.Parse("""{}""")!, completeRow));
+    }
+
+    [Fact]
+    public void Project_status_reads_nested_checkOutcomes_and_ignores_disabled_autonomy_goal_reached()
+    {
+        var nestedMegaTask = new JsonObject
+        {
+            ["id"] = "p",
+            ["status"] = "complete",
+            ["megaTask"] = new JsonObject { ["checkOutcomes"] = CheckOutcomesFor("did-not-run") }
+        };
+        Assert.Equal(new ProjectStatusView("Tests did not run", "attention"),
+            ChatViews.Status(JsonNode.Parse("""{ "autonomy": { "p": { "enabled": false, "stopReason": "GOAL_REACHED" } } }""")!, nestedMegaTask));
+
+        var nestedResults = new JsonObject
+        {
+            ["id"] = "p",
+            ["status"] = "running",
+            ["results"] = new JsonArray(new JsonObject { ["checkOutcomes"] = CheckOutcomesFor("timed-out") })
+        };
+        Assert.Equal(new ProjectStatusView("Checks timed out", "attention"),
+            ChatViews.Status(JsonNode.Parse("""{ "autonomy": { "p": { "enabled": true, "stopReason": "GOAL_REACHED" } } }""")!, nestedResults));
+
+        var stillRunning = new JsonObject
+        {
+            ["id"] = "p",
+            ["status"] = "running",
+            ["checkOutcomes"] = CheckOutcomesFor("did-not-run")
+        };
+        Assert.Equal(new ProjectStatusView("Crew working", "running"),
+            ChatViews.Status(JsonNode.Parse("""{ "autonomy": { "p": { "enabled": true } } }""")!, stillRunning));
+    }
 
     [Fact]
     public void Says_who_is_working_and_for_how_long()
