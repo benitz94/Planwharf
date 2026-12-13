@@ -157,6 +157,17 @@ public class NativeUpdaterTests
     }
 
     [Fact]
+    public void A_planwharf_started_from_a_crew_step_opens_no_window()
+    {
+        // Owner, 13 December 2026: an empty Planwharf opened on the screen while the crew worked.
+        Assert.Null(Program.CrewStep(null));
+        Assert.Null(Program.CrewStep(""));
+        var errors = new StringWriter();
+        Assert.Equal(3, Program.CrewStep("1", errors));
+        Assert.Contains("does not open a window", errors.ToString());
+    }
+
+    [Fact]
     public void Finish_update_is_handled_before_a_window_and_rejects_bad_arguments()
     {
         Assert.Null(Program.FinishUpdate([]));

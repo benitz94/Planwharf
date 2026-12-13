@@ -535,6 +535,14 @@ public sealed partial class MainWindow : Window
             Button? whatNowButton;
             var folder = Str(work.Row?["folder"]);
 
+            Button? secondButton = null;
+            Button PushButton(int ahead, Look.Kind kind)
+            {
+                var button = Look.Button(Strings.Format(ahead == 1 ? "Push {0} commit to GitHub" : "Push {0} commits to GitHub", ahead), "rocket", kind);
+                button.Click += async (_, _) => await CommitAsync(projectId, work.Id, false, ahead, "push", true);
+                return button;
+            }
+
             Button TellLeadToFixButton()
             {
                 var button = Look.Button(Strings.T("Tell the lead to fix it"), "alert", Look.Kind.Small);
@@ -560,13 +568,14 @@ public sealed partial class MainWindow : Window
             {
                 whatNowText = Strings.T("Run the required checks so observed results are recorded, or tell the lead to fix it.");
                 whatNowButton = TellLeadToFixButton();
+                // The owner decides: commits waiting to go to GitHub are offered here too, not only inside the fold
+                // (owner, 13 December 2026: "I pushed with the hidden button").
+                if (card.Repo is { Git: true } unmetRepo && unmetRepo.Ahead > 0) secondButton = PushButton(unmetRepo.Ahead, Look.Kind.Small);
             }
             else if (card.Repo is { Git: true } repo && repo.Ahead > 0)
             {
                 whatNowText = Strings.T("Review the changed files and push the branch to GitHub.");
-                var ahead = repo.Ahead;
-                whatNowButton = Look.Button(Strings.Format(ahead == 1 ? "Push {0} commit to GitHub" : "Push {0} commits to GitHub", ahead), "rocket", Look.Kind.Primary);
-                whatNowButton.Click += async (_, _) => await CommitAsync(projectId, work.Id, false, ahead, "push", true);
+                whatNowButton = PushButton(repo.Ahead, Look.Kind.Primary);
             }
             else if (card.Repo is { Git: true, Uncommitted: > 0 } uncommittedRepo)
             {
@@ -590,6 +599,7 @@ public sealed partial class MainWindow : Window
             var line3 = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
             line3.Children.Add(new TextBlock { Text = whatNowText, Foreground = Palette.Text, FontSize = 14, VerticalAlignment = VerticalAlignment.Center });
             if (whatNowButton != null) line3.Children.Add(whatNowButton);
+            if (secondButton != null) line3.Children.Add(secondButton);
             panel.Children.Add(line3);
             if (decisions.Count > 0) panel.Children.Add(DecisionBox(decisions));
 
