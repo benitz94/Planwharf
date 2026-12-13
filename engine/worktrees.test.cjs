@@ -87,7 +87,11 @@ test('drop removes a part copy git no longer knows, and a part branch that is al
   // Owner, 2 December 2026: Drop this work stopped on "fatal: not a git repository (or any of the parent directories): .git".
   const f = fixture(t), first = part(f, 'ST-1', 1), second = part(f, 'ST-2', 2);
   fs.rmSync(path.join(first.folder, '.git'), { force: true });
-  assert.throws(() => worktrees.cleanup({ ...f, parts: [first] }), /not a git repository/i, 'completion keeps a broken copy for the owner');
+  let missing;
+  try { worktrees.cleanup({ ...f, parts: [first] }); }
+  catch (error) { missing = error; }
+  assert.ok(missing, 'completion keeps a broken copy for the owner');
+  assert.doesNotMatch(missing.message, /recoverable changes/i);
   assert.equal(fs.existsSync(first.folder), true);
   git(f.folder, 'worktree', 'remove', '--force', second.folder);
   git(f.folder, 'branch', '-D', second.branch);

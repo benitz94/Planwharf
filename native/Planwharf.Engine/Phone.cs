@@ -623,10 +623,15 @@ public static class Phone
                 }
                 JsonNode? data = null;
                 try { data = JsonNode.Parse(body); } catch { }
-                var ok = res.IsSuccessStatusCode && (data?["ok"]?.GetValue<bool>() ?? false);
+                var reportedOk = false;
+                try { reportedOk = data?["ok"]?.GetValue<bool>() ?? false; } catch { reportedOk = false; }
+                var ok = res.IsSuccessStatusCode && reportedOk;
                 if (!ok)
                 {
-                    var reason = data?["description"]?.GetValue<string>() ?? $"HTTP {code}";
+                    // A nested or non-text description must not discard the HTTP status.
+                    string? description = null;
+                    try { description = data?["description"]?.GetValue<string>(); } catch { description = null; }
+                    var reason = string.IsNullOrEmpty(description) ? $"HTTP {code}" : description;
                     return new JsonObject { ["ok"] = false, ["updates"] = new JsonArray(), ["reason"] = reason, ["status"] = code };
                 }
                 var updates = Copy(data?["result"]) as JsonArray ?? new JsonArray();

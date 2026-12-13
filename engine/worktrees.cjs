@@ -11,6 +11,11 @@ function git(folder, args) {
   return result.stdout.trim();
 }
 
+function branchListed(folder, branch) {
+  try { return git(folder, ['branch', '--list', branch]).length > 0; }
+  catch { return true; }
+}
+
 function repository(folder) {
   const root = linkedWorkspace(folder);
   if (!root || !safeGitWorkspace(root)) return false;
@@ -116,7 +121,8 @@ function cleanup({ folder, dir, projectId, megaId, parts, discardBranches = fals
     try { git(folder, ['branch', discardBranches ? '-D' : '-d', part.branch]); }
     catch (error) {
       // Drop this work does not stop on a part branch that is already gone.
-      if (!discardBranches || !/not found/i.test(error.message)) throw error;
+      // Git's own wording is translated, so absence is read from the branch list.
+      if (!discardBranches || branchListed(folder, part.branch)) throw error;
     }
   }
 }

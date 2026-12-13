@@ -60,6 +60,12 @@ public sealed class Worktrees
         return reply.Stdout.Trim();
     }
 
+    bool BranchListed(string folder, string branch)
+    {
+        try { return Git(folder, "branch", "--list", branch).Length > 0; }
+        catch { return true; }
+    }
+
     public bool Repository(string folder)
     {
         var root = ProjectWorkspace.LinkedWorkspace(folder);
@@ -206,9 +212,10 @@ public sealed class Worktrees
             }
             else Git(folder, "worktree", "prune");
             try { Git(folder, "branch", discardBranches ? "-D" : "-d", part.Branch); }
-            catch (InvalidOperationException error) when (discardBranches && error.Message.Contains("not found", StringComparison.OrdinalIgnoreCase))
+            catch (InvalidOperationException) when (discardBranches && !BranchListed(folder, part.Branch))
             {
                 // Drop this work does not stop on a part branch that is already gone.
+                // Git's own wording is translated, so absence is read from the branch list.
             }
         }
     }
