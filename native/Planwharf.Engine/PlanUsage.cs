@@ -76,13 +76,18 @@ public static class PlanUsage
         return double.NaN;
     }
 
-    public static JsonObject UnreadPlan(string id, string? reason) => PlanStatus.WithStatus(
-        id == "ChatGPT" ? "codex" : id == "Grok" ? "grok" : "antigravity", new JsonObject
-        {
-            ["id"] = id, ["label"] = id, ["readable"] = false, ["exhausted"] = false,
-            ["pct"] = null, ["leftPct"] = null, ["source"] = null,
-            ["reason"] = string.IsNullOrEmpty(reason) ? "Not readable" : reason, ["windows"] = new JsonArray()
-        });
+    // A usage read that fails is not proof that the login is gone: the AI program renews its own login
+    // when it runs. Only the company's own answer (WithProviderError) or a refusal of its program marks it.
+    public static JsonObject UnreadPlan(string id, string? reason) => new()
+    {
+        ["id"] = id, ["label"] = id, ["readable"] = false, ["exhausted"] = false,
+        ["pct"] = null, ["leftPct"] = null, ["source"] = null,
+        ["reason"] = string.IsNullOrEmpty(reason) ? "Not readable" : reason, ["windows"] = new JsonArray(),
+        ["planStatus"] = "unknown"
+    };
+
+    public const string GrokRefused = "Grok usage could not be read: the usage service refused the saved login. The grok program renews it when it runs; Grok models are not stopped for this.";
+    public const string ChatGptRefused = "ChatGPT usage could not be read: the usage service refused the saved login. Codex renews it when it runs; ChatGPT models are not stopped for this.";
 
     public static JsonObject? WindowOf(JsonNode? raw, string name)
     {
@@ -279,11 +284,11 @@ public static class PlanUsage
                 var refreshed = await Refresh(dep, GrokRefresh, refresh, clientId, cancellationToken);
                 if (refreshed.Length > 0) token = refreshed;
             }
-            if (token.Length == 0) return UnreadPlan("Grok", "Grok login expired.");
+            if (token.Length == 0) return UnreadPlan("Grok", GrokRefused);
             var response = await Call(dep, new Request(GrokBilling, "GET", new Dictionary<string, string>
             { ["Authorization"] = "Bearer " + token, ["x-grok-client-surface"] = "grok-build", ["x-grok-client-version"] = version }, null), cancellationToken);
             if (response.Status == 200 && response.Json is not null) return ParseGrokCredits(response.Json);
-            return WithProviderError("grok", "Grok", response.Json, response.Status == 401 ? "Grok login expired." : $"Grok usage HTTP {response.Status}.");
+            return WithProviderError("grok", "Grok", response.Json, response.Status == 401 ? GrokRefused : $"Grok usage HTTP {response.Status}.");
         }
         catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
@@ -306,7 +311,7 @@ public static class PlanUsage
         try
         {
             var token = access.Length > 0 ? access : await Refresh(dep, ChatGptRefresh, refresh, CodexClientId, cancellationToken);
-            if (token.Length == 0) return UnreadPlan("ChatGPT", "ChatGPT login expired.");
+            if (token.Length == 0) return UnreadPlan("ChatGPT", ChatGptRefused);
             async Task<(int Status, JsonNode? Json)> Usage(string bearer)
             {
                 var headers = new Dictionary<string, string>
@@ -322,7 +327,7 @@ public static class PlanUsage
             }
             if (response.Status == 200 && response.Json is not null) return ParseChatGptUsage(response.Json);
             return WithProviderError("codex", "ChatGPT", response.Json,
-                response.Status == 401 ? "ChatGPT login expired." : $"ChatGPT usage HTTP {response.Status}.");
+                response.Status == 401 ? ChatGptRefused : $"ChatGPT usage HTTP {response.Status}.");
         }
         catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {

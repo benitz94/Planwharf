@@ -132,6 +132,35 @@ public sealed partial class ExecutionBridge
         Options = options;
         Data = new ExecutionData(options.Store);
     }
+    // The number of a part's branch (<work branch>--part-N) is unique in the project, not only in its work: a
+    // work that continues a stopped one must not take a branch the earlier parts' worktrees still hold (job 45:
+    // "'port/45-phase5--part-1' is already used by worktree", 2026-11-25). A branch that exists is skipped; the
+    // number stays with the part, so the part finds its worktree again when it runs again. Port of partIndex.
+    int PartIndex(JsonObject mega, JsonObject sub, Worktrees? trees, string? folder, string? workBranch)
+    {
+        if (sub["worktreeIndex"] is JsonValue saved && saved.TryGetValue<int>(out var kept)) return kept;
+        var projectId = Execution.Text(mega["projectId"]);
+        var projectMegas = Data.MegaTasks.OfType<JsonObject>().Where(other => Execution.Text(other["projectId"]) == projectId).ToList();
+        var megaIds = projectMegas.Select(other => Execution.Text(other["id"])).ToHashSet(StringComparer.Ordinal);
+        var taken = projectMegas.SelectMany(other => (other["worktreeParts"] as JsonArray ?? []).OfType<JsonObject>())
+            .Select(part => System.Text.RegularExpressions.Regex.Match(Execution.Text(part["branch"]), @"--part-(\d+)$"))
+            .Select(match => match.Success && int.TryParse(match.Groups[1].Value, out var n) ? n : 0)
+            .Concat(Data.SubTasks.OfType<JsonObject>().Where(other => megaIds.Contains(Execution.Text(other["megaTaskId"])))
+                .Select(other => other["worktreeIndex"] is JsonValue v && v.TryGetValue<int>(out var n) ? n : 0));
+        var index = Math.Max(SubTasks(mega).ToList().FindIndex(s => ReferenceEquals(s, sub)) + 1, taken.Select(n => n + 1).DefaultIfEmpty(0).Max());
+        if (trees is { } git && folder is { } root && workBranch is { } branch)
+        {
+            bool Exists(int number)
+            {
+                try { git.Git(root, "show-ref", "--verify", "--quiet", "refs/heads/" + git.BranchFor(branch, number)); return true; }
+                catch (InvalidOperationException) { return false; }
+            }
+            for (var tries = 0; tries < 200 && Exists(index); tries++) index++;
+        }
+        sub["worktreeIndex"] = index;
+        return index;
+    }
+
     IReadOnlyList<JsonObject> SubTasks(JsonObject mega) => Data.SubTasks.OfType<JsonObject>()
         .Where(sub => JsonNode.DeepEquals(sub["megaTaskId"], mega["id"])).ToArray();
 
@@ -1393,13 +1422,16 @@ public sealed partial class ExecutionBridge
         {
             try
             {
-                var index = SubTasks(mega).ToList().FindIndex(s => ReferenceEquals(s, sub)) + 1;
-                if (Options.CreateWorktree is not null) worktree = Options.CreateWorktree(folder, Options.Directory, projectId, megaId, Execution.Text(sub["id"]), index);
+                if (Options.CreateWorktree is not null) worktree = Options.CreateWorktree(folder, Options.Directory, projectId, megaId, Execution.Text(sub["id"]), PartIndex(mega, sub, null, null, null));
                 else if (Options.Git is not null)
                 {
                     var trees = new Worktrees(Options.Git);
-                    if (trees.Repository(folder)) worktree = trees.Create(folder, Options.Directory, projectId, megaId,
-                        Execution.Text(sub["id"]), index, trees.Git(folder, "branch", "--show-current"));
+                    if (trees.Repository(folder))
+                    {
+                        var workBranch = trees.Git(folder, "branch", "--show-current");
+                        worktree = trees.Create(folder, Options.Directory, projectId, megaId,
+                            Execution.Text(sub["id"]), PartIndex(mega, sub, trees, folder, workBranch), workBranch);
+                    }
                 }
             }
             catch (Exception error)
