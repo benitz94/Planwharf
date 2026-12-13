@@ -63,6 +63,9 @@ public interface IEngineServices
     // The attempts/state folder inside the data folder (.attempts-plan).
     string AttemptsFolder { get; }
 
+    // The same listener handles background polls and the Phone setup check; its gate prevents overlap.
+    PhoneNotifier? PhoneNotifier => null;
+
     // The clock, injectable so tests are deterministic. Returns the current time as the engine formats it.
     Func<string> Now { get; }
 

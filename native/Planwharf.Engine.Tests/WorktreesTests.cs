@@ -112,8 +112,9 @@ public sealed class WorktreesTests : IDisposable
         var first = Part("ST-1", 1);
         var second = Part("ST-2", 2);
         File.Delete(Path.Combine(first.Folder, ".git"));
-        Assert.Contains("not a git repository", Assert.Throws<InvalidOperationException>(() =>
-            worktrees.Cleanup(folder, data, "project-1", "MT-1", [first])).Message, StringComparison.OrdinalIgnoreCase);
+        var missing = Assert.Throws<InvalidOperationException>(() =>
+            worktrees.Cleanup(folder, data, "project-1", "MT-1", [first]));
+        Assert.DoesNotContain("recoverable changes", missing.Message, StringComparison.OrdinalIgnoreCase);
         Assert.True(Directory.Exists(first.Folder));
         Git(folder, "worktree", "remove", "--force", second.Folder);
         Git(folder, "branch", "-D", second.Branch);

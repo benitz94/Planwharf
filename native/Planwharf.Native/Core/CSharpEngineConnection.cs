@@ -102,6 +102,7 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
     internal string? AppRootOverride { get; set; }
     internal bool Phase2 { get; set; } = true;
     internal PhoneNotifier? PhoneNotifier => _phoneNotifier;
+    PhoneNotifier? IEngineServices.PhoneNotifier => _phoneNotifier;
 
     internal void MonitorTick() => _ = MonitorTickAsync();
     internal Task WaitMonitorBackgroundAsync() => Volatile.Read(ref _monitorBackground);

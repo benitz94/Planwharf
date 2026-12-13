@@ -14,6 +14,11 @@ namespace Planwharf.Native;
 public sealed partial class MainWindow
 {
     JsonNode? autoSwitch, skills, updates, phone, appSettings;
+    string phonePollState = "not_checked";
+    int phoneStatusGeneration;
+    TextBlock? phoneStatus;
+    bool phoneSaving;
+    string? phoneTokenDraft;
     readonly HashSet<string> githubDeclined = new();
 
     // Extra tools for one project's team, all off by default (same words as the chat page).
@@ -29,8 +34,9 @@ public sealed partial class MainWindow
     static bool Flag(JsonNode? node) => node is JsonValue value && value.TryGetValue<bool>(out var flag) && flag;
 
     // For the window tests: what the server would answer for these sections.
-    public void ShowSettings(JsonNode autoSwitchState, JsonNode programs, JsonNode updateState, JsonNode? phoneState = null, JsonNode? applicationSettings = null)
+    public void ShowSettings(JsonNode autoSwitchState, JsonNode programs, JsonNode updateState, JsonNode? phoneState = null, JsonNode? applicationSettings = null, string telegramPollState = "not_checked")
     {
+        phonePollState = telegramPollState;
         autoSwitch = autoSwitchState; skills = programs; updates = updateState; phone = phoneState; appSettings = applicationSettings; sideSig = null; Render();
     }
 
@@ -43,6 +49,7 @@ public sealed partial class MainWindow
         try { skills = (await api.SkillsAsync())["programs"]; } catch { skills = new JsonArray(); }
         try { updates = await api.UpdatesAsync(checkUpdates); } catch { /* offline checks never interrupt work */ }
         try { phone = await api.PhoneSettingsAsync(); } catch { phone = new JsonObject(); }
+        try { phonePollState = Str((await api.PhonePollStateAsync())["state"]); } catch { phonePollState = "unavailable"; }
         if (projectId != null && !repoRaw.ContainsKey(projectId)) _ = LoadRepoAsync(projectId, CurrentWorkId(), false);
         sideSig = null; Render();
     }
@@ -59,6 +66,20 @@ public sealed partial class MainWindow
 
     string SettingsSignature() => (CurrentRow()?["github"]?.ToJsonString() ?? "") + GithubOffer(CurrentRow()) + snapshot?["mode"]?.ToJsonString()
         + snapshot?["projectTools"]?[projectId ?? ""]?.ToJsonString() + autoSwitch?.ToJsonString() + skills?.ToJsonString() + updates?.ToJsonString() + phone?.ToJsonString() + appSettings?.ToJsonString();
+
+    async Task RefreshPhoneStatusAsync()
+    {
+        if (api == null || sideMode != "settings" || phoneStatus == null || phoneSaving) return;
+        var generation = phoneStatusGeneration;
+        string state;
+        try { state = Str((await api.PhonePollStateAsync())["state"]); }
+        catch { state = "unavailable"; }
+        // A save-and-check that finished while this read was waiting has the newer result.
+        if (sideMode != "settings" || phoneSaving || generation != phoneStatusGeneration || phoneStatus == null) return;
+        phonePollState = state;
+        // Update just the status: rebuilding Settings would discard a token being typed.
+        phoneStatus.Text = PhoneSetupView.Status(state, Str(phone?["language"]));
+    }
 
     // The heading of a Settings section, with the same icon and colour as in the chat page.
     static Control SettingsHead(string text)
@@ -393,6 +414,8 @@ public sealed partial class MainWindow
 
     void PhoneSection()
     {
+        var language = Str(phone?["language"]);
+        string Text(string key) => Strings.T(key, language);
         side.Children.Add(SettingsHead(Strings.T("Phone")));
         side.Children.Add(Explain(Strings.T("Alerts on your phone when work finishes or needs you, and short Telegram commands.")));
 
@@ -404,24 +427,28 @@ public sealed partial class MainWindow
         side.Children.Add(ntfyTopicBox);
 
         var tgEnabled = Flag(phone?["telegram"]?["enabled"]);
-        var tgToggle = new ToggleSwitch { OnContent = Strings.T("Telegram bot"), OffContent = Strings.T("Telegram bot"), IsChecked = tgEnabled };
-        side.Children.Add(tgToggle);
-        side.Children.Add(Explain(Strings.T("Create a bot with @BotFather and paste its token here.")));
-        var tokenBox = Look.Field(new TextBox { Watermark = Flag(phone?["telegram"]?["tokenConfigured"]) ? Strings.Format("Token saved ({0}). Paste new token to replace.", Str(phone?["telegram"]?["tokenPreview"])) : Strings.T("Bot token from @BotFather") });
+        side.Children.Add(Explain(Text("1. Paste the bot token")));
+        side.Children.Add(Explain(Text("Create a bot with @BotFather and paste its token here.")));
+        var tokenBox = Look.Field(new TextBox { PasswordChar = '●', Text = phoneTokenDraft, Watermark = Flag(phone?["telegram"]?["tokenConfigured"]) ? string.Format(Strings.Culture, Text("Token saved ({0}). Paste new token to replace."), Str(phone?["telegram"]?["tokenPreview"])) : Text("Bot token from @BotFather") });
+        Avalonia.Automation.AutomationProperties.SetName(tokenBox, Text("1. Paste the bot token"));
         side.Children.Add(tokenBox);
+        side.Children.Add(Explain(Text("2. Turn Telegram on")));
+        var tgToggle = new ToggleSwitch { OnContent = Text("Telegram bot"), OffContent = Text("Telegram bot"), IsChecked = tgEnabled };
+        side.Children.Add(tgToggle);
+        side.Children.Add(Explain(Text("3. Send this code")));
 
         var paired = Flag(phone?["telegram"]?["paired"]);
         if (paired)
         {
             var who = Str(phone?["telegram"]?["pairedUsername"]) is { Length: > 0 } u ? $" (@{u})" : "";
-            side.Children.Add(Explain(Strings.Format("Connected to chat {0}{1}. Responds to /status, /stop \u003Cproject\u003E, /resume \u003Cproject\u003E.", Str(phone?["telegram"]?["pairedChatId"]), who)));
-            var unpairBtn = Small(Strings.T("Unpair"));
+            side.Children.Add(Explain(string.Format(Strings.Culture, Text("Connected to chat {0}{1}. Responds to /status, /stop <project>, /resume <project>."), Str(phone?["telegram"]?["pairedChatId"]), who)));
+            var unpairBtn = Small(Text("Unpair"));
             unpairBtn.Click += async (_, _) =>
             {
                 await DoAsync(async () => {
                     phone = await api!.SetPhoneSettingsAsync(new { telegram = new { unpair = true } });
                     sideSig = null; Render();
-                }, Strings.T("Telegram unpaired."));
+                }, Text("Telegram unpaired."));
             };
             side.Children.Add(unpairBtn);
         }
@@ -430,22 +457,27 @@ public sealed partial class MainWindow
             var code = Str(phone?["telegram"]?["startCode"]);
             if (code.Length > 0)
             {
-                side.Children.Add(Explain(Strings.Format("Open your bot in Telegram and send this code to connect:\n{0}", code)));
-                var newCodeBtn = Small(Strings.T("New code"));
+                side.Children.Add(Explain(string.Format(Strings.Culture, Text("Open your bot in Telegram and send this code to connect:\n{0}"), code)));
+                var newCodeBtn = Small(Text("New code"));
                 newCodeBtn.Click += async (_, _) =>
                 {
                     await DoAsync(async () => {
                         phone = await api!.SetPhoneSettingsAsync(new { telegram = new { resetStartCode = true } });
                         sideSig = null; Render();
-                    }, Strings.T("New start code generated."));
+                    }, Text("New start code generated."));
                 };
                 side.Children.Add(newCodeBtn);
             }
         }
 
-        var saveBtn = Small(Strings.T("Save Phone settings"), primary: true);
+        var status = Explain(PhoneSetupView.Status(phonePollState, language));
+        phoneStatus = status;
+        Avalonia.Automation.AutomationProperties.SetLiveSetting(status, Avalonia.Automation.AutomationLiveSetting.Polite);
+        side.Children.Add(status);
+        var saveBtn = Small(Text("Save and check connection"), primary: true);
         saveBtn.Click += async (_, _) =>
         {
+            if (phoneSaving || !saveBtn.IsEnabled) return;
             var topic = ntfyTopicBox.Text?.Trim() ?? "";
             var token = tokenBox.Text?.Trim();
             var patch = new Dictionary<string, object>
@@ -464,22 +496,41 @@ public sealed partial class MainWindow
             {
                 patch["telegramToken"] = token;
             }
-            await DoAsync(async () => {
-                phone = await api!.SetPhoneSettingsAsync(patch);
-                sideSig = null; Render();
-            }, Strings.T("Phone settings saved."));
+            // The following redraw starts from saved settings, so keep a failed paste until the save succeeds.
+            phoneTokenDraft = string.IsNullOrEmpty(token) ? null : tokenBox.Text;
+            saveBtn.IsEnabled = false;
+            phoneSaving = true;
+            try
+            {
+                await DoAsync(async () => {
+                    phone = await api!.SetPhoneSettingsAsync(patch);
+                    phoneTokenDraft = null;
+                    tokenBox.Clear();
+                    string checkedState;
+                    try
+                    {
+                        checkedState = Str((await api.CheckPhoneConnectionAsync())?["state"]);
+                        if (checkedState.Length == 0) checkedState = "unavailable";
+                    }
+                    catch { checkedState = "unavailable"; }
+                    phonePollState = checkedState;
+                    phoneStatusGeneration++;
+                    sideSig = null; Render();
+                }, Text("Phone settings saved."));
+            }
+            finally { phoneSaving = false; saveBtn.IsEnabled = true; }
         };
 
-        var testBtn = Small(Strings.T("Send test alert"));
+        var testBtn = Small(Text("Send test alert"));
         testBtn.Click += async (_, _) =>
         {
             await DoAsync(async () => {
                 var sent = await api!.TestPhoneAlertAsync();
                 var ntfy = sent?["result"]?["ntfy"];
                 var telegram = sent?["result"]?["telegram"];
-                if (ntfy == null && telegram == null) throw new InvalidOperationException(Strings.T("Turn on a phone channel and save it before sending a test."));
-                if ((ntfy != null && !Flag(ntfy["ok"])) || (telegram != null && !Flag(telegram["ok"]))) throw new InvalidOperationException(Strings.T("The test alert could not be delivered."));
-            }, Strings.T("Test alert sent."));
+                if (ntfy == null && telegram == null) throw new InvalidOperationException(Text("Turn on a phone channel and save it before sending a test."));
+                if ((ntfy != null && !Flag(ntfy["ok"])) || (telegram != null && !Flag(telegram["ok"]))) throw new InvalidOperationException(Text("The test alert could not be delivered."));
+            }, Text("Test alert sent."));
         };
 
         side.Children.Add(Row(saveBtn, testBtn));
