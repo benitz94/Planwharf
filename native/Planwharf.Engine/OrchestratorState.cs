@@ -489,6 +489,14 @@ public sealed class OrchestratorState
 
     public void AttachExecutionBridge(ExecutionBridge? bridge) => _executionBridge = bridge;
 
+    // Composition operations that initialize roster preferences must own the same gate as
+    // Snapshot and Persist. Keep this callback synchronous; do not fork work under its scope.
+    internal T WithStore<T>(Func<T> work)
+    {
+        using var _ = EnterGate();
+        return work();
+    }
+
     private IDisposable EnterGate()
     {
         if (_gateDepth.Value > 0)

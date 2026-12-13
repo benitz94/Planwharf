@@ -571,7 +571,15 @@ public sealed partial class Orchestrator
         };
     }
 
-    public JsonArray Roster(string? projectId = null) => OrchestratorTeamModels.BuildRoster(RosterContext(projectId));
+    // Order is always state, then catalog. State snapshots already own the first gate
+    // when they call the roster collaborator; neither gate is held across an await.
+    T WithTeamState<T>(Func<T> work) => _state.WithStore(() =>
+    {
+        lock (_catalogGate) return work();
+    });
+
+    public JsonArray Roster(string? projectId = null)
+        => WithTeamState(() => OrchestratorTeamModels.BuildRoster(RosterContext(projectId)));
     public IReadOnlyList<JsonObject> RosterRows(string? projectId = null) => [.. Roster(projectId).OfType<JsonObject>()];
 
     public JsonObject? TeamFor(string? projectId = null)
@@ -587,7 +595,7 @@ public sealed partial class Orchestrator
         return string.IsNullOrEmpty(id) ? null : id;
     }
 
-    public JsonObject? LeadModel() => OrchestratorTeamModels.SelectLead(RosterContext());
+    public JsonObject? LeadModel() => WithTeamState(() => OrchestratorTeamModels.SelectLead(RosterContext()));
 
     public string ProjectLeadLabel(string projectId) => ProjectLeadLabel(projectId, LeadModel());
 
@@ -603,6 +611,9 @@ public sealed partial class Orchestrator
 
     // A new project team starts as a copy of the shared team.
     public JsonObject EnsureTeam(string projectId)
+        => WithTeamState(() => EnsureTeamCore(projectId));
+
+    JsonObject EnsureTeamCore(string projectId)
     {
         if (Store["projectTeams"] is not JsonObject teams) { teams = new JsonObject(); Store["projectTeams"] = teams; }
         if (teams[projectId] is JsonObject existing) return existing;
@@ -1111,9 +1122,12 @@ public sealed partial class Orchestrator
     // snapshot: async projectId => { refreshResearch(); return snapshot(await opts.readPlan(), projectId); }
     public async Task<OrchestratorStateSnapshot> SnapshotAsync(string? projectId = null, CancellationToken cancellationToken = default)
     {
-        _state.RefreshResearch();
         var plan = await _options.ReadPlan!(cancellationToken).ConfigureAwait(false);
-        return EnrichSnapshot(_state.Snapshot(plan, projectId));
+        return WithTeamState(() =>
+        {
+            _state.RefreshResearch();
+            return EnrichSnapshot(_state.Snapshot(plan, projectId));
+        });
     }
 
     public async Task<OrchestratorStateSnapshot> TickAsync(string? projectId = null, CancellationToken cancellationToken = default)
@@ -1122,6 +1136,9 @@ public sealed partial class Orchestrator
     public JsonObject AiUsage() => AiUsageView(global::Planwharf.Engine.StepOutcomes.OutcomesSummary(StepOutcomes()));
 
     OrchestratorStateSnapshot EnrichSnapshot(OrchestratorStateSnapshot snapshot)
+        => WithTeamState(() => EnrichSnapshotCore(snapshot));
+
+    OrchestratorStateSnapshot EnrichSnapshotCore(OrchestratorStateSnapshot snapshot)
     {
         // A project's data filter does not enter its team scope. Only WithTeam does, as in Node.
         var scope = CurrentProjectId;

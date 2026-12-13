@@ -32,6 +32,19 @@ Ported so far: `account-folders`, `activity`, `activity-events`, `activity-evide
 `step-outcomes`, `structured-final`, `supervisor`, `temp-cleanup`, `time-left`, `worker-result`,
 `worktrees`, `orchestrator-state`.
 
+## Job 76 concurrent accounts and disposal evidence, verified locally
+
+Roster and lead initialization could change orchestrator JSON outside the state gate, so a concurrent
+account add and snapshot could fail inside `SerializeStore`. Disposal then replaced that first error
+with "Planwharf is already using this data". The gate now covers that initialization. Disposal still
+keeps the lock when shutdown, timeout, or ownership is uncertain, and it keeps the original exception
+as the inner exception. Verified on Linux from base `d62f49e` (Job 75b part 3, PR #311). Native tests
+564 passed, fake CLI tests 64 passed, and Release builds passed under the existing warning policy.
+`dotnet test native/Planwharf.Engine.Tests` had one pre-existing failure,
+`WorktreesTests.DropRemovesACopyGitNoLongerKnowsAndABranchAlreadyGone`, also present on that base when
+Git prints an Italian "not a repository" message. Windows and macOS CI were not run locally. Not pushed.
+See [the verification](engineering/job76-verification.md).
+
 ## Job 54 C# engine option, done, waiting for review
 
 Job 54 has all three sheet 53 implementation parts complete and marked **Done, waiting for review**
@@ -268,6 +281,7 @@ The crews so far use models from Anthropic, OpenAI, Google and xAI.
 
 | Job | Pull request | What | What the review changed |
 |---|---|---|---|
+| 76 | — | Concurrent account creation raced with roster initialization outside the orchestrator state gate, and disposal hid the first error. The gate now covers that initialization, and disposal keeps the underlying shutdown or timeout exception while still failing closed. [Verification](engineering/job76-verification.md) | Verified independently on Linux against `d62f49e`. Isolated baseline failed the controlled roster and lead cases and one concurrent run with both error stacks. Fixed tree: focused checks, 12 repeated concurrent runs, 564 native tests, and 64 fake CLI tests passed. Release builds kept the existing warning policy. One pre-existing worktree test still fails on localized Git output. Not pushed. Windows and macOS CI were not run locally |
 | 75a | #? | Project tools checked before any work starts: `ProjectPrerequisiteDiscovery` reads `*.csproj`/`global.json`, `package.json`, `pyproject.toml`/`requirements.txt`, `Cargo.toml` and `go.mod`; `ProjectPrerequisiteProbing` runs bounded version probes without a shell; `ProjectPrerequisites` combines them per project root into one report with the install command for this system and localized messages in `Strings.cs`. One guard in `Orchestrator.Work` (start, approval, resume), `Orchestrator.Autonomy` (start and direct approval), `Orchestrator.GoalSplitting` (next part), chat orders in `Orchestrator.Ask`, `Orchestrator.PullRequests.FixPullRequestAsync` (on the pull request's worktree) and `Execution` before `SpawnWorker` (research excluded) refuses missing or unknown tools, launches no worker and keeps the proposal and its approval. `POST /api/orchestrator/prerequisites/check` (`EngineRoutes.Projects`, `PlanwharfApi.CheckPrerequisitesAsync`) is **Check again**; the project row carries the block (`EngineRoutes`), and `ProjectViews.Prerequisites` with `MainWindow.PrerequisitesCard` show it with **Copy** and **Check again**. See [job 75 sheet](../native/porting/jobs/75-project-tools-check.md). | Done, verified: coordinator tests on fake projects, guard tests with zero worker launches on missing/unknown tools, route, card and localization tests; full `Engine.Tests` and `Native.Tests` on Linux. |
 | 74 | #295, #298, #299, #300 | Goal splitting across advisory sizing, first bounded part, native split card and whole-goal override, then merge-driven continuation and announcements. | Completed across the four reviewed slices below. |
 | 74d | #300 | Merge-driven split continuation, app and phone announcements, and chain recovery: `PrPanel.ReadBranchPullRequestAsync` confirms PR merges strictly (`headRefName`, `MERGED`, non-empty `mergedAt`); `GoalSplitting.NextReadyPart`/`AllPartsMerged` select dependency-ready parts and completion; `PlanFile.PrepareNextPart` and `UpdatePartStatus` manage parts `1..N`; `Orchestrator.GoalSplitting`, `Orchestrator.Autonomy`, and `Orchestrator.Work` advance parts on refreshed `origin/main` across restarts, stops, failures, and `LIMITS.MaxMegaTasks`; `CSharpEngineConnection` runs `GoalSplitTickAsync` in the monitor, wires `RunCommand` (`EngineRoutes.PullCommand` / `RunCommandOverride` / `PrPanel.SpawnRun`), and passes `Orchestrator.Store` to `PhoneSnapshot`; `WorkAlerts`, `PhoneNotifier` (Telegram + ntfy), `ProjectViews.Split`, `Strings.cs`, and `EngineRoutes` deliver deduplicated announcements and multi-part status updates. See [74d validation](../native/porting/jobs/74d-validation.md). | Integrated all 74d slices with `CSharpEngineConnection` monitor/phone/command wiring, `ProjectViews` split stop labels/sentences and Italian catalog entries in `Strings.cs`, and end-to-end fake-`gh` + real-git integration coverage in `EngineRoutesTests` and `GoalSplitCardTests`; verified `Planwharf.Engine` build, `Engine.Tests`, `Native.Tests`, `FakeCli.Tests`, `node scripts/engineering/ci.cjs`, and `git diff --check` on Linux. |

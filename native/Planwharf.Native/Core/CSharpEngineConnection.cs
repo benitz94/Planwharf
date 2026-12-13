@@ -1316,6 +1316,9 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
         Task previous;
         lock (_queueGate)
         {
+            // A request admitted before stop may reach the writer after its drain snapshot.
+            // Only already-running (reentrant) writes may continue after disposal starts.
+            if (Volatile.Read(ref _disposeOnce) != 0) throw NotAnswering();
             previous = _queueTail;
             _queueTail = gate.Task;
         }
@@ -1354,6 +1357,8 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
     internal static Func<EngineRequest, IEngineServices, CancellationToken, Task<EngineReply>>? TestDispatch { get; set; }
     internal TimeSpan RequestTimeout { get; set; } = TimeSpan.FromMinutes(15);
     internal TimeSpan ShutdownTimeout { get; set; } = TimeSpan.FromSeconds(30);
+    // Retain the task even after a timeout: tests can join it and late failures are observed.
+    internal Task ShutdownCompletion { get; private set; } = Task.CompletedTask;
     internal List<string> LifetimeTrace { get; } = [];
 
     public async Task<EngineReply> SendAsync(string method, string path, string? jsonBody, CancellationToken ct = default)
@@ -1646,6 +1651,7 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
         var monitorLoop = _monitorLoop;
 
         var closed = false;
+        Exception? closureError = null;
         try
         {
             if (inFlightMonitor is not null)
@@ -1661,13 +1667,18 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
             Note("drain");
             if (_orchestrator is not null)
             {
-                await _orchestrator.ShutdownAsync().WaitAsync(ShutdownTimeout).ConfigureAwait(false);
+                // Shutdown has synchronous persistence before its first await. Start it on a
+                // task so a blocked state gate or filesystem operation is also bounded.
+                ShutdownCompletion = Task.Run(() => _orchestrator.ShutdownAsync());
+                _ = ShutdownCompletion.ContinueWith(done => Log("shutdown failed: " + done.Exception),
+                    CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+                await ShutdownCompletion.WaitAsync(ShutdownTimeout).ConfigureAwait(false);
                 Note("shutdown");
             }
             closed = true;
         }
-        catch (TimeoutException) { Note("timeout"); }
-        catch (Exception) { Note("uncertain"); }
+        catch (TimeoutException error) { closureError = error; Note("timeout"); }
+        catch (Exception error) { closureError = error; Note("uncertain"); }
         finally
         {
             _monitorCts?.Dispose();
@@ -1676,7 +1687,7 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
         if (!closed)
         {
             // Fail closed: a write or shutdown may still be in progress. Leave the lock.
-            throw new InvalidOperationException(AlreadyUsing());
+            throw new InvalidOperationException(AlreadyUsing(), closureError);
         }
         if (!ReleaseIfOwner())
         {
