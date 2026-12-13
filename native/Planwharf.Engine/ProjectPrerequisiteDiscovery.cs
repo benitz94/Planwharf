@@ -160,7 +160,7 @@ public sealed record PrerequisiteDiscoveryResult(
 public static partial class ProjectPrerequisiteDiscovery
 {
     public const int DefaultMaxDepth = 6;
-    public const int DefaultMaxEntries = 2000;
+    public const int DefaultMaxEntries = 20000;
 
     static readonly Encoding StrictUtf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
@@ -185,7 +185,8 @@ public static partial class ProjectPrerequisiteDiscovery
         "out",
         ".next",
         ".nuxt",
-        ".cargo"
+        ".cargo",
+        "TestResults"
     };
 
     public static string GetToolKey(PrerequisiteToolKind kind) => kind switch

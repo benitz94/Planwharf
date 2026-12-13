@@ -538,12 +538,15 @@ public sealed class ProjectPrerequisitesCoordinatorTests : IDisposable
     }
 
     [Fact]
-    public async Task Bounded_scan_is_unknown()
+    public async Task Bounded_scan_does_not_stop_the_work()
     {
+        // Owner, 13 December 2026: Planwharf's own folder was "too big to check completely" and no work could start.
+        // The scan stops at its budget; the tools it found decide, and the stop stays recorded.
+        Write("global.json", """{"sdk":{"version":"10.0.100"}}""");
         for (var i = 0; i < 12; i++) Write($"d{i}/f.txt", "x");
         var report = await ProjectPrerequisites.CheckAsync(root, new Fake(AllTools).Seams() with { MaxEntries = 5 });
-        Assert.Equal(ProjectPrerequisiteState.Unknown, report.State);
-        Assert.Contains("too big", ProjectPrerequisites.Message(report));
+        Assert.Equal(ProjectPrerequisiteState.Ready, report.State);
+        Assert.Contains(report.Issues, i => i.Kind == DiscoveryIssueKind.EntryBudgetExceeded);
     }
 
     [Theory]
@@ -665,11 +668,11 @@ public sealed class ProjectPrerequisitesCoordinatorTests : IDisposable
     }
 
     [Fact]
-    public async Task Depth_budget_exceeded_surfaces_unknown()
+    public async Task Depth_budget_exceeded_is_recorded_without_stopping_the_work()
     {
         Write("a/b/c/go.mod", "module x\n\ngo 1.22\n");
         var report = await ProjectPrerequisites.CheckAsync(root, new Fake(AllTools).Seams() with { MaxDepth = 1 });
-        Assert.Equal(ProjectPrerequisiteState.Unknown, report.State);
+        Assert.Equal(ProjectPrerequisiteState.Ready, report.State);
         Assert.Contains(report.Issues, i => i.Kind == DiscoveryIssueKind.DepthBudgetExceeded);
     }
 

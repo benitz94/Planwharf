@@ -81,11 +81,17 @@ public static class ProjectPrerequisites
         }
         var state = tools.Any(t => t.Status is PrerequisiteProbeStatus.Missing or PrerequisiteProbeStatus.Incompatible)
             ? ProjectPrerequisiteState.Blocked
-            : tools.Any(t => t.Status == PrerequisiteProbeStatus.Unknown) || discovery.HasIssues
+            // A big project is checked as far as the budget goes: the tools found there decide. Stopping at the budget is
+            // not a reason to refuse every work (owner, 13 December 2026: Planwharf's own folder, with the crew's logs,
+            // was "too big to check completely" and no work could start).
+            : tools.Any(t => t.Status == PrerequisiteProbeStatus.Unknown) || discovery.Issues.Any(issue => !BudgetIssue(issue))
                 ? ProjectPrerequisiteState.Unknown
                 : ProjectPrerequisiteState.Ready;
         return new ProjectPrerequisiteReport(discovery.WorkspaceRoot, state, tools, discovery.Issues, os.Platform, now);
     }
+
+    static bool BudgetIssue(DiscoveryIssue issue) =>
+        issue.Kind is DiscoveryIssueKind.DepthBudgetExceeded or DiscoveryIssueKind.EntryBudgetExceeded;
 
     static async Task<PrerequisiteToolReport> CheckToolAsync(string workspaceRoot, ToolRequirement requirement,
         ProjectPrerequisiteSeams seams, OsEnvironmentInfo os, CancellationToken ct)
