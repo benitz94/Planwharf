@@ -613,15 +613,21 @@ public static class Phone
 
             using (res)
             {
-                var body = await res.Content.ReadAsStringAsync(cancellationToken);
+                var code = (int)res.StatusCode;
+                string body;
+                try { body = res.Content is null ? "" : await res.Content.ReadAsStringAsync(cancellationToken); }
+                catch (Exception ex)
+                {
+                    // The status is the only safe signal. The body can fail after Telegram has already said 401 or 409.
+                    return new JsonObject { ["ok"] = false, ["updates"] = new JsonArray(), ["reason"] = ex.Message, ["status"] = code };
+                }
                 JsonNode? data = null;
                 try { data = JsonNode.Parse(body); } catch { }
                 var ok = res.IsSuccessStatusCode && (data?["ok"]?.GetValue<bool>() ?? false);
                 if (!ok)
                 {
-                    var reason = data?["description"]?.GetValue<string>() ?? $"HTTP {(int)res.StatusCode}";
-                    return new JsonObject { ["ok"] = false, ["updates"] = new JsonArray(), ["reason"] = reason,
-                        ["status"] = (int)res.StatusCode };
+                    var reason = data?["description"]?.GetValue<string>() ?? $"HTTP {code}";
+                    return new JsonObject { ["ok"] = false, ["updates"] = new JsonArray(), ["reason"] = reason, ["status"] = code };
                 }
                 var updates = Copy(data?["result"]) as JsonArray ?? new JsonArray();
                 return new JsonObject { ["ok"] = true, ["updates"] = updates };

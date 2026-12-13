@@ -15,8 +15,10 @@ public sealed partial class MainWindow
 {
     JsonNode? autoSwitch, skills, updates, phone, appSettings;
     string phonePollState = "not_checked";
+    int phoneStatusGeneration;
     TextBlock? phoneStatus;
     bool phoneSaving;
+    string? phoneTokenDraft;
     readonly HashSet<string> githubDeclined = new();
 
     // Extra tools for one project's team, all off by default (same words as the chat page).
@@ -68,10 +70,12 @@ public sealed partial class MainWindow
     async Task RefreshPhoneStatusAsync()
     {
         if (api == null || sideMode != "settings" || phoneStatus == null || phoneSaving) return;
+        var generation = phoneStatusGeneration;
         string state;
         try { state = Str((await api.PhonePollStateAsync())["state"]); }
         catch { state = "unavailable"; }
-        if (sideMode != "settings" || phoneSaving) return;
+        // A save-and-check that finished while this read was waiting has the newer result.
+        if (sideMode != "settings" || phoneSaving || generation != phoneStatusGeneration || phoneStatus == null) return;
         phonePollState = state;
         // Update just the status: rebuilding Settings would discard a token being typed.
         phoneStatus.Text = PhoneSetupView.Status(state, Str(phone?["language"]));
@@ -425,7 +429,7 @@ public sealed partial class MainWindow
         var tgEnabled = Flag(phone?["telegram"]?["enabled"]);
         side.Children.Add(Explain(Text("1. Paste the bot token")));
         side.Children.Add(Explain(Text("Create a bot with @BotFather and paste its token here.")));
-        var tokenBox = Look.Field(new TextBox { PasswordChar = '●', Watermark = Flag(phone?["telegram"]?["tokenConfigured"]) ? string.Format(Strings.Culture, Text("Token saved ({0}). Paste new token to replace."), Str(phone?["telegram"]?["tokenPreview"])) : Text("Bot token from @BotFather") });
+        var tokenBox = Look.Field(new TextBox { PasswordChar = '●', Text = phoneTokenDraft, Watermark = Flag(phone?["telegram"]?["tokenConfigured"]) ? string.Format(Strings.Culture, Text("Token saved ({0}). Paste new token to replace."), Str(phone?["telegram"]?["tokenPreview"])) : Text("Bot token from @BotFather") });
         Avalonia.Automation.AutomationProperties.SetName(tokenBox, Text("1. Paste the bot token"));
         side.Children.Add(tokenBox);
         side.Children.Add(Explain(Text("2. Turn Telegram on")));
@@ -492,14 +496,25 @@ public sealed partial class MainWindow
             {
                 patch["telegramToken"] = token;
             }
+            // The following redraw starts from saved settings, so keep a failed paste until the save succeeds.
+            phoneTokenDraft = string.IsNullOrEmpty(token) ? null : tokenBox.Text;
             saveBtn.IsEnabled = false;
             phoneSaving = true;
             try
             {
                 await DoAsync(async () => {
                     phone = await api!.SetPhoneSettingsAsync(patch);
+                    phoneTokenDraft = null;
                     tokenBox.Clear();
-                    phonePollState = Str((await api.CheckPhoneConnectionAsync())?["state"]);
+                    string checkedState;
+                    try
+                    {
+                        checkedState = Str((await api.CheckPhoneConnectionAsync())?["state"]);
+                        if (checkedState.Length == 0) checkedState = "unavailable";
+                    }
+                    catch { checkedState = "unavailable"; }
+                    phonePollState = checkedState;
+                    phoneStatusGeneration++;
                     sideSig = null; Render();
                 }, Text("Phone settings saved."));
             }

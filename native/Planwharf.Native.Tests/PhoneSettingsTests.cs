@@ -63,6 +63,8 @@ public class PhoneSettingsTests
     [InlineData("missing_token", "Paste the bot token, then save and check the connection.", "Incolla il token del bot, poi salva e verifica la connessione.")]
     [InlineData("not_checked", "Save and check the connection to see whether Telegram is ready.", "Salva e verifica la connessione per sapere se Telegram è pronto.")]
     [InlineData("unavailable", "Could not reach Telegram. Check your connection and try again.", "Impossibile raggiungere Telegram. Controlla la connessione e riprova.")]
+    [InlineData("weird", "Could not reach Telegram. Check your connection and try again.", "Impossibile raggiungere Telegram. Controlla la connessione e riprova.")]
+    [InlineData("", "Could not reach Telegram. Check your connection and try again.", "Impossibile raggiungere Telegram. Controlla la connessione e riprova.")]
     public void Every_setup_message_is_visible_in_English_and_Italian(string state, string english, string italian)
     {
         var window = new MainWindow("test");

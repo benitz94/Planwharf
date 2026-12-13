@@ -144,4 +144,201 @@ public sealed class PhoneSetupTests : IDisposable
         Assert.Equal(2, calls);
         Assert.Equal("no_message", notifier.PollState);
     }
+
+    [Theory]
+    [InlineData(401, "wrong_token")]
+    [InlineData(409, "conflict")]
+    [InlineData(200, "unavailable")]
+    public async Task An_unreadable_response_keeps_its_status_and_hides_the_token(int status, string expected)
+    {
+        Phone.SavePhoneSettings(store, new JsonObject { ["telegram"] = new JsonObject { ["enabled"] = true } }, "synthetic-token");
+        var notifier = new PhoneNotifier(new PhoneNotifierOptions
+        {
+            StoreDir = store,
+            Fetch = (_, _) => Task.FromResult(new HttpResponseMessage((HttpStatusCode)status) { Content = new BrokenBody() })
+        });
+        await notifier.PollUpdatesAsync();
+        Assert.Equal(expected, notifier.PollState);
+        Assert.Equal("synthetic-token", File.ReadAllText(Path.Combine(store, "telegram-bot.token")).Trim());
+        Assert.DoesNotContain("synthetic-token", notifier.GetSettings().ToJsonString());
+        Assert.DoesNotContain("synthetic-token", File.ReadAllText(Path.Combine(store, "phone-settings.json")));
+    }
+
+    [Theory]
+    [InlineData(401, "wrong_token")]
+    [InlineData(409, "conflict")]
+    public async Task A_status_without_a_body_keeps_its_reason(int status, string expected)
+    {
+        Phone.SavePhoneSettings(store, new JsonObject { ["telegram"] = new JsonObject { ["enabled"] = true } }, "synthetic-token");
+        var notifier = new PhoneNotifier(new PhoneNotifierOptions
+        {
+            StoreDir = store,
+            Fetch = (_, _) => Task.FromResult(new HttpResponseMessage((HttpStatusCode)status))
+        });
+        await notifier.PollUpdatesAsync();
+        Assert.Equal(expected, notifier.PollState);
+        Assert.DoesNotContain("synthetic-token", notifier.GetSettings().ToJsonString());
+    }
+
+    [Fact]
+    public async Task A_transport_failure_is_unavailable_and_the_next_poll_recovers()
+    {
+        Phone.SavePhoneSettings(store, new JsonObject { ["telegram"] = new JsonObject { ["enabled"] = true } }, "synthetic-token");
+        var fail = true;
+        var notifier = new PhoneNotifier(new PhoneNotifierOptions
+        {
+            StoreDir = store,
+            Fetch = (_, _) => fail
+                ? Task.FromException<HttpResponseMessage>(new HttpRequestException("synthetic-token connection reset"))
+                : Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"ok":true,"result":[]}""") })
+        });
+        await notifier.PollUpdatesAsync();
+        Assert.Equal("unavailable", notifier.PollState);
+        Assert.DoesNotContain("synthetic-token", notifier.GetSettings().ToJsonString());
+        Assert.DoesNotContain("connection reset", File.ReadAllText(Path.Combine(store, "phone-settings.json")));
+        fail = false;
+        await notifier.PollUpdatesAsync();
+        Assert.Equal("no_message", notifier.PollState);
+    }
+
+    [Fact]
+    public async Task A_successful_http_response_that_rejects_the_call_is_unavailable()
+    {
+        Phone.SavePhoneSettings(store, new JsonObject { ["telegram"] = new JsonObject { ["enabled"] = true } }, "synthetic-token");
+        var notifier = new PhoneNotifier(new PhoneNotifierOptions
+        {
+            StoreDir = store,
+            Fetch = (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"ok":false,"description":"synthetic-token secret"}""")
+            })
+        });
+        await notifier.PollUpdatesAsync();
+        Assert.Equal("unavailable", notifier.PollState);
+        Assert.DoesNotContain("synthetic-token", notifier.GetSettings().ToJsonString());
+    }
+
+    [Fact]
+    public async Task A_poll_that_started_before_a_new_code_cannot_pair()
+    {
+        var saved = Phone.SavePhoneSettings(store, new JsonObject { ["telegram"] = new JsonObject { ["enabled"] = true } }, "synthetic-token");
+        var oldCode = saved["telegram"]!["startCode"]!.GetValue<string>();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var notifier = new PhoneNotifier(new PhoneNotifierOptions
+        {
+            StoreDir = store,
+            Fetch = async (_, _) =>
+            {
+                entered.TrySetResult();
+                await release.Task;
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(new JsonObject
+                    {
+                        ["ok"] = true,
+                        ["result"] = new JsonArray(new JsonObject
+                        {
+                            ["update_id"] = 4,
+                            ["message"] = new JsonObject
+                            {
+                                ["chat"] = new JsonObject { ["id"] = "sample-owner", ["username"] = "owner" },
+                                ["text"] = oldCode
+                            }
+                        })
+                    }.ToJsonString())
+                };
+            }
+        });
+        var poll = notifier.PollUpdatesAsync();
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var reset = notifier.UpdateSettings(new JsonObject { ["telegram"] = new JsonObject { ["resetStartCode"] = true } });
+        Assert.NotEqual(oldCode, reset["telegram"]!["startCode"]!.GetValue<string>());
+        release.SetResult();
+        await poll.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("not_checked", notifier.PollState);
+        Assert.False(notifier.GetSettings()["telegram"]!["paired"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public async Task Turning_Telegram_off_or_clearing_the_token_discards_the_poll_in_flight()
+    {
+        Phone.SavePhoneSettings(store, new JsonObject { ["telegram"] = new JsonObject { ["enabled"] = true } }, "synthetic-token");
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var notifier = new PhoneNotifier(new PhoneNotifierOptions
+        {
+            StoreDir = store,
+            Fetch = async (_, _) =>
+            {
+                Interlocked.Increment(ref calls);
+                entered.TrySetResult();
+                await release.Task;
+                return new HttpResponseMessage(HttpStatusCode.Unauthorized)
+                {
+                    Content = new StringContent("""{"ok":false,"description":"synthetic-token unauthorized"}""")
+                };
+            }
+        });
+        var poll = notifier.PollUpdatesAsync();
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        notifier.UpdateSettings(new JsonObject { ["telegram"] = new JsonObject { ["enabled"] = false } });
+        release.SetResult();
+        await poll.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("disabled", notifier.PollState);
+        await notifier.PollUpdatesAsync();
+        Assert.Equal(1, calls);
+
+        notifier.UpdateSettings(new JsonObject { ["telegram"] = new JsonObject { ["enabled"] = true } });
+        entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        poll = notifier.PollUpdatesAsync();
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        notifier.UpdateSettings(new JsonObject { ["telegram"] = new JsonObject { ["enabled"] = true } }, "");
+        release.SetResult();
+        await poll.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("missing_token", notifier.PollState);
+        Assert.False(File.Exists(Path.Combine(store, "telegram-bot.token")));
+    }
+
+    [Fact]
+    public async Task A_failed_poll_releases_the_gate_for_the_poll_already_waiting()
+    {
+        Phone.SavePhoneSettings(store, new JsonObject { ["telegram"] = new JsonObject { ["enabled"] = true } }, "synthetic-token");
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var notifier = new PhoneNotifier(new PhoneNotifierOptions
+        {
+            StoreDir = store,
+            Fetch = async (_, _) =>
+            {
+                if (Interlocked.Increment(ref calls) == 1)
+                {
+                    entered.SetResult();
+                    await release.Task;
+                    throw new HttpRequestException("synthetic-token connection reset");
+                }
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"ok":true,"result":[]}""") };
+            }
+        });
+        var first = notifier.PollUpdatesAsync();
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var second = notifier.PollUpdatesAsync();
+        Assert.Equal(1, calls);
+        Assert.False(second.IsCompleted);
+        release.SetResult();
+        await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(2, calls);
+        Assert.Equal("no_message", notifier.PollState);
+        Assert.DoesNotContain("synthetic-token", notifier.GetSettings().ToJsonString());
+    }
+
+    sealed class BrokenBody : HttpContent
+    {
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+            => throw new IOException("synthetic-token body unreadable");
+        protected override bool TryComputeLength(out long length) { length = 0; return false; }
+    }
 }
