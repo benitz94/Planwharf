@@ -249,6 +249,17 @@ public sealed partial class Orchestrator
         }
         if ((request?["megaTaskId"] is not null || request?["checkpointId"] is not null) && job.ExecutionVersion != 2)
             return new(false, "The explicit checkpoint does not belong to this legacy job.");
+        // Resume with no choice resumes the current work: its latest stopped MegaTask and checkpoint, even when an
+        // older stopped one of the project still keeps its own (owner, 13 December 2026).
+        if (request?["megaTaskId"] is null && request?["checkpointId"] is null && job.ExecutionVersion == 2
+            && (Store["execution"]?["megaTasks"] as JsonArray ?? []).OfType<JsonObject>().LastOrDefault(mega =>
+                Text(mega["projectId"]) == projectId && Text(mega["taskId"]) == job.Id
+                && Text(mega["status"]) is "PAUSED" or "FAILED" && Text(mega["currentCheckpointId"]).Length > 0) is { } current)
+        {
+            request = request is null ? new JsonObject() : (JsonObject)request.DeepClone();
+            request["megaTaskId"] = Text(current["id"]);
+            request["checkpointId"] = Text(current["currentCheckpointId"]);
+        }
         try
         {
             GoalSplitTrackIfComplete(projectId);
