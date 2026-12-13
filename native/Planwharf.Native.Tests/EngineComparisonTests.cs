@@ -324,7 +324,8 @@ public sealed partial class EngineComparisonTests : IAsyncLifetime
             """{"ntfyTopic":"pw-test-topic","telegramToken":"synthetic-token","telegramChatId":"12345","notifyOnDone":true}""");
         Assert.DoesNotContain("synthetic-token", nPhonePost.Body, StringComparison.Ordinal);
         Assert.DoesNotContain("synthetic-token", cPhonePost.Body, StringComparison.Ordinal);
-        await CompareCall(node, csharp, nNorm, cNorm, "POST", "/api/settings/phone/ollama", "{}");
+        var retiredProbe = await csharp.SendAsync("POST", "/api/settings/phone/ollama", "{}");
+        Assert.Equal(404, retiredProbe.StatusCode);
     }
 
     static async Task<(EngineReply Node, EngineReply CSharp)> CompareCallWithPlanVersion(
@@ -410,6 +411,13 @@ public sealed partial class EngineComparisonTests : IAsyncLifetime
 
         var nJson = JsonNode.Parse(nodeReply.Body);
         var cJson = WithoutNativeOnlyKeys(JsonNode.Parse(csharpReply.Body));
+        if (context is "GET /api/settings/phone" or "POST /api/settings/phone")
+        {
+            // Job 77a deliberately retires the native local-reply settings.
+            Assert.NotNull(nJson?["ollama"]);
+            Assert.False(cJson!.AsObject().ContainsKey("ollama"));
+            nJson!.AsObject().Remove("ollama");
+        }
         CheckIdentities(nJson);
         CheckIdentities(cJson);
         var nNormalized = nNorm.NormalizeJson(nJson, path: "$");

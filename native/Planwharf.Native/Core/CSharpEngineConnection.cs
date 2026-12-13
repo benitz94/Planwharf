@@ -450,6 +450,7 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
     PhoneNotifier CreatePhoneNotifier() => new(new PhoneNotifierOptions
     {
         StoreDir = AttemptsFolder,
+        AskCrew = (projectId, question, language) => Orchestrator.ReplyToPhoneAsync(projectId, question, language),
         Fetch = (req, ct) =>
             (PhoneFetchOverride ?? EngineRoutes.PhoneFetch.Value)?.Invoke(req, ct)
             ?? PhoneHttp.SendAsync(req, ct),

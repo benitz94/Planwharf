@@ -32,7 +32,9 @@ public static class Phone
         var m = Math.Floor(minutes.Value + .5);
         return m < 60 ? $"{m}m" : m % 60 > 0 ? $"{Math.Floor(m / 60)}h {m % 60}m" : $"{Math.Floor(m / 60)}h";
     }
-    public static string EscapeHtml(string? text) => PhoneOllama.EscapeHtml(text);
+    public static string EscapeHtml(string? text) => (text ?? "").Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
+    public static bool IsBareConfirmation(string? text)
+        => Regex.Replace((text ?? "").Trim().ToLowerInvariant(), @"[.!?]+$", "") is "yes" or "si" or "sì";
     public static string? MaskToken(string? token) => string.IsNullOrEmpty(token) ? null : token.Trim().Length <= 8 ? "***" : token.Trim()[..4] + "..." + token.Trim()[^4..];
     public static string GenerateStartCode(Func<int, int, int>? random = null) => "pw-" + (random ?? System.Security.Cryptography.RandomNumberGenerator.GetInt32)(100000, 999999);
     public static string? AlertForStatus(string? previous, string? current)
@@ -302,7 +304,6 @@ public static class Phone
     public const string UnknownSettingsDecision = "Phone settings unknown-field persistence requires the reviewed owner decision.";
     static readonly System.Collections.Concurrent.ConcurrentDictionary<string, object> StoreGates = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
     static object StoreGate(string directory) => StoreGates.GetOrAdd(Path.GetFullPath(directory), _ => new object());
-    static JsonObject OllamaJson(OllamaSettings value) => new() { ["enabled"] = value.Enabled, ["baseUrl"] = value.BaseUrl, ["model"] = value.Model };
     public static JsonObject LoadPhoneSettings(string storeDir, Func<int, int, int>? random = null)
     {
         lock (StoreGate(storeDir))
@@ -311,7 +312,7 @@ public static class Phone
             {
                 ["ntfy"] = new JsonObject { ["enabled"] = false, ["topic"] = "", ["serverUrl"] = "https://ntfy.sh" },
                 ["telegram"] = new JsonObject { ["enabled"] = false, ["startCode"] = GenerateStartCode(random), ["pairedChatId"] = null, ["pairedUsername"] = null, ["updateOffset"] = 0 },
-                ["ollama"] = OllamaJson(PhoneOllama.DefaultSettings()), ["language"] = "en"
+                ["language"] = "en"
             };
             var corrupt = false;
             try
@@ -334,7 +335,8 @@ public static class Phone
                         target["pairedUsername"] = tg["pairedUsername"] is null ? null : JsonValue.Create(S(tg["pairedUsername"]));
                         var offset = N(tg["updateOffset"]); target["updateOffset"] = double.IsFinite(offset) && offset == Math.Floor(offset) && offset >= 0 ? offset : 0;
                     }
-                    if (raw["ollama"] is JsonObject) config["ollama"] = OllamaJson(PhoneOllama.NormalizeSettings(raw["ollama"]));
+                    // Retain legacy configuration as inert data, never as runtime options.
+                    if (raw.ContainsKey("ollama")) config["ollama"] = Copy(raw["ollama"]);
                     if (raw.ContainsKey("language")) config["language"] = PhoneVoice.LanguageOrDefault(S(raw["language"]));
                 }
             }
@@ -356,8 +358,7 @@ public static class Phone
         bool Unknown(JsonObject obj, params string[] names) => obj.Any(p => !names.Contains(p.Key, StringComparer.Ordinal));
         if (Unknown(raw, "ntfy", "telegram", "ollama", "language") ||
             raw["ntfy"] is JsonObject n && Unknown(n, "enabled", "topic", "serverUrl") ||
-            raw["telegram"] is JsonObject t && Unknown(t, "enabled", "startCode", "pairedChatId", "pairedUsername", "updateOffset") ||
-            raw["ollama"] is JsonObject o && Unknown(o, "enabled", "baseUrl", "model"))
+            raw["telegram"] is JsonObject t && Unknown(t, "enabled", "startCode", "pairedChatId", "pairedUsername", "updateOffset"))
             throw new InvalidOperationException(UnknownSettingsDecision);
     }
     static void WritePrivate(string path, string contents, Action<string>? restrict)
@@ -416,12 +417,6 @@ public static class Phone
                     else if (tp.ContainsKey(key)) t[key] = B(tp[key]) ? JsonValue.Create(S(tp[key])) : null;
                 var offset = N(tp["updateOffset"]);
                 if (tp.ContainsKey("updateOffset") && double.IsFinite(offset) && offset == Math.Floor(offset)) t["updateOffset"] = Math.Max(0, offset);
-            }
-            if (settings["ollama"] is JsonObject op)
-            {
-                var merged = current["ollama"]!.AsObject();
-                foreach (var key in new[] { "enabled", "baseUrl", "model" }) if (op.ContainsKey(key)) merged[key] = Copy(op[key]);
-                current["ollama"] = OllamaJson(PhoneOllama.NormalizeSettings(merged));
             }
             if (settings.ContainsKey("language")) current["language"] = PhoneVoice.LanguageOrDefault(S(settings["language"]));
             current.Remove("telegramToken"); current.Remove("corrupt");
@@ -663,6 +658,7 @@ public static class Phone
 public sealed class PhoneNotifierOptions
 {
     public required string StoreDir { get; set; }
+    public Func<string, string, string, Task<string?>>? AskCrew { get; set; }
     public Func<Task<JsonObject?>>? GetSnapshot { get; set; }
     public Func<string, Task>? OnStopProject { get; set; }
     public Func<string, Task>? OnResumeProject { get; set; }
@@ -705,7 +701,7 @@ public sealed class PhoneNotifier
     private readonly Dictionary<string, JsonObject?> _stepStates = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Dictionary<string, string>> _crewBefore = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (string Key, string Text)> _splitAlerts = new(StringComparer.Ordinal);
-    private readonly ChatMemory _chatMemory;
+    private readonly Func<string, string, string, Task<string?>>? _askCrew;
 
     private readonly SemaphoreSlim _transitionGate = new(1, 1);
     private readonly SemaphoreSlim _commandGate = new(1, 1);
@@ -731,7 +727,7 @@ public sealed class PhoneNotifier
         _settings = Phone.LoadPhoneSettings(_storeDir, _random);
         var offset = Phone.N(_settings["telegram"]?["updateOffset"]);
         _telegramOffset = double.IsFinite(offset) ? (long)offset : 0;
-        _chatMemory = PhoneOllama.LoadChatMemory(_storeDir);
+        _askCrew = options.AskCrew;
     }
 
     private void RememberTechnical(string code, object? error)
@@ -768,7 +764,6 @@ public sealed class PhoneNotifier
         if (Phone.B(_settings["corrupt"])) _settings = Phone.SavePhoneSettings(_storeDir, new JsonObject(), random: _random);
         var tg = _settings["telegram"]!.AsObject();
         var ntfy = _settings["ntfy"]!.AsObject();
-        var ollama = _settings["ollama"]!.AsObject();
         var token = Phone.S(_settings["telegramToken"]);
         return new JsonObject
         {
@@ -788,12 +783,6 @@ public sealed class PhoneNotifier
                 ["tokenConfigured"] = !string.IsNullOrEmpty(token),
                 ["tokenPreview"] = Phone.MaskToken(token)
             },
-            ["ollama"] = new JsonObject
-            {
-                ["enabled"] = Phone.B(ollama["enabled"]),
-                ["baseUrl"] = Phone.S(ollama["baseUrl"]),
-                ["model"] = Phone.S(ollama["model"])
-            },
             ["language"] = PhoneVoice.LanguageOrDefault(Phone.S(_settings["language"]))
         };
     }
@@ -808,23 +797,12 @@ public sealed class PhoneNotifier
             if (Phone.B(tp["unpair"])) telegram["unpair"] = true;
             if (Phone.B(tp["resetStartCode"])) telegram["resetStartCode"] = true;
         }
-        JsonObject? ollama = null;
-        if (patch["ollama"] is JsonObject op)
-        {
-            ollama = new JsonObject
-            {
-                ["enabled"] = op.ContainsKey("enabled") ? Phone.B(op["enabled"]) : null,
-                ["baseUrl"] = op.ContainsKey("baseUrl") ? Phone.Copy(op["baseUrl"]) : null,
-                ["model"] = op.ContainsKey("model") ? Phone.Copy(op["model"]) : null
-            };
-        }
         var savePayload = new JsonObject
         {
             ["ntfy"] = Phone.Copy(patch["ntfy"]),
-            ["telegram"] = telegram,
-            ["ollama"] = ollama,
-            ["language"] = Phone.Copy(patch["language"])
+            ["telegram"] = telegram
         };
+        if (patch.ContainsKey("language")) savePayload["language"] = Phone.Copy(patch["language"]);
         _settings = Phone.SavePhoneSettings(_storeDir, savePayload, newToken, replaceToken: newToken is not null, random: _random);
         if (Phone.B(telegram["unpair"])) _pendingConfirmation = null;
         return GetSettings();
@@ -1137,26 +1115,6 @@ public sealed class PhoneNotifier
         }
     }
 
-    public async Task<JsonObject> ProbeOllamaAsync()
-    {
-        var fresh = Phone.LoadPhoneSettings(_storeDir, _random);
-        var ollama = fresh["ollama"]!.AsObject();
-        var baseUrl = Phone.S(ollama["baseUrl"]);
-        var model = Phone.S(ollama["model"]);
-        var listed = await PhoneOllama.ListInstalledModelsAsync(baseUrl, _fetch ?? SendDefaultHttpAsync, 4000);
-        var modelsArr = new JsonArray();
-        foreach (var m in listed.Models) modelsArr.Add((JsonNode)JsonValue.Create(m)!);
-        return new JsonObject
-        {
-            ["ok"] = listed.Ok,
-            ["enabled"] = Phone.B(ollama["enabled"]),
-            ["baseUrl"] = baseUrl,
-            ["model"] = model,
-            ["models"] = modelsArr,
-            ["installed"] = listed.Models.Contains(model)
-        };
-    }
-
     private async Task HandleTelegramMessageAsync(JsonObject msg)
     {
         if (msg["chat"] is not JsonObject chat || chat["id"] is null) return;
@@ -1221,7 +1179,7 @@ public sealed class PhoneNotifier
         var nowMs = _clock();
         if (_pendingConfirmation != null && nowMs < _pendingConfirmation.ExpiresAt)
         {
-            if (PhoneOllama.IsBareConfirmation(text))
+            if (Phone.IsBareConfirmation(text))
             {
                 var target = _pendingConfirmation;
                 _pendingConfirmation = null;
@@ -1465,48 +1423,57 @@ public sealed class PhoneNotifier
             return;
         }
 
-        if (PhoneOllama.IsClearMemory(text) || PhoneOllama.IsClearMemory(command))
+        await ReplyWithCrewAsync(token, chatId, command, projects, lang);
+    }
+
+    private async Task ReplyWithCrewAsync(string token, string chatId, string text, JsonArray projects, string lang)
+    {
+        var question = text;
+        JsonObject? project = null;
+        if (text.StartsWith("/ask ", StringComparison.OrdinalIgnoreCase))
         {
-            _chatMemory.Clear(chatId);
-            try { PhoneOllama.SaveChatMemory(_storeDir, _chatMemory); } catch { }
-            await Phone.SendTelegramMessageAsync(token, chatId, PhoneVoice.Say(lang, "memoryCleared"), replyMarkup: Phone.MainKeyboard(), apiBaseUrl: _apiBaseUrl, fetch: _fetch);
-            return;
+            var colon = text.IndexOf(':');
+            if (colon > 5)
+            {
+                project = Phone.MatchProject(projects, text[5..colon].Trim()) as JsonObject;
+                question = text[(colon + 1)..].Trim();
+            }
         }
+        else if (!text.StartsWith('/') && !Phone.IsBareConfirmation(text))
+            project = projects.Count == 1 ? projects[0] as JsonObject : null;
 
-        var ollama = PhoneOllama.NormalizeSettings(fresh["ollama"]);
-        if (!ollama.Enabled || PhoneOllama.IsBareConfirmation(text))
+        string reply;
+        if (Phone.IsBareConfirmation(text) || text.StartsWith('/') && !text.StartsWith("/ask", StringComparison.OrdinalIgnoreCase))
+            reply = PhoneVoice.Say(lang, "unrecognized");
+        else if (project is null || string.IsNullOrWhiteSpace(question))
+            reply = PhoneVoice.Say(lang, "askProject");
+        else if (_askCrew is null)
+            reply = PhoneVoice.Say(lang, "crewReplyUnavailable");
+        else
         {
-            await Phone.SendTelegramMessageAsync(token, chatId, PhoneVoice.Say(lang, "unrecognized"), replyMarkup: Phone.MainKeyboard(), apiBaseUrl: _apiBaseUrl, fetch: _fetch);
-            return;
+            try
+            {
+                var answer = await _askCrew(Phone.S(project["id"]), question, lang);
+                if (string.IsNullOrWhiteSpace(answer)) reply = PhoneVoice.Say(lang, "crewReplyUnavailable");
+                else
+                {
+                    var clean = Phone.SanitizeText(answer.Replace(token, "[redacted]", StringComparison.Ordinal));
+                    // Each HTML entity takes at most five characters; keep the encoded reply below Telegram's limit.
+                    var length = Math.Min(clean.Length, 700);
+                    if (length > 0 && char.IsHighSurrogate(clean[length - 1])) length--;
+                    reply = length == 0 ? PhoneVoice.Say(lang, "crewReplyUnavailable") : Phone.EscapeHtml(clean[..length]);
+                }
+            }
+            catch
+            {
+                // Provider errors can contain credentials. Keep them out of Telegram and /details.
+                reply = PhoneVoice.Say(lang, "crewReplyUnavailable");
+            }
         }
-
-        var histArr = new JsonArray();
-        foreach (var item in _chatMemory.History(chatId))
-            histArr.Add((JsonNode)new JsonObject { ["role"] = item.Role, ["text"] = item.Text });
-
-        var messages = PhoneOllama.BuildReplyMessages(
-            question: text,
-            projects: projects,
-            history: histArr,
-            sanitize: Phone.SanitizeText,
-            model: ollama.Model,
-            language: lang);
-
-        _chatMemory.Remember(chatId, "user", Phone.SanitizeText(text));
-
-        var reply = await PhoneOllama.AskOllamaAsync(
-            baseUrl: ollama.BaseUrl,
-            model: ollama.Model,
-            messages: messages,
-            send: _fetch ?? SendDefaultHttpAsync,
-            timeoutMs: 45000,
-            language: lang);
-
-        if (!reply.Ok) RememberTechnical("companion-offline", reply.Reason);
-        if (reply.Ok) _chatMemory.Remember(chatId, "assistant", Phone.SanitizeText(reply.Text));
-        try { PhoneOllama.SaveChatMemory(_storeDir, _chatMemory); } catch { }
-
-        await Phone.SendTelegramMessageAsync(token, chatId, reply.Text, replyMarkup: Phone.MainKeyboard(), apiBaseUrl: _apiBaseUrl, fetch: _fetch);
+        // A settings change can revoke this chat while a model is answering.
+        var current = Phone.LoadPhoneSettings(_storeDir, _random);
+        if (!Phone.B(current["telegram"]?["enabled"]) || Phone.S(current["telegram"]?["pairedChatId"]) != chatId || Phone.S(current["telegramToken"]) != token) return;
+        await Phone.SendTelegramMessageAsync(token, chatId, reply, replyMarkup: Phone.MainKeyboard(), apiBaseUrl: _apiBaseUrl, fetch: _fetch);
     }
 
     private async Task HandleCallbackAsync(JsonObject query)

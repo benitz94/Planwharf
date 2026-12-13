@@ -47,7 +47,6 @@
   "planUsage": { "minCases": 25 },
   "plan-file": { "minCases": 25 },
   "phone": { "minCases": 40 },
-  "phone-ollama": { "minCases": 25 },
   "phone-handover": { "minCases": 5 },
   "phone-handover-live": { "minCases": 5 },
   "execution": {
