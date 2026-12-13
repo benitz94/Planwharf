@@ -11,6 +11,63 @@ namespace Planwharf.Engine.Tests;
 
 public sealed class OrchestratorTests
 {
+    [Theory]
+    [InlineData("roster")]
+    [InlineData("lead")]
+    [InlineData("snapshot")]
+    public async Task Roster_initialization_and_persistence_share_state_ownership(string operation)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "planwharf-roster-gate-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        using var release = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var persistStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var armed = 0;
+        var orchestra = Orchestrator.Create(new OrchestratorOptions
+        {
+            Dir = dir,
+            Attempts = AttemptEngine.Create(Path.Combine(dir, "attempts")),
+            ReadPlan = _ => Task.FromResult(new NotebookPlan([])),
+            Models = FixtureModels(),
+            Now = () =>
+            {
+                if (Interlocked.CompareExchange(ref armed, 0, 1) == 1)
+                {
+                    entered.TrySetResult();
+                    if (!release.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("Roster was not released.");
+                }
+                return "2026-12-01T00:00:00.000Z";
+            }
+        });
+        Volatile.Write(ref armed, 1);
+        var roster = Task.Run(async () =>
+        {
+            if (operation == "snapshot") await orchestra.SnapshotAsync();
+            else if (operation == "lead") orchestra.LeadModel();
+            else orchestra.Roster();
+        });
+        Task persist = Task.CompletedTask;
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            // A dedicated thread reaches Persist while roster initialization is paused.
+            // Before the fix Persist completes through the unowned roster boundary.
+            persist = Task.Factory.StartNew(() =>
+            {
+                persistStarted.TrySetResult();
+                orchestra.State.Persist();
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            await persistStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.NotSame(persist, await Task.WhenAny(persist, Task.Delay(250)));
+        }
+        finally
+        {
+            release.Set();
+            try { await Task.WhenAll(roster, persist).WaitAsync(TimeSpan.FromSeconds(5)); }
+            finally { Directory.Delete(dir, true); }
+        }
+    }
+
     static string Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : "";
 
     static JsonArray FixtureModels() => new(new JsonObject

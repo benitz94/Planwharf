@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 using System.Text.Json.Nodes;
 using Planwharf.Engine;
 using Planwharf.Native.Core;
@@ -316,8 +317,8 @@ public sealed class CSharpEngineConnectionTests : IDisposable
         });
         await entered.Task;
         var dispose = engine.DisposeAsync();
-        await Task.Delay(50);
         Assert.False(dispose.IsCompleted);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => engine.SendAsync("GET", "/models.json", null));
         // Monitor wait finishes before the write queue drain.
         Assert.Equal(["stop", "monitor"], engine.LifetimeTrace);
         release.TrySetResult();
@@ -325,6 +326,7 @@ public sealed class CSharpEngineConnectionTests : IDisposable
         await dispose;
         Assert.Equal(["stop", "monitor", "drain", "shutdown", "release"], engine.LifetimeTrace);
         Assert.False(File.Exists(lockFile));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => engine.InWriteQueueAsync(() => Task.FromResult(2)));
         await engine.DisposeAsync();
         Assert.Equal(["stop", "monitor", "drain", "shutdown", "release"], engine.LifetimeTrace);
     }
@@ -346,6 +348,7 @@ public sealed class CSharpEngineConnectionTests : IDisposable
         await entered.Task;
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => timed.DisposeAsync().AsTask());
         Assert.Equal(CSharpEngineConnection.AlreadyUsingMessage, error.Message);
+        Assert.IsType<TimeoutException>(error.InnerException);
         Assert.Contains("timeout", timed.LifetimeTrace);
         Assert.DoesNotContain("release", timed.LifetimeTrace);
         Assert.True(File.Exists(lockFile));
@@ -371,6 +374,144 @@ public sealed class CSharpEngineConnectionTests : IDisposable
         var blocked = await Assert.ThrowsAsync<InvalidOperationException>(() => uncertain.DisposeAsync().AsTask());
         Assert.Equal(CSharpEngineConnection.AlreadyUsingMessage, blocked.Message);
         Assert.Equal("[]", File.ReadAllText(uncertainLock));
+    }
+
+    [Theory]
+    [InlineData("{")]
+    [InlineData("null")]
+    [InlineData("{}")]
+    [InlineData("{\"ownerId\":17}")]
+    public async Task Dispose_retains_malformed_ownership_evidence(string raw)
+    {
+        var engine = await Started();
+        await engine.WaitStartupAsync(waitModels: true, waitLegacy: true);
+        var lockFile = Path.Combine(engine.AttemptsFolder, "app-instance.json");
+        File.WriteAllText(lockFile, raw);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => engine.DisposeAsync().AsTask());
+
+        Assert.Equal(CSharpEngineConnection.AlreadyUsingMessage, error.Message);
+        Assert.Equal(raw, File.ReadAllText(lockFile));
+        Assert.Contains("shutdown", engine.LifetimeTrace);
+        Assert.Contains("kept-lock", engine.LifetimeTrace);
+        Assert.DoesNotContain("release", engine.LifetimeTrace);
+    }
+
+    [Fact]
+    public async Task Dispose_preserves_shutdown_failure_stack_and_retains_lock()
+    {
+        var engine = await Started();
+        await engine.WaitStartupAsync(waitModels: true, waitLegacy: true);
+        MakeShutdownPersistenceFail(engine);
+        var lockFile = Path.Combine(engine.AttemptsFolder, "app-instance.json");
+        var originalLock = File.ReadAllText(lockFile);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => engine.DisposeAsync().AsTask());
+
+        Assert.Equal(CSharpEngineConnection.AlreadyUsingMessage, error.Message);
+        Assert.True(error.InnerException is IOException or UnauthorizedAccessException, error.ToString());
+        Assert.Contains(nameof(OrchestratorState.Persist), error.InnerException!.StackTrace);
+        Assert.Contains(nameof(Orchestrator.ShutdownAsync), error.InnerException.StackTrace);
+        Assert.Equal(originalLock, File.ReadAllText(lockFile));
+        Assert.Contains("uncertain", engine.LifetimeTrace);
+        Assert.DoesNotContain("release", engine.LifetimeTrace);
+    }
+
+    [Fact]
+    public async Task Primary_and_cleanup_failures_keep_both_original_stacks()
+    {
+        var engine = await Started();
+        await engine.WaitStartupAsync(waitModels: true, waitLegacy: true);
+        MakeShutdownPersistenceFail(engine);
+        var primary = new InvalidDataException("primary request failed");
+
+        var error = await Assert.ThrowsAsync<AggregateException>(() => WithEngineCleanupAsync(engine, () => FailPrimary(primary)));
+
+        Assert.Collection(error.InnerExceptions,
+            body =>
+            {
+                Assert.Same(primary, body);
+                Assert.Contains(nameof(FailPrimary), body.StackTrace);
+            },
+            cleanup =>
+            {
+                Assert.IsType<InvalidOperationException>(cleanup);
+                Assert.Contains(nameof(CSharpEngineConnection.DisposeAsync), cleanup.StackTrace);
+                Assert.Contains(nameof(OrchestratorState.Persist), cleanup.InnerException!.StackTrace);
+            });
+        Assert.True(File.Exists(Path.Combine(engine.AttemptsFolder, "app-instance.json")));
+    }
+
+    static Task FailPrimary(Exception error) => throw error;
+
+    [Fact]
+    public async Task Dispose_bounds_synchronous_shutdown_and_keeps_lock_after_late_completion()
+    {
+        using var release = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var engine = new CSharpEngineConnection(Path.Combine(_root, "blocked-shutdown"))
+        {
+            AppRootOverride = CreateAppRoot(new JsonObject { ["schema"] = 3, ["providers"] = new JsonArray() }),
+            RefreshModelsOverride = false,
+            MonitorIntervalMs = 0,
+            ShutdownTimeout = TimeSpan.FromMilliseconds(100),
+            IsProcessAliveOverride = _ =>
+            {
+                entered.TrySetResult();
+                if (!release.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("Shutdown was not released.");
+                return false;
+            }
+        };
+        await engine.StartAsync("test", TimeSpan.FromSeconds(5));
+        await engine.WaitStartupAsync(waitModels: true, waitLegacy: true);
+        ((JsonArray)engine.Orchestrator.Store["researches"]!).Add(new JsonObject
+        {
+            ["id"] = "finished-research", ["status"] = "complete", ["pid"] = 17
+        });
+        var lockFile = Path.Combine(engine.AttemptsFolder, "app-instance.json");
+        var originalLock = File.ReadAllText(lockFile);
+        var dispose = engine.DisposeAsync().AsTask();
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => dispose.WaitAsync(TimeSpan.FromSeconds(2)));
+            Assert.IsType<TimeoutException>(error.InnerException);
+            Assert.False(engine.ShutdownCompletion.IsCompleted);
+            Assert.Equal(originalLock, File.ReadAllText(lockFile));
+            Assert.DoesNotContain("release", engine.LifetimeTrace);
+        }
+        finally
+        {
+            release.Set();
+            await engine.ShutdownCompletion.WaitAsync(TimeSpan.FromSeconds(5));
+            // Observe disposal even if an earlier assertion failed.
+            try { await dispose; }
+            catch (InvalidOperationException) when (dispose.IsFaulted) { _ = dispose.Exception; }
+        }
+        await engine.DisposeAsync();
+        Assert.Equal(originalLock, File.ReadAllText(lockFile));
+    }
+
+    static void MakeShutdownPersistenceFail(CSharpEngineConnection engine)
+    {
+        // A directory cannot be replaced by the state file, even when CI runs as root.
+        var stateFile = engine.Orchestrator.State.StateFile!;
+        File.Delete(stateFile);
+        Directory.CreateDirectory(stateFile);
+    }
+
+    static async Task WithEngineCleanupAsync(CSharpEngineConnection engine, Func<Task> body)
+    {
+        Exception? bodyError = null;
+        Exception? cleanupError = null;
+        try { await body(); }
+        catch (Exception error) { bodyError = error; }
+        try { await engine.DisposeAsync(); }
+        catch (Exception error) { cleanupError = error; }
+        if (bodyError is not null && cleanupError is not null)
+            throw new AggregateException("Test body and engine cleanup both failed", bodyError, cleanupError);
+        if (bodyError is not null) ExceptionDispatchInfo.Capture(bodyError).Throw();
+        if (cleanupError is not null) ExceptionDispatchInfo.Capture(cleanupError).Throw();
     }
 
     [Fact]
@@ -1665,41 +1806,88 @@ public sealed class CSharpEngineConnectionTests : IDisposable
             })
         });
         var data = Path.Combine(_root, "conc-accounts-" + Guid.NewGuid().ToString("N"));
-        await using var engine = new CSharpEngineConnection(data)
+        var engine = new CSharpEngineConnection(data)
         {
             AppRootOverride = appRoot,
             RefreshModelsOverride = false,
-            MonitorIntervalMs = 0
+            MonitorIntervalMs = 0,
+            RequestTimeout = TimeSpan.FromSeconds(10),
+            ShutdownTimeout = TimeSpan.FromSeconds(10),
+            ReadAccount = _ => Task.FromResult<ProviderAccounts.AccountMetadata?>(
+                new ProviderAccounts.AccountMetadata("fake-account", "normal", "test", "2026-12-01T00:00:00.000Z"))
         };
-        await engine.StartAsync("test", TimeSpan.FromSeconds(5));
+        await WithEngineCleanupAsync(engine, async () =>
+        {
+            await engine.StartAsync("test", TimeSpan.FromSeconds(5));
+            await engine.WaitStartupAsync(waitModels: true, waitLegacy: true);
+            var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var addTasks = Enumerable.Range(0, 6)
+                .Select(_ => Task.Run(async () =>
+                {
+                    await start.Task;
+                    return await engine.SendAsync("POST", "/api/accounts", """{"providerId":"claude"}""");
+                })).ToArray();
+            var readTasks = Enumerable.Range(0, 12)
+                .Select(i => Task.Run(async () =>
+                {
+                    await start.Task;
+                    return await engine.SendAsync("GET", i % 2 == 0 ? "/models.json" : "/api/orchestrator?readOnly=1", null);
+                })).ToArray();
+            start.TrySetResult();
+            var requests = addTasks.Concat(readTasks).ToArray();
+            try { await Task.WhenAll(requests); }
+            catch
+            {
+                var failures = requests.Where(task => task.IsFaulted)
+                    .SelectMany(task => task.Exception!.InnerExceptions).ToArray();
+                if (failures.Length > 0) throw new AggregateException("Concurrent requests failed", failures);
+                throw;
+            }
 
-        var addTasks = Enumerable.Range(0, 6)
-            .Select(_ => Task.Run(() => engine.SendAsync("POST", "/api/accounts", """{"providerId":"claude"}""")))
-            .ToArray();
-        var readTasks = Enumerable.Range(0, 12)
-            .Select(i => Task.Run(() => engine.SendAsync("GET", i % 2 == 0 ? "/models.json" : "/api/orchestrator?readOnly=1", null)))
-            .ToArray();
+            var addReplies = addTasks.Select(task => task.Result).ToArray();
+            var readReplies = readTasks.Select(task => task.Result).ToArray();
+            var logFile = Path.Combine(data, "native-csharp.log");
+            var routeFailures = File.Exists(logFile)
+                ? File.ReadLines(logFile).Where(line => line.Contains("route ", StringComparison.Ordinal)
+                    && line.Contains(" failed:", StringComparison.Ordinal)).Take(1).ToArray()
+                : [];
+            for (var i = 0; i < addReplies.Length; i++)
+                Assert.True(addReplies[i].StatusCode == 200,
+                    $"Account add {i} returned {addReplies[i].StatusCode}: " + addReplies[i].Body
+                    + Environment.NewLine + string.Join(Environment.NewLine, routeFailures));
+            for (var i = 0; i < readReplies.Length; i++)
+            {
+                Assert.True(readReplies[i].StatusCode == 200,
+                    $"Read {i} ({(i % 2 == 0 ? "models.json" : "orchestrator snapshot")}) returned {readReplies[i].StatusCode}: "
+                    + readReplies[i].Body + Environment.NewLine + string.Join(Environment.NewLine, routeFailures));
+                var json = JsonNode.Parse(readReplies[i].Body)!;
+                var models = i % 2 == 0 ? json.AsArray() : json["models"]!.AsArray();
+                Assert.Equal(models.Count, models.Select(model => model!["id"]!.GetValue<string>()).Distinct(StringComparer.Ordinal).Count());
+            }
 
-        var addReplies = await Task.WhenAll(addTasks);
-        var readReplies = await Task.WhenAll(readTasks);
+            var createdFolders = addReplies
+                .Select(reply => JsonNode.Parse(reply.Body)!["folder"]!.GetValue<string>())
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            Assert.Equal(6, createdFolders.Count);
 
-        Assert.All(addReplies, reply => Assert.Equal(200, reply.StatusCode));
-        Assert.All(readReplies, reply => Assert.Equal(200, reply.StatusCode));
+            var accountsFile = Path.Combine(engine.AttemptsFolder, "accounts.json");
+            var accountsRoot = Path.Combine(engine.AttemptsFolder, "accounts");
+            var persistedAccounts = AccountFolders.ReadAccounts(accountsFile, accountsRoot);
+            Assert.Equal(6, persistedAccounts.Count);
+            Assert.True(createdFolders.SetEquals(persistedAccounts.Select(account => account.Folder)));
+            Assert.All(persistedAccounts, account => Assert.True(Directory.Exists(account.Folder)));
+            Assert.Equal(6, JsonNode.Parse(File.ReadAllText(accountsFile))!.AsArray().Count);
 
-        var createdFolders = addReplies
-            .Select(reply => JsonNode.Parse(reply.Body)!["folder"]!.GetValue<string>())
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        Assert.Equal(6, createdFolders.Count);
-
-        var accountsFile = Path.Combine(engine.AttemptsFolder, "accounts.json");
-        var accountsRoot = Path.Combine(engine.AttemptsFolder, "accounts");
-        var persistedAccounts = AccountFolders.ReadAccounts(accountsFile, accountsRoot);
-        Assert.Equal(6, persistedAccounts.Count);
-
-        var finalModels = await engine.SendAsync("GET", "/models.json", null);
-        Assert.Equal(200, finalModels.StatusCode);
-        var modelArray = JsonNode.Parse(finalModels.Body)!.AsArray();
-        Assert.Equal(7, modelArray.Count);
+            var finalModels = await engine.SendAsync("GET", "/models.json", null);
+            Assert.Equal(200, finalModels.StatusCode);
+            var modelArray = JsonNode.Parse(finalModels.Body)!.AsArray();
+            Assert.Equal(7, modelArray.Count);
+            Assert.Equal(7, modelArray.Select(model => model!["id"]!.GetValue<string>()).Distinct(StringComparer.Ordinal).Count());
+            var finalSnapshot = await engine.SendAsync("GET", "/api/orchestrator?readOnly=1", null);
+            Assert.Equal(200, finalSnapshot.StatusCode);
+            Assert.Equal(7, JsonNode.Parse(finalSnapshot.Body)!["models"]!.AsArray().Count);
+        });
+        Assert.IsType<JsonObject>(JsonNode.Parse(File.ReadAllText(engine.Orchestrator.State.StateFile!)));
     }
 
     [Fact]
