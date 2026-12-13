@@ -9,7 +9,7 @@ namespace Planwharf.Native.Tests;
 
 // Lifetime, the single writer and data ownership of the in-process engine.
 // Every folder here is temporary. Nothing touches the owner's notebook, an AI program or the network.
-public sealed class CSharpEngineConnectionTests : IDisposable
+public sealed partial class CSharpEngineConnectionTests : IDisposable
 {
     readonly string _root = Path.Combine(Path.GetTempPath(), "pw-csharp-engine-" + Guid.NewGuid().ToString("N"));
 

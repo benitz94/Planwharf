@@ -65,7 +65,7 @@ public sealed partial class EngineComparisonTests
         await pair.Call("POST", "/api/projects/tools", """{"projectId":"alpha","modelId":"luna","tools":null}""");
         await pair.Call("POST", "/api/settings/phone", """{"ntfy":{"enabled":false,"topic":"fixture"},"telegram":{"enabled":false},"language":"en"}""");
         await pair.Call("POST", "/api/settings/phone/test", "{}");
-        await pair.Call("POST", "/api/settings/phone/ollama", "{}");
+        Assert.Equal(404, (await pair.CSharp.SendAsync("POST", "/api/settings/phone/ollama", "{}")).StatusCode);
         await pair.Call("GET", "/api/provider-status");
         await pair.Call("POST", "/api/skills/open", """{"program":"unknown","kind":"unknown"}""");
         var (skill404, _) = await pair.Call("POST", "/api/skills/open", """{"cli":"unknown","what":"file"}""");

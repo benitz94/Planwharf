@@ -52,7 +52,6 @@ public static partial class EngineRoutes
         table["POST /api/supervisor/ask"] = (request, services, query, cancellationToken) => Supervisor("ask", request, services, cancellationToken);
         table["GET /api/settings/phone"] = PhoneGet;
         table["POST /api/settings/phone"] = PhonePost;
-        table["POST /api/settings/phone/ollama"] = PhoneOllama;
         table["POST /api/settings/phone/test"] = PhoneTest;
         table["POST /api/prs/resolve"] = PullResolve;
         table["GET /api/orchestrator/research/report"] = ResearchReportRoute;
@@ -426,9 +425,6 @@ public static partial class EngineRoutes
         var token = IsString(patch["telegramToken"], out var text) ? text : null;
         return Task.FromResult(Ok(PhoneFor(services).UpdateSettings(patch, token)));
     }
-
-    static async Task<EngineReply> PhoneOllama(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
-        => Ok(await PhoneFor(services).ProbeOllamaAsync().ConfigureAwait(false));
 
     static async Task<EngineReply> PhoneTest(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
     {

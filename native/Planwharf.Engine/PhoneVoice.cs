@@ -189,6 +189,14 @@ public static class PhoneVoice
             "🏴‍☠️ Ahoy, Captain!\n\n<b>Crew Resumed</b>\n▶️ The crew for \"{name}\" has resumed.",
             "🏴‍☠️ Ahoy, Capitano!\n\n<b>Equipaggio ripartito</b>\n▶️ L'equipaggio di \"{name}\" è ripartito."
         ),
+        ["askProject"] = (
+            "🏴‍☠️ Ahoy, Captain!\nAsk the project's lead with /ask &lt;project&gt;: &lt;question&gt;. Use /status to see the crew.",
+            "🏴‍☠️ Ahoy, Capitano!\nChiedi al lead del progetto con /ask &lt;progetto&gt;: &lt;domanda&gt;. Usa /status per vedere l'equipaggio."
+        ),
+        ["crewReplyUnavailable"] = (
+            "🏴‍☠️ Ahoy, Captain!\nThe project's lead could not answer. Check its model in Team. No other model was used. /status, /stop and /resume still work.",
+            "🏴‍☠️ Ahoy, Capitano!\nIl lead del progetto non ha risposto. Controlla il suo modello in Team. Nessun altro modello è stato usato. /status, /stop e /resume funzionano ancora."
+        ),
         ["memoryCleared"] = (
             "🏴‍☠️ Ahoy, Captain!\n\n<b>Logbook Cleared</b>\nThis chat memory is clear. Commands are unchanged.",
             "🏴‍☠️ Ahoy, Capitano!\n\n<b>Giornale di bordo pulito</b>\nLa memoria di questa chat è pulita. I comandi restano gli stessi."

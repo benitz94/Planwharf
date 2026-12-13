@@ -93,3 +93,17 @@ At the bottom of the chat the bot keeps three buttons: **📊 Status**, **⏹ St
 | `/status` | The state of each project: who is working, the step, the time left, the chat mode (Talk or Plan; in Italian Chat or Piano), and the saving mode (Normal, Safe or Ultra safe; in Italian Normale, Sicura or Ultra sicura) |
 | `/stop <project>` | Stops the crew, after you answer "yes" |
 | `/resume <project>` | Resumes the work from its checkpoint |
+| `/ask <project>: <question>` | Asks that project's configured lead; a question in plain words works when there is only one project |
+
+Questions use the lead chosen in **Team**, with the same provider, model and account.
+There is no separate local reply model to install or configure. With several projects,
+name the recipient, for example `/ask Recipe app: What is the crew doing?`.
+Commands and status messages continue to work without a model call.
+
+Replies use bounded project facts and do not start work or apply model-proposed actions.
+They use an isolated working folder, disabled tool access for Claude and Grok, a read-only
+Codex sandbox, or an API request without tools. Antigravity and custom CLI adapters do
+not yet have this Phone transport: the bot says the lead could not answer, and does
+not substitute another model. The same message is shown when a provider fails.
+A reply has a 45-second process deadline. Each question stands alone; old local chat
+memory files are left untouched and are no longer used.

@@ -919,34 +919,6 @@ public class ParityTests
         ["phone/maskToken"] = a => (JsonNode?)JsonValue.Create(Phone.MaskToken(Text(a, 0))),
         ["phone/formatStatusMessage"] = a => (JsonNode)JsonValue.Create(Phone.FormatStatusMessage(Node(a, 0), Text(a, 1)))!,
         ["phone/matchProject"] = a => Phone.MatchProject(Node(a, 0), Text(a, 1)),
-        ["phone-ollama/defaultOllamaSettings"] = _ =>
-        {
-            var s = PhoneOllama.DefaultSettings();
-            return new JsonObject { ["enabled"] = s.Enabled, ["baseUrl"] = s.BaseUrl, ["model"] = s.Model };
-        },
-        ["phone-ollama/normalizeOllamaSettings"] = a =>
-        {
-            var s = PhoneOllama.NormalizeSettings(Node(a, 0));
-            return new JsonObject { ["enabled"] = s.Enabled, ["baseUrl"] = s.BaseUrl, ["model"] = s.Model };
-        },
-        ["phone-ollama/escapeHtml"] = a => (JsonNode)JsonValue.Create(PhoneOllama.EscapeHtml(Text(a, 0)))!,
-        ["phone-ollama/withCaptain"] = a => (JsonNode)JsonValue.Create(PhoneOllama.WithCaptain(Text(a, 0), Text(a, 1)))!,
-        ["phone-ollama/isClearMemory"] = a => (JsonNode)JsonValue.Create(PhoneOllama.IsClearMemory(Text(a, 0)))!,
-        ["phone-ollama/isBareConfirmation"] = a => (JsonNode)JsonValue.Create(PhoneOllama.IsBareConfirmation(Text(a, 0)))!,
-        ["phone-ollama/projectFacts"] = a => PhoneOllama.ProjectFacts(Node(a, 0)),
-        ["phone-ollama/buildReplyMessages"] = a =>
-        {
-            var opts = Obj(a, 0);
-            return PhoneOllama.BuildReplyMessages(
-                opts?["question"]?.GetValue<string>(),
-                opts?["projects"],
-                opts?["history"],
-                null,
-                opts?["model"]?.GetValue<string>(),
-                opts?["language"]?.GetValue<string>()
-            );
-        },
-        ["phone-ollama/unavailableReply"] = a => (JsonNode)JsonValue.Create(PhoneOllama.UnavailableReply(Text(a, 0), Text(a, 1)))!,
         ["phone-handover/handoverPlan"] = a => PhoneHandover.HandoverPlan(Obj(a, 0)).ToJsonObject(),
         ["phone-handover/exchangeEvidence"] = a => PhoneHandover.ExchangeEvidence(Obj(a, 0)),
         ["phone-handover-live/redact"] = a => (JsonNode)JsonValue.Create(PhoneHandoverLive.Redact(Text(a, 0)))!,

@@ -355,7 +355,7 @@ public sealed class EngineRoutesTeamTests
     }
 
     [Fact]
-    public async Task Phone_settings_probe_and_test_keep_the_server_status_and_shape()
+    public async Task Phone_settings_and_test_keep_the_server_shape_without_a_local_model_probe()
     {
         using var world = new World();
         var read = await world.Send("GET", "/api/settings/phone");
@@ -365,7 +365,7 @@ public sealed class EngineRoutesTeamTests
         Assert.False(settings["telegram"]!["enabled"]!.GetValue<bool>());
         Assert.Equal("en", settings["language"]!.GetValue<string>());
         Assert.True(read.Body.IndexOf("\"ntfy\"", StringComparison.Ordinal) < read.Body.IndexOf("\"telegram\"", StringComparison.Ordinal));
-        Assert.True(read.Body.IndexOf("\"telegram\"", StringComparison.Ordinal) < read.Body.IndexOf("\"ollama\"", StringComparison.Ordinal));
+        Assert.False(settings.ContainsKey("ollama"));
         var empty = await world.Send("POST", "/api/settings/phone", "");
         Assert.Equal(400, empty.StatusCode);
         Assert.Equal("Request unreadable.", JsonNode.Parse(empty.Body)!["error"]!.GetValue<string>());
@@ -389,22 +389,18 @@ public sealed class EngineRoutesTeamTests
             });
         };
         var probe = await world.Send("POST", "/api/settings/phone/ollama");
-        Assert.Equal(200, probe.StatusCode);
-        Assert.Equal(1, fetches);
-        var probed = JsonNode.Parse(probe.Body)!.AsObject();
-        Assert.True(probed["ok"]!.GetValue<bool>());
-        Assert.Equal("llama", probed["models"]![0]!.GetValue<string>());
-        Assert.StartsWith("{\"ok\":", probe.Body);
+        Assert.Equal(404, probe.StatusCode);
+        Assert.Equal(0, fetches);
 
         var quiet = await world.Send("POST", "/api/settings/phone/test");
         Assert.Equal(200, quiet.StatusCode);
         Assert.Equal("{\"ok\":true,\"result\":{\"ntfy\":null,\"telegram\":null}}", quiet.Body);
-        Assert.Equal(1, fetches);
+        Assert.Equal(0, fetches);
         world.PhoneAlert = new JsonObject { ["ok"] = false, ["reason"] = "down" };
         var failed = await world.Send("POST", "/api/settings/phone/test");
         Assert.Equal(502, failed.StatusCode);
         Assert.Equal("{\"ok\":false,\"result\":{\"ok\":false,\"reason\":\"down\"}}", failed.Body);
-        Assert.Equal(1, fetches);
+        Assert.Equal(0, fetches);
         world.PhoneAlert = new JsonObject { ["ok"] = "false" };
         var text = await world.Send("POST", "/api/settings/phone/test");
         Assert.Equal(200, text.StatusCode);
