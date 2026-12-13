@@ -280,12 +280,42 @@ public sealed partial class Orchestrator
             if (result["ok"]?.GetValue<bool>() != true)
                 return new(false, Text(result["reason"]), Details: result);
             GoalSplitUnpause(projectId);
+            WorkCrewAgainAfterResume(projectId, Text(result["megaTaskId"]));
             return new(true, Snapshot: await TickAsync(projectId, cancellationToken).ConfigureAwait(false),
                 MegaTaskId: Text(result["megaTaskId"]), Details: result);
         }
         catch (Exception error) when (error is InvalidOperationException or ArgumentException or IOException)
         { return new(false, error.Message); }
     }, cancellationToken);
+
+    // Work the crew started ("Let the crew do it") goes on with the crew after Resume: when a step then stops
+    // part way, the lead names the rest and the crew continues, as before the stop. Without it, a resumed
+    // job 45 stopped for good on the first partial step (2026-11-25). Port of crewAgainAfterResume.
+    void WorkCrewAgainAfterResume(string projectId, string megaTaskId)
+    {
+        var mega = (Store["execution"]?["megaTasks"] as JsonArray ?? []).OfType<JsonObject>()
+            .FirstOrDefault(item => Text(item["id"]) == megaTaskId);
+        if (mega is null) return;
+        if (Store["autonomy"] is not JsonObject autonomy) { autonomy = new JsonObject(); Store["autonomy"] = autonomy; }
+        var previous = autonomy[projectId] as JsonObject ?? new JsonObject();
+        if (AutonomyActive(projectId) && !Truthy(previous["stopReason"])) return;
+        var byCrew = Text(mega["approvedBy"]) == "autonomy" || (Store["execution"]?["timeline"] as JsonArray ?? []).OfType<JsonObject>()
+            .Any(item => Text(item["type"]) == "MEGATASK_APPROVED" && Text(item["reference"]?["megaTaskId"]) == megaTaskId
+                && Text(item["summary"]).Contains("by the project autonomy setting", StringComparison.Ordinal));
+        if (!byCrew) return;
+        var settings = new JsonObject();
+        foreach (var pair in Autonomy.CreateSettings(_sessionId, _now())) settings[pair.Key] = pair.Value?.DeepClone();
+        settings["started"] = true;
+        var approved = (previous["approved"] as JsonArray ?? []).Select(Text).Where(id => id.Length > 0).ToList();
+        if (!approved.Contains(megaTaskId)) approved.Add(megaTaskId);
+        settings["approved"] = new JsonArray(approved.Select(id => (JsonNode?)JsonValue.Create(id)).ToArray());
+        settings["continued"] = (previous["continued"] as JsonArray)?.DeepClone() ?? new JsonArray();
+        settings["evaluated"] = (previous["evaluated"] as JsonArray)?.DeepClone() ?? new JsonArray();
+        autonomy[projectId] = settings;
+        Note(projectId, Text(Store["mode"]) == "auto" ? "Resumed work the crew started: the crew carries on with it."
+            : "Resumed work the crew started. Press Let the crew do it so the crew carries on when a step stops part way.");
+        Persist();
+    }
 
     sealed record WorkTiming(bool Ok, string? Reason = null, string Timing = "discretion", string? DeadlineAt = null);
 

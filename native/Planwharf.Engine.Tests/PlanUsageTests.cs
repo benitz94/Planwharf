@@ -46,8 +46,13 @@ public class PlanUsageTests
         var unread = PlanUsage.ParseChatGptUsage(Json("""{"rate_limit":{"primary_window":{"used_percent":"100"}}}"""));
         Assert.False(unread["readable"]!.GetValue<bool>());
         Assert.False(PlanUsage.PlanExhausted(new JsonArray(unread), "ChatGPT"));
-        var blocked = PlanUsage.UnreadPlan("ChatGPT", "ChatGPT login expired.");
-        Assert.Equal("not signed in", blocked["planStatus"]!.GetValue<string>());
+        // A failed read never blocks; only the company's own answer does.
+        var failedRead = PlanUsage.UnreadPlan("ChatGPT", "ChatGPT login expired.");
+        Assert.Equal("unknown", failedRead["planStatus"]!.GetValue<string>());
+        Assert.False(PlanUsage.PlanExhausted(new JsonArray(failedRead), "ChatGPT"));
+        var answer = PlanStatus.ProviderError("codex", "login expired for this account", "ChatGPT")!;
+        var blocked = PlanUsage.UnreadPlan("ChatGPT", answer["reason"]!.GetValue<string>());
+        blocked["planStatus"] = answer["planStatus"]!.DeepClone();
         Assert.True(PlanUsage.PlanExhausted(new JsonArray(blocked), "ChatGPT"));
     }
 
@@ -396,17 +401,20 @@ public class PlanUsageTests
         Assert.Equal(PlanUsage.GrokBilling, requests[0].Url);
         Assert.Equal("Bearer valid-key", requests[0].Headers["Authorization"]);
 
-        // Only refresh token, refresh fails -> Grok login expired.
+        // Only refresh token, refresh fails -> unread, but Grok models are not stopped.
         var refreshOnlyFiles = Auth(Path.Combine("synthetic-home", ".grok"), """{"refresh_token": "rf-token", "oidc_client_id": "cid"}""");
         var failDep = Dep(refreshOnlyFiles, (req, _) => Task.FromResult(new PlanUsage.Response(400, "{}")));
         var expiredPlan = await PlanUsage.ReadGrok(failDep);
         Assert.False(expiredPlan["readable"]!.GetValue<bool>());
-        Assert.Equal("Grok login expired.", expiredPlan["reason"]!.GetValue<string>());
+        Assert.Equal(PlanUsage.GrokRefused, expiredPlan["reason"]!.GetValue<string>());
+        Assert.Equal("unknown", expiredPlan["planStatus"]!.GetValue<string>());
+        Assert.False(PlanUsage.PlanExhausted(new JsonArray(expiredPlan), "Grok"));
 
-        // HTTP 401 on GrokBilling -> Grok login expired.
+        // HTTP 401 on GrokBilling -> refused saved login, not a stop.
         var p401Dep = Dep(files, (req, _) => Task.FromResult(new PlanUsage.Response(401, "{}")), now: DateTimeOffset.Parse("2026-11-24T12:00:00Z").ToUnixTimeMilliseconds());
         var p401 = await PlanUsage.ReadGrok(p401Dep);
-        Assert.Equal("Grok login expired.", p401["reason"]!.GetValue<string>());
+        Assert.Equal(PlanUsage.GrokRefused, p401["reason"]!.GetValue<string>());
+        Assert.Equal("unknown", p401["planStatus"]!.GetValue<string>());
 
         // HTTP 500 on GrokBilling -> Grok usage HTTP 500.
         var p500Dep = Dep(files, (req, _) => Task.FromResult(new PlanUsage.Response(500, "{}")), now: DateTimeOffset.Parse("2026-11-24T12:00:00Z").ToUnixTimeMilliseconds());
@@ -471,7 +479,7 @@ public class PlanUsageTests
         });
         var failPlan = await PlanUsage.ReadChatGpt(failRefreshDep);
         Assert.False(failPlan["readable"]!.GetValue<bool>());
-        Assert.Equal("ChatGPT login expired.", failPlan["reason"]!.GetValue<string>());
+        Assert.Equal(PlanUsage.ChatGptRefused, failPlan["reason"]!.GetValue<string>());
 
         // 401 retry: first call 401, refresh succeeds, second call 401 -> exactly 2 usage calls and 1 refresh call
         var reqList = new List<PlanUsage.Request>();
@@ -484,7 +492,7 @@ public class PlanUsageTests
         });
         var failSecondPlan = await PlanUsage.ReadChatGpt(failSecondDep);
         Assert.False(failSecondPlan["readable"]!.GetValue<bool>());
-        Assert.Equal("ChatGPT login expired.", failSecondPlan["reason"]!.GetValue<string>());
+        Assert.Equal(PlanUsage.ChatGptRefused, failSecondPlan["reason"]!.GetValue<string>());
         Assert.Equal(3, reqList.Count);
         Assert.Equal(new[] { PlanUsage.ChatGptUsage, PlanUsage.ChatGptRefresh, PlanUsage.ChatGptUsage }, reqList.Select(r => r.Url));
 

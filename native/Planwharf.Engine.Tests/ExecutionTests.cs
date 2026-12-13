@@ -317,6 +317,47 @@ public sealed class ExecutionTests
     }
 
     [Fact]
+    public void A_work_that_continues_a_stopped_one_gets_new_part_branches()
+    {
+        // Port of partIndex (job 45, 2026-11-25): parts were numbered from 1 in every work, so a work that continued a
+        // stopped one failed with "'port/45-phase5--part-1' is already used by worktree".
+        var row = new JsonObject(); var requests = new List<JsonObject>(); var indexes = new List<int>(); var ids = 0;
+        var store = new JsonObject(); var stopped = false;
+        var bridge = Execution.CreateExecutionBridge(new ExecutionOptions
+        {
+            IsProcessAlive = _ => !stopped,
+            Store = store, Attempts = AttemptEngine.Create(new AttemptIo()), Directory = "synthetic", Files = new MemoryFiles(),
+            RowFor = (_, _) => row, Inspect = _ => Obj("""{"git":false,"dirty":[]}"""),
+            Models = () => [Obj("""{"id":"codex:model-a","provider":"codex","cli":"model-a","enabled":true,"available":true}""")],
+            Now = () => "2026-01-01T00:00:00.000Z", LeadId = () => "codex:lead", SessionId = "session-1",
+            NewId = () => "id" + ++ids, Persist = () => { },
+            CreateWorktree = (_, _, _, _, subId, index) => { indexes.Add(index); return new Worktrees.Part("isolated-" + subId, "work--part-" + index, subId); },
+            SpawnWorker = request => { requests.Add((JsonObject)request.DeepClone()); return new JsonObject { ["pid"] = requests.Count + 200 }; }
+        });
+        JsonObject[] Parts()
+        {
+            var first = ProposalPart(); first["dependencies"] = new JsonArray();
+            return [first, Obj("""{"slice":"Second","modelId":"codex:model-a","dependencies":[],"scope":["native"]}""")];
+        }
+        var item = ProposalItem(); var job = ProposalJob(); var parts = Parts();
+        var mega = bridge.Propose(item, job, parts); bridge.Approve("p", (mega["id"]?.ToString() ?? ""));
+        bridge.Advance(item, job, parts);
+        Assert.Equal([1, 2], indexes);
+        stopped = true;
+        bridge.Stop(item, job, mega["id"]?.ToString() ?? "");
+        bridge.Target("p", mega["id"]?.ToString() ?? "")["status"] = "CANCELLED";
+
+        var job2 = ProposalJob(); job2["id"] = "job-2"; job2["detail"] = "Continue the work"; var parts2 = Parts();
+        var mega2 = bridge.Propose(item, job2, parts2); bridge.Approve("p", (mega2["id"]?.ToString() ?? ""));
+        bridge.Advance(item, job2, parts2);
+
+        Assert.Equal([1, 2, 3, 4], indexes);
+        Assert.Equal(4, requests.Count);
+        Assert.Equal(["work--part-3", "work--part-4"], (bridge.Target("p", (mega2["id"]?.ToString() ?? ""))["worktreeParts"] as JsonArray ?? [])
+            .OfType<JsonObject>().Select(part => (part["branch"]?.ToString() ?? "")));
+    }
+
+    [Fact]
     public void WorktreeLaunchUsesItsFolderAndPreservesLinkedProjectIdentity()
     {
         var row = new JsonObject(); var requests = new List<JsonObject>(); var created = new List<string>();

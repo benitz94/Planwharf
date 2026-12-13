@@ -1031,6 +1031,44 @@ public sealed class OrchestratorGoalSplittingTests
         Assert.Equal(finish, resumed.MegaTaskId);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Resume_turns_the_crew_back_on_for_work_the_crew_started(bool byCrew)
+    {
+        // Port of crewAgainAfterResume (2026-11-25): job 45 was stopped with Stop the crew and resumed; the crew
+        // stayed off, so the first partial step ended the work instead of going back to the lead.
+        using var f = new Fixture();
+        f.Lead.Answer(FitsReply);
+        var megaId = await f.ProposeAsync();
+        if (byCrew)
+        {
+            await f.EnableAutonomyAsync();
+            await f.Root.AutonomyTickAsync();
+        }
+        else Assert.True((await f.Root.ApproveAsync("a", megaId)).Ok);
+        await f.Root.TickAsync("a");
+        Assert.Equal("RUNNING", f.Status(megaId));
+        Assert.Equal(byCrew ? "autonomy" : "owner", Text(f.Root.Bridge.Target("a", megaId)["approvedBy"]));
+        f.Root.Store["mode"] = "auto";
+        Assert.True((await f.Root.SetAutonomyAsync("a", false))["ok"]!.GetValue<bool>());
+        f.Complete(f.Spawned[^1], "BLOCKED");
+        await f.Root.TickAsync("a");
+        await f.Root.TickAsync("a");
+
+        var resumed = await f.Root.ResumeAsync("a", new JsonObject { ["confirmChanges"] = true });
+
+        Assert.True(resumed.Ok, resumed.Reason);
+        var settings = f.Root.Store["autonomy"]?["a"] as JsonObject;
+        Assert.Equal(byCrew, settings?["enabled"]?.GetValue<bool>() == true);
+        Assert.Equal(byCrew ? 1 : 0, f.Notes("Resumed work the crew started"));
+        if (byCrew)
+        {
+            Assert.True(settings!["started"]!.GetValue<bool>());
+            Assert.Contains(megaId, (settings["approved"] as JsonArray ?? []).Select(Text));
+        }
+    }
+
     [Fact]
     public async Task Splitting_one_project_leaves_another_untouched()
     {
