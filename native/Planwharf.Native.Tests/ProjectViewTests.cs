@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using Planwharf.Engine;
 using Planwharf.Native.Core;
 using Xunit;
 
@@ -150,6 +151,318 @@ public class ProjectViewTests
         newer["answer"] = "Job 02 is ready.\n\nSuggested next goal: Port the five modules of job 02.";
         state["asks"] = new System.Text.Json.Nodes.JsonArray(newer, older);
         Assert.Equal("Port the five modules of job 02.", ProjectViews.Project(state, "weather")!.NextGoal);
+    }
+
+    static JsonObject Evidence(string command, int? exitCode = null, string provenance = CheckOutcomes.Observed, string status = "", string output = "", bool launchFailed = false, bool timedOut = false)
+    {
+        var obj = new JsonObject { ["command"] = command, ["provenance"] = provenance };
+        if (exitCode.HasValue) obj["exitCode"] = exitCode.Value;
+        if (status.Length > 0) obj["status"] = status;
+        if (output.Length > 0) obj["output"] = output;
+        if (launchFailed) obj["launchFailed"] = true;
+        if (timedOut) obj["timedOut"] = true;
+        return obj;
+    }
+
+    static JsonObject BuildCheckOutcomes(string kind) => kind switch
+    {
+        "did-not-run" => CheckOutcomes.Aggregate([Evidence("dotnet test", exitCode: 127)]),
+        "failed" => CheckOutcomes.Aggregate([Evidence("dotnet test", exitCode: 1)]),
+        "timed-out" => CheckOutcomes.Aggregate([Evidence("dotnet test", timedOut: true)]),
+        "reported-only" => CheckOutcomes.Aggregate([Evidence("dotnet test", provenance: CheckOutcomes.Reported, status: "PASSED")]),
+        "unknown" => CheckOutcomes.Aggregate([Evidence("dotnet test", provenance: CheckOutcomes.Reported, status: "COMPLETE")]),
+        "zero-runtime" => CheckOutcomes.Aggregate([]),
+        "skipped" => CheckOutcomes.Aggregate([Evidence("dotnet test", provenance: CheckOutcomes.Reported, status: "SKIPPED")]),
+        "passed" => CheckOutcomes.Aggregate([Evidence("dotnet test", exitCode: 0)]),
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null)
+    };
+
+    [Fact]
+    public void Resolve_check_outcomes_marks_null_and_legacy_records_as_legacy()
+    {
+        foreach (var row in new[]
+        {
+            null,
+            new JsonObject { ["id"] = "p" },
+            new JsonObject { ["id"] = "p", ["results"] = new JsonArray(new JsonObject { ["summary"] = "All good." }) }
+        })
+        {
+            var legacy = ProjectViews.ResolveCheckOutcomes(row);
+            Assert.True(legacy.IsLegacy);
+            Assert.Equal(CheckOutcomes.Unknown, legacy.State);
+            Assert.False(legacy.HasUnmet);
+            Assert.False(legacy.HasObservedPass);
+            Assert.False(legacy.IsReportedOnly);
+            Assert.False(legacy.IsZeroRuntimeChecks);
+            Assert.Equal("", legacy.UnresolvedDetail);
+        }
+    }
+
+    [Theory]
+    [InlineData(127, "", "", false)]
+    [InlineData(1, "", "pytest: command not found", false)]
+    [InlineData(null, "PASSED", "pytest: command not found", false)]
+    [InlineData(null, "NOT_RUN", "", false)]
+    [InlineData(null, "", "", true)]
+    public void Resolve_check_outcomes_identifies_all_did_not_run_signals(
+        int? exitCode, string status, string output, bool launchFailed)
+    {
+        var row = new JsonObject
+        {
+            ["checkOutcomes"] = CheckOutcomes.Aggregate([Evidence("pytest", exitCode: exitCode, status: status, output: output, launchFailed: launchFailed)])
+        };
+        var resolved = ProjectViews.ResolveCheckOutcomes(row);
+        Assert.False(resolved.IsLegacy);
+        Assert.Equal(CheckOutcomes.DidNotRun, resolved.State);
+        Assert.True(resolved.HasUnmet);
+        Assert.False(resolved.HasObservedPass);
+        Assert.Equal("pytest", resolved.UnresolvedDetail);
+
+        var unnamed = ProjectViews.ResolveCheckOutcomes(new JsonObject
+        {
+            ["checkOutcomes"] = CheckOutcomes.Aggregate([Evidence("   ", exitCode: exitCode, status: status, output: output, launchFailed: launchFailed)])
+        });
+        Assert.Equal(CheckOutcomes.DidNotRun, unnamed.State);
+        Assert.True(unnamed.HasUnmet);
+        Assert.Equal("", unnamed.UnresolvedDetail);
+    }
+
+    [Fact]
+    public void Resolve_check_outcomes_distinguishes_failed_timed_out_reported_only_unknown_zero_runtime_skipped_and_passed()
+    {
+        var failed = ProjectViews.ResolveCheckOutcomes(new JsonObject { ["checkOutcomes"] = BuildCheckOutcomes("failed") });
+        Assert.Equal(CheckOutcomes.Failed, failed.State);
+        Assert.True(failed.HasUnmet);
+        Assert.False(failed.HasObservedPass);
+        Assert.Equal("dotnet test", failed.UnresolvedDetail);
+
+        var timedOut = ProjectViews.ResolveCheckOutcomes(new JsonObject { ["checkOutcomes"] = BuildCheckOutcomes("timed-out") });
+        Assert.Equal(CheckOutcomes.TimedOut, timedOut.State);
+        Assert.True(timedOut.HasUnmet);
+        Assert.Equal("dotnet test", timedOut.UnresolvedDetail);
+
+        var reportedOnly = ProjectViews.ResolveCheckOutcomes(new JsonObject { ["checkOutcomes"] = BuildCheckOutcomes("reported-only") });
+        Assert.Equal(CheckOutcomes.Unknown, reportedOnly.State);
+        Assert.True(reportedOnly.HasUnmet);
+        Assert.True(reportedOnly.IsReportedOnly);
+        Assert.False(reportedOnly.HasObservedPass);
+        Assert.Equal(0, reportedOnly.TestsObserved);
+        Assert.Equal(1, reportedOnly.TestsReported);
+
+        var unknown = ProjectViews.ResolveCheckOutcomes(new JsonObject { ["checkOutcomes"] = BuildCheckOutcomes("unknown") });
+        Assert.Equal(CheckOutcomes.Unknown, unknown.State);
+        Assert.True(unknown.HasUnmet);
+        Assert.False(unknown.IsReportedOnly);
+        Assert.False(unknown.HasObservedPass);
+
+        var zeroRuntime = ProjectViews.ResolveCheckOutcomes(new JsonObject { ["checkOutcomes"] = BuildCheckOutcomes("zero-runtime") });
+        Assert.False(zeroRuntime.HasUnmet);
+        Assert.True(zeroRuntime.IsZeroRuntimeChecks);
+        Assert.False(zeroRuntime.HasObservedPass);
+
+        var skipped = ProjectViews.ResolveCheckOutcomes(new JsonObject { ["checkOutcomes"] = BuildCheckOutcomes("skipped") });
+        Assert.Equal(CheckOutcomes.Skipped, skipped.State);
+        Assert.False(skipped.HasUnmet);
+        Assert.False(skipped.IsZeroRuntimeChecks);
+        Assert.False(skipped.HasObservedPass);
+
+        var passed = ProjectViews.ResolveCheckOutcomes(new JsonObject { ["checkOutcomes"] = BuildCheckOutcomes("passed") });
+        Assert.Equal(CheckOutcomes.Passed, passed.State);
+        Assert.False(passed.HasUnmet);
+        Assert.True(passed.HasObservedPass);
+        Assert.False(passed.IsReportedOnly);
+        Assert.False(passed.IsZeroRuntimeChecks);
+    }
+
+    [Fact]
+    public void Resolve_check_outcomes_aggregates_mixed_commands_prioritizes_adverse_states_and_caps_detail_at_three()
+    {
+        var mixedDidNotRun = ProjectViews.ResolveCheckOutcomes(new JsonObject
+        {
+            ["checkOutcomes"] = CheckOutcomes.Aggregate([Evidence("npm test", exitCode: 0), Evidence("dotnet test", exitCode: 127)])
+        });
+        Assert.Equal(CheckOutcomes.DidNotRun, mixedDidNotRun.State);
+        Assert.True(mixedDidNotRun.HasUnmet);
+        Assert.Equal("dotnet test", mixedDidNotRun.UnresolvedDetail);
+
+        var mixedFailed = ProjectViews.ResolveCheckOutcomes(new JsonObject
+        {
+            ["checkOutcomes"] = CheckOutcomes.Aggregate([Evidence("npm test", exitCode: 0), Evidence("cargo test", exitCode: 1)])
+        });
+        Assert.Equal(CheckOutcomes.Failed, mixedFailed.State);
+        Assert.Equal("cargo test", mixedFailed.UnresolvedDetail);
+
+        var mixedReported = ProjectViews.ResolveCheckOutcomes(new JsonObject
+        {
+            ["checkOutcomes"] = CheckOutcomes.Aggregate([Evidence("npm test", exitCode: 0), Evidence("dotnet test", provenance: CheckOutcomes.Reported, status: "PASSED")])
+        });
+        Assert.Equal(CheckOutcomes.Unknown, mixedReported.State);
+        Assert.True(mixedReported.HasUnmet);
+        Assert.False(mixedReported.IsReportedOnly);
+        Assert.Equal("dotnet test", mixedReported.UnresolvedDetail);
+
+        var many = ProjectViews.ResolveCheckOutcomes(new JsonObject
+        {
+            ["checkOutcomes"] = CheckOutcomes.Aggregate(
+            [
+                Evidence("dotnet test", exitCode: 1),
+                Evidence("npm test", timedOut: true),
+                Evidence("pytest", exitCode: 127),
+                Evidence("go test ./...", exitCode: 1)
+            ])
+        });
+        Assert.Equal(CheckOutcomes.DidNotRun, many.State);
+        Assert.Equal("dotnet test, npm test, pytest", many.UnresolvedDetail);
+
+        var commandsOnlyMismatch = ProjectViews.ResolveCheckOutcomes(JsonNode.Parse("""
+        {
+          "checkOutcomes": {
+            "schemaVersion": 1,
+            "outcome": "passed",
+            "runtimeChecks": 1,
+            "requiredChecks": 1,
+            "testsObserved": 0,
+            "testsReported": 0,
+            "commands": [
+              { "command": "dotnet test", "outcome": "did not run", "provenance": "observed", "required": true, "runtime": true, "exitCode": 127 }
+            ]
+          }
+        }
+        """) as JsonObject);
+        Assert.Equal(CheckOutcomes.DidNotRun, commandsOnlyMismatch.State);
+        Assert.True(commandsOnlyMismatch.HasUnmet);
+        Assert.Equal("dotnet test", commandsOnlyMismatch.UnresolvedDetail);
+    }
+
+    [Fact]
+    public void Resolve_check_outcomes_reads_nested_megaTask_and_results_with_precedence()
+    {
+        var fromMegaTask = ProjectViews.ResolveCheckOutcomes(new JsonObject
+        {
+            ["megaTask"] = new JsonObject { ["checkOutcomes"] = BuildCheckOutcomes("failed") }
+        });
+        Assert.Equal(CheckOutcomes.Failed, fromMegaTask.State);
+        Assert.Equal("dotnet test", fromMegaTask.UnresolvedDetail);
+
+        var commandsOnlyResult = new JsonObject
+        {
+            ["schemaVersion"] = 1,
+            ["outcome"] = CheckOutcomes.DidNotRun,
+            ["runtimeChecks"] = 1,
+            ["requiredChecks"] = 1,
+            ["commands"] = new JsonArray(new JsonObject
+            {
+                ["command"] = "dotnet test",
+                ["outcome"] = CheckOutcomes.DidNotRun,
+                ["provenance"] = CheckOutcomes.Observed,
+                ["required"] = true,
+                ["runtime"] = true,
+                ["exitCode"] = 127
+            })
+        };
+        var mixedResults = ProjectViews.ResolveCheckOutcomes(new JsonObject
+        {
+            ["results"] = new JsonArray(
+                new JsonObject { ["checkOutcomes"] = CheckOutcomes.Aggregate([Evidence("npm test", exitCode: 0)]) },
+                new JsonObject { ["checkOutcomes"] = commandsOnlyResult })
+        });
+        Assert.Equal(CheckOutcomes.DidNotRun, mixedResults.State);
+        Assert.True(mixedResults.HasUnmet);
+        Assert.Equal(2, mixedResults.RuntimeChecks);
+        Assert.Equal(2, mixedResults.RequiredChecks);
+        Assert.Equal("dotnet test", mixedResults.UnresolvedDetail);
+
+        var zeroResults = ProjectViews.ResolveCheckOutcomes(new JsonObject
+        {
+            ["results"] = new JsonArray(
+                new JsonObject { ["checkOutcomes"] = BuildCheckOutcomes("zero-runtime") },
+                new JsonObject { ["checkOutcomes"] = BuildCheckOutcomes("zero-runtime") })
+        });
+        Assert.True(zeroResults.IsZeroRuntimeChecks);
+        Assert.False(zeroResults.HasUnmet);
+
+        var rowOverridesMegaTask = ProjectViews.ResolveCheckOutcomes(new JsonObject
+        {
+            ["checkOutcomes"] = BuildCheckOutcomes("passed"),
+            ["megaTask"] = new JsonObject { ["checkOutcomes"] = BuildCheckOutcomes("failed") },
+            ["results"] = new JsonArray(new JsonObject { ["checkOutcomes"] = BuildCheckOutcomes("did-not-run") })
+        });
+        Assert.Equal(CheckOutcomes.Passed, rowOverridesMegaTask.State);
+        Assert.True(rowOverridesMegaTask.HasObservedPass);
+    }
+
+    [Theory]
+    [InlineData("legacy", "Finished: check the result", "attention")]
+    [InlineData("did-not-run", "Tests did not run", "attention")]
+    [InlineData("failed", "Checks failed", "attention")]
+    [InlineData("timed-out", "Checks timed out", "attention")]
+    [InlineData("reported-only", "Finished: check the result", "attention")]
+    [InlineData("unknown", "Finished: check the result", "attention")]
+    [InlineData("zero-runtime", "Goal reached", "done")]
+    [InlineData("skipped", "Goal reached", "done")]
+    [InlineData("passed", "Goal reached", "done")]
+    public void Projects_list_and_project_view_reflect_attention_vs_done_and_hint_guards(
+        string kind, string expectedStatus, string expectedKind)
+    {
+        var state = SampleState.Finished(stopReason: "GOAL_REACHED", includeCheckOutcomes: false);
+        if (kind != "legacy")
+            state["projects"]![0]!["megaTask"]!["checkOutcomes"] = BuildCheckOutcomes(kind);
+
+        var listProject = ProjectViews.Projects(state).First(p => p.Id == "weather");
+        Assert.Equal(expectedStatus, listProject.Status);
+        Assert.Equal(expectedKind, listProject.StatusKind);
+
+        var view = ProjectViews.Project(state, "weather")!;
+        Assert.Equal(expectedStatus, view.Status);
+        Assert.Equal(expectedKind, view.StatusKind);
+        Assert.NotNull(view.Work?.CheckOutcomes);
+        Assert.Equal(expectedKind == "done"
+            ? "Ready. The crew will plan, build, check and stop when the goal is reached."
+            : "Work finished, but the lead did not confirm the goal. Check the result in the project folder.",
+            view.Hint);
+    }
+
+    [Fact]
+    public void Project_view_guards_goal_reached_hint_without_work_view_and_when_resumable()
+    {
+        var cancelledUnmet = SampleState.Working();
+        cancelledUnmet["autonomy"]!["weather"]!["stopReason"] = "GOAL_REACHED";
+        cancelledUnmet["projects"]![0]!["megaTask"]!["status"] = "CANCELLED";
+        cancelledUnmet["projects"]![0]!["checkOutcomes"] = BuildCheckOutcomes("did-not-run");
+        var cancelledView = ProjectViews.Project(cancelledUnmet, "weather")!;
+        Assert.Null(cancelledView.Work);
+        Assert.Equal("Tests did not run", cancelledView.Status);
+        Assert.Equal("attention", cancelledView.StatusKind);
+        Assert.Equal("Work finished, but the lead did not confirm the goal. Check the result in the project folder.", cancelledView.Hint);
+
+        var legacyNoWork = SampleState.Working();
+        legacyNoWork["autonomy"]!["weather"]!["stopReason"] = "GOAL_REACHED";
+        legacyNoWork["projects"]![0]!.AsObject().Remove("megaTask");
+        var legacyView = ProjectViews.Project(legacyNoWork, "weather")!;
+        Assert.Null(legacyView.Work);
+        Assert.Equal("Finished: check the result", legacyView.Status);
+        Assert.Equal("attention", legacyView.StatusKind);
+        Assert.Equal("Work finished, but the lead did not confirm the goal. Check the result in the project folder.", legacyView.Hint);
+
+        var resumableUnmet = SampleState.Finished(stopReason: "GOAL_REACHED", includeCheckOutcomes: false);
+        resumableUnmet["projects"]![0]!["canResume"] = true;
+        resumableUnmet["projects"]![0]!["checkOutcomes"] = BuildCheckOutcomes("failed");
+        var resumableView = ProjectViews.Project(resumableUnmet, "weather")!;
+        Assert.Equal(CrewAction.Resume, resumableView.Action);
+        Assert.StartsWith("Work finished, but the lead did not confirm the goal. Check the result in the project folder.", resumableView.Hint);
+        Assert.Contains("Work was stopped. Resume continues", resumableView.Hint);
+
+        var workingView = ProjectViews.Project(SampleState.Working(), "weather")!;
+        Assert.True(workingView.Work!.CheckOutcomes!.IsLegacy);
+        Assert.Equal("Crew working", workingView.Status);
+        Assert.Equal("running", workingView.StatusKind);
+
+        var finishedDefault = ProjectViews.Project(SampleState.Finished(), "weather")!;
+        Assert.False(finishedDefault.Work!.CheckOutcomes!.IsLegacy);
+        Assert.True(finishedDefault.Work.CheckOutcomes.HasObservedPass);
+        Assert.Equal(1, finishedDefault.Work.CheckOutcomes.RequiredChecks);
+        Assert.Equal(1, finishedDefault.Work.CheckOutcomes.TestsObserved);
+        Assert.Equal("npm test", SampleState.Finished()["projects"]![0]!["checkOutcomes"]!["commands"]![0]!["command"]!.GetValue<string>());
     }
 }
 

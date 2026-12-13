@@ -27,17 +27,32 @@ public static class ChatViews
         ["APPROVAL_REFUSED"] = Strings.T("Stopped: work not approved"), ["AUTONOMY_ERROR"] = Strings.T("Stopped: error"), ["REVIEW_LOOP"] = Strings.T("Stopped: finished work sent back twice"), ["NO_PROGRESS"] = Strings.T("Stopped: no progress twice"), ["TIME_LIMIT"] = Strings.T("Stopped: time limit reached")
     };
 
+    static string CheckAttentionText(CheckOutcomeView checks) => checks.State switch
+    {
+        CheckOutcomes.DidNotRun => Strings.T("Tests did not run"),
+        CheckOutcomes.Failed => Strings.T("Checks failed"),
+        CheckOutcomes.TimedOut => Strings.T("Checks timed out"),
+        _ => Strings.T("Finished: check the result")
+    };
+
     public static ProjectStatusView Status(JsonNode snapshot, JsonObject row)
     {
         var auto = snapshot["autonomy"]?[S(row["id"])];
         var stop = S(auto?["stopReason"]);
-        if (B(auto?["enabled"]) && stop == "GOAL_REACHED") return new(Strings.T("Goal reached"), "done");
+        var checks = ProjectViews.ResolveCheckOutcomes(row);
+        if (B(auto?["enabled"]) && stop == "GOAL_REACHED")
+            return !checks.IsLegacy && !checks.HasUnmet
+                ? new(Strings.T("Goal reached"), "done")
+                : new(CheckAttentionText(checks), "attention");
         if (B(auto?["enabled"]) && stop.Length > 0) return new(StopLabels.GetValueOrDefault(stop.Split(':')[0], Strings.T("Stopped: ") + stop.Split(':')[0].Replace('_', ' ').ToLowerInvariant()), "attention");
         if (B(auto?["enabled"])) return new(Strings.T("Crew working"), "running");
         var status = S(row["status"]) is { Length: > 0 } s ? s : "idle";
         if (Regex.IsMatch(status, "running|watching|dispatch")) return new(Strings.T("Working"), "running");
         if (Regex.IsMatch(status, "blocked|failed|needs|relink|checkpoint")) return new(S(row["label"]) is { Length: > 0 } label ? label : Strings.T("Needs you"), "attention");
-        if (status.Contains("complete")) return new(Strings.T("Done"), "done");
+        if (status.Contains("complete"))
+            return !checks.IsLegacy && !checks.HasUnmet
+                ? new(Strings.T("Done"), "done")
+                : new(CheckAttentionText(checks), "attention");
         return new(Strings.T("Ready"), "");
     }
 

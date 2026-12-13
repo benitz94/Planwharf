@@ -48,8 +48,21 @@ public static class WorkDetails
         var done = subs.Count(sub => S(sub["status"]) == "COMPLETE");
         var all = subs.Count > 0 && done == subs.Count;
         var reason = (stopReason ?? "").Split(':')[0];
+        var checks = ProjectViews.ResolveCheckOutcomes(row);
         var lines = new List<string>();
-        if (all && reason == "GOAL_REACHED") lines.Add(Strings.Format("All {0} finished and the lead confirmed the goal.", Plural(subs.Count, "step")));
+        if (all && reason == "GOAL_REACHED")
+        {
+            if (!checks.IsLegacy && !checks.HasUnmet)
+                lines.Add(Strings.Format("All {0} finished and the lead confirmed the goal.", Plural(subs.Count, "step")));
+            else if (checks.State == CheckOutcomes.DidNotRun)
+                lines.Add(Strings.Format("All {0} finished, but tests did not run: check the result before you rely on it.", Plural(subs.Count, "step")));
+            else if (checks.State == CheckOutcomes.Failed)
+                lines.Add(Strings.Format("All {0} finished, but checks failed: check the result before you rely on it.", Plural(subs.Count, "step")));
+            else if (checks.State == CheckOutcomes.TimedOut)
+                lines.Add(Strings.Format("All {0} finished, but checks timed out: check the result before you rely on it.", Plural(subs.Count, "step")));
+            else
+                lines.Add(Strings.Format("All {0} finished, but no observed checks were recorded: check the result before you rely on it.", Plural(subs.Count, "step")));
+        }
         else if (all && reason is "LEAD_UNCONFIRMED" or "UNREADABLE_LEAD_DECISION") lines.Add(Strings.Format("All {0} finished, but the lead did not confirm the goal: check the result before you rely on it.", Plural(subs.Count, "step")));
         else if (all) lines.Add(Strings.Format("All {0} finished.", Plural(subs.Count, "step")));
         else lines.Add(Strings.Format("{0} of {1} finished.", done, Plural(subs.Count, "step")));

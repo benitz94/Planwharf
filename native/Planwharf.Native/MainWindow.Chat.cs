@@ -59,7 +59,7 @@ public sealed partial class MainWindow
             else news = latest > seen[project.Id];
             return (project, sub: work is { } w ? ChatViews.WorkingText(w.Who, w.Since, now) : project.Status, working: work != null, news);
         }).ToList();
-        var sig = string.Join("|", rows.Select(row => row.project.Id + row.project.Name + row.project.SavingMode + row.sub + row.news)) + projectId;
+        var sig = string.Join("|", rows.Select(row => row.project.Id + row.project.Name + row.project.SavingMode + row.project.StatusKind + row.sub + row.news)) + projectId;
         if (sig == listSig) return;
         listSig = sig;
         // The logo's needle turns while anything is being worked on.
@@ -67,8 +67,14 @@ public sealed partial class MainWindow
         projectList.ItemsSource = rows.Select(row =>
         {
             var open = row.project.Id == projectId;
-            var attention = !row.working && Regex.IsMatch(row.sub, Strings.T("^(Stopped|Needs|Failed|Blocked|Waiting)"), RegexOptions.IgnoreCase);
-            var done = !row.working && !attention && Regex.IsMatch(row.sub, Strings.T("^(Done|Goal reached|Finished)"), RegexOptions.IgnoreCase);
+            var attention = !row.working && (row.project.StatusKind == "attention"
+                || (row.project.StatusKind.Length == 0 && (Regex.IsMatch(row.sub, Strings.T("^(Stopped|Needs|Failed|Blocked|Waiting)"), RegexOptions.IgnoreCase)
+                    || row.sub == Strings.T("Tests did not run")
+                    || row.sub == Strings.T("Checks failed")
+                    || row.sub == Strings.T("Checks timed out")
+                    || row.sub == Strings.T("Finished: check the result"))));
+            var done = !row.working && !attention && (row.project.StatusKind == "done"
+                || (row.project.StatusKind.Length == 0 && Regex.IsMatch(row.sub, Strings.T("^(Done|Goal reached|Finished)"), RegexOptions.IgnoreCase)));
             var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = {
                 new TextBlock { Text = SavingModes.Beside(row.project.Name, row.project.SavingMode), Foreground = open ? Palette.Accent : Palette.Text, FontSize = 15, FontWeight = open ? FontWeight.SemiBold : FontWeight.Normal, TextTrimming = TextTrimming.CharacterEllipsis },
                 new TextBlock { Text = row.sub, Foreground = row.working ? Palette.Accent : attention ? Palette.Warn : Palette.Muted, FontSize = 14, TextTrimming = TextTrimming.CharacterEllipsis } } };
@@ -251,7 +257,7 @@ public sealed partial class MainWindow
         var sig = string.Join("|", items.Select(item => item is AskItem ask ? ask.At.ToUnixTimeMilliseconds() + ":" + ask.Answer.Length + ask.Elapsed : item.At.ToUnixTimeMilliseconds() + ((EventItem)item).Text))
             + Pending + Str(live?["draft"]).Length + ":" + Str(live?["thinking"]).Length + view.NextGoal + view.Action + view.ChatMode + view.SavingMode + Str(row?["folder"]) + Str(row?["goal"]) + TeamViews.GoalStarted(row)
             + string.Join(",", TeamViews.Missing(snapshot!, view.Id, goalReady))
-            + (view.Work is { } w ? w.Title + w.Status + w.NextAction + w.Waiting + w.PlainSummary + w.PlainSummaryFrom + string.Join(",", w.Steps.Select(s => s.ModelId + s.Status)) + w.Results.Count : "")
+            + (view.Work is { } w ? w.Title + w.Status + w.NextAction + w.Waiting + w.PlainSummary + w.PlainSummaryFrom + "|" + w.CheckOutcomes + "|" + string.Join(",", w.Steps.Select(s => s.ModelId + s.Status)) + w.Results.Count : "")
             + string.Join(",", team.Models.Select(m => m.Id + m.Build + m.Verify + m.Review + m.QuotaLeft))
             + string.Join("", card.Summary) + string.Join("", card.Usage) + card.Activity + string.Join(",", card.Alerts.Select(a => a.Id)) + card.Repo + card.Since + card.AutoApprove
             + gitBusy.GetValueOrDefault(view.Id) + gitSaid.GetValueOrDefault(view.Id) + snapshot?["projectTools"]?[view.Id]?.ToJsonString() + snapshot?["projectToolSettings"]?[view.Id]?.ToJsonString() + view.Prerequisites?.Signature;

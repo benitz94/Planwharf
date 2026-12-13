@@ -1,11 +1,14 @@
 using System.Text.Json.Nodes;
+using Planwharf.Engine;
 
 namespace Planwharf.Native.Tests;
 
 // A sample of the server's state: one project with a chat and finished work, one idle project.
 static class SampleState
 {
-    public static JsonNode Finished(string? stopReason = "GOAL_REACHED", bool enabled = true) => JsonNode.Parse($$"""
+    public static JsonNode Finished(string? stopReason = "GOAL_REACHED", bool enabled = true, bool includeCheckOutcomes = true)
+    {
+        var state = JsonNode.Parse($$"""
     {
       "aiUsage": { "recent": [
         { "megaTaskId": "MT-1", "modelId": "opus", "durationMs": 540000, "tokens": { "input": 182000, "output": 21400, "cachedInput": 140000 } },
@@ -32,11 +35,25 @@ static class SampleState
         { "id": "notes", "name": "Recipe notes app", "label": "Ready", "status": "idle", "goal": "" } ]
     }
     """)!;
+        if (includeCheckOutcomes)
+        {
+            state["projects"]![0]!["checkOutcomes"] = CheckOutcomes.Aggregate(
+            [
+                new JsonObject
+                {
+                    ["command"] = "npm test",
+                    ["provenance"] = CheckOutcomes.Observed,
+                    ["exitCode"] = 0
+                }
+            ]);
+        }
+        return state;
+    }
 
     // The same project while the crew works, with its team: a lead, roles, quota left and a model that is not available.
     public static JsonNode Working()
     {
-        var state = Finished(stopReason: null).AsObject();
+        var state = Finished(stopReason: null, includeCheckOutcomes: false).AsObject();
         state["orchestratorId"] = "grok";
         state["plans"] = JsonNode.Parse("""[ { "id": "max", "readable": true, "leftPct": 71 }, { "id": "plus", "readable": true, "leftPct": 38 } ]""");
         state["models"] = JsonNode.Parse("""

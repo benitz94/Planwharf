@@ -307,4 +307,104 @@ public class CheckOutcomesTests
         integer["exitCode"] = 0L;
         Assert.Equal("observed", CheckOutcomes.Classify(integer)["provenance"]!.GetValue<string>());
     }
+
+    [Theory]
+    [InlineData(127, null, null, false)]
+    [InlineData(null, "command not found", null, false)]
+    [InlineData(null, null, "NOT_RUN", false)]
+    [InlineData(null, null, null, true)]
+    public void Did_not_run_edge_states_block_completion_and_recompute_deterministically(
+        int? exit, string? output, string? status, bool launchFailed)
+    {
+        var raw = Evidence("dotnet test", exit: exit, status: status ?? "");
+        if (output is not null) raw["output"] = output;
+        if (launchFailed) raw["launchFailed"] = true;
+
+        var aggregated = CheckOutcomes.Aggregate([raw]);
+        Assert.Equal(CheckOutcomes.DidNotRun, aggregated["outcome"]!.GetValue<string>());
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(aggregated));
+        Assert.Single(CheckOutcomes.UnresolvedRequiredCommands(aggregated));
+
+        var roundTripped = CheckOutcomes.Recompute(CheckOutcomes.Deserialize(CheckOutcomes.Serialize(aggregated)));
+        Assert.Equal(CheckOutcomes.Serialize(aggregated), CheckOutcomes.Serialize(roundTripped));
+    }
+
+    [Fact]
+    public void Failed_and_timed_out_required_checks_block_completion_and_recompute_deterministically()
+    {
+        var failed = CheckOutcomes.Aggregate([Evidence("dotnet test", exit: 1, status: "FAILED")]);
+        Assert.Equal(CheckOutcomes.Failed, failed["outcome"]!.GetValue<string>());
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(failed));
+        Assert.Single(CheckOutcomes.UnresolvedRequiredCommands(failed));
+        Assert.Equal(CheckOutcomes.Serialize(failed),
+            CheckOutcomes.Serialize(CheckOutcomes.Recompute(CheckOutcomes.Deserialize(CheckOutcomes.Serialize(failed)))));
+
+        var timedOutRaw = Evidence("dotnet test", exit: null, status: "TIMED_OUT");
+        timedOutRaw["timedOut"] = true;
+        var timedOut = CheckOutcomes.Aggregate([timedOutRaw]);
+        Assert.Equal(CheckOutcomes.TimedOut, timedOut["outcome"]!.GetValue<string>());
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(timedOut));
+        Assert.Single(CheckOutcomes.UnresolvedRequiredCommands(timedOut));
+        Assert.Equal(CheckOutcomes.Serialize(timedOut),
+            CheckOutcomes.Serialize(CheckOutcomes.Recompute(CheckOutcomes.Deserialize(CheckOutcomes.Serialize(timedOut)))));
+    }
+
+    [Fact]
+    public void Reported_only_pass_and_unknown_required_checks_block_completion()
+    {
+        var reportedOnly = CheckOutcomes.Aggregate([Evidence("dotnet test", exit: null, provenance: "reported", status: "PASSED")]);
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(reportedOnly));
+        Assert.Equal(0, reportedOnly["testsObserved"]!.GetValue<int>());
+        Assert.True(reportedOnly["testsReported"]!.GetValue<int>() >= 1);
+        Assert.Single(CheckOutcomes.UnresolvedRequiredCommands(reportedOnly));
+        Assert.Equal(CheckOutcomes.Serialize(reportedOnly),
+            CheckOutcomes.Serialize(CheckOutcomes.Recompute(CheckOutcomes.Deserialize(CheckOutcomes.Serialize(reportedOnly)))));
+
+        var unknown = CheckOutcomes.Aggregate([Evidence("dotnet test", exit: null, provenance: "reported", status: "COMPLETE")]);
+        Assert.Equal(CheckOutcomes.Unknown, unknown["outcome"]!.GetValue<string>());
+        Assert.NotEqual(CheckOutcomes.Passed, reportedOnly["outcome"]!.GetValue<string>());
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(unknown));
+        Assert.Single(CheckOutcomes.UnresolvedRequiredCommands(unknown));
+        Assert.Equal(CheckOutcomes.Serialize(unknown),
+            CheckOutcomes.Serialize(CheckOutcomes.Recompute(CheckOutcomes.Deserialize(CheckOutcomes.Serialize(unknown)))));
+    }
+
+    [Fact]
+    public void Zero_runtime_checks_skipped_and_observed_passed_do_not_block_completion()
+    {
+        var zeroRuntime = new JsonObject
+        {
+            ["schemaVersion"] = 1,
+            ["outcome"] = CheckOutcomes.Unknown,
+            ["runtimeChecks"] = 0,
+            ["requiredChecks"] = 0,
+            ["testsObserved"] = 0,
+            ["testsReported"] = 0,
+            ["entries"] = new JsonArray(),
+            ["commands"] = new JsonArray()
+        };
+        Assert.False(CheckOutcomes.HasUnmetRequiredChecks(zeroRuntime));
+        Assert.Empty(CheckOutcomes.UnresolvedRequiredCommands(zeroRuntime));
+        var zeroRuntimeSerialized = CheckOutcomes.Serialize(zeroRuntime);
+        var zeroRuntimeAgain = CheckOutcomes.Deserialize(zeroRuntimeSerialized);
+        Assert.Equal(0, zeroRuntimeAgain["runtimeChecks"]!.GetValue<int>());
+        Assert.Equal(0, zeroRuntimeAgain["requiredChecks"]!.GetValue<int>());
+        Assert.False(CheckOutcomes.HasUnmetRequiredChecks(zeroRuntimeAgain));
+        Assert.Equal(zeroRuntimeSerialized, CheckOutcomes.Serialize(CheckOutcomes.Recompute(zeroRuntimeAgain)));
+
+        var skipped = CheckOutcomes.Aggregate([Evidence("dotnet test", exit: null, provenance: "reported", status: "SKIPPED")]);
+        Assert.Equal(CheckOutcomes.Skipped, skipped["outcome"]!.GetValue<string>());
+        Assert.False(CheckOutcomes.HasUnmetRequiredChecks(skipped));
+        Assert.Empty(CheckOutcomes.UnresolvedRequiredCommands(skipped));
+        Assert.Equal(CheckOutcomes.Serialize(skipped),
+            CheckOutcomes.Serialize(CheckOutcomes.Recompute(CheckOutcomes.Deserialize(CheckOutcomes.Serialize(skipped)))));
+
+        var observedPass = CheckOutcomes.Aggregate([Evidence("dotnet test", exit: 0, provenance: "observed", status: "PASSED")]);
+        Assert.Equal(CheckOutcomes.Passed, observedPass["outcome"]!.GetValue<string>());
+        Assert.Equal("observed", observedPass["commands"]![0]!["provenance"]!.GetValue<string>());
+        Assert.False(CheckOutcomes.HasUnmetRequiredChecks(observedPass));
+        Assert.Empty(CheckOutcomes.UnresolvedRequiredCommands(observedPass));
+        Assert.Equal(CheckOutcomes.Serialize(observedPass),
+            CheckOutcomes.Serialize(CheckOutcomes.Recompute(CheckOutcomes.Deserialize(CheckOutcomes.Serialize(observedPass)))));
+    }
 }

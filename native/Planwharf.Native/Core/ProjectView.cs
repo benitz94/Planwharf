@@ -8,12 +8,25 @@ public sealed record ProjectItem(string Id, string Name, string Status)
 {
     // Saved saving mode. The list shows it beside the name; Name itself stays the project name.
     public string SavingMode { get; init; } = SavingModes.Normal;
+    public string StatusKind { get; init; } = "";
 }
 public sealed record ChatMessage(bool FromUser, string Who, string Text, DateTimeOffset At);
 public sealed record StepResult(string Role, string Model, string Summary);
 public sealed record WorkStep(string Id, string Role, string Model, string Status, string ModelId, string Title = "", string PlainLine = "", string Instruction = "");
 public sealed record GoalSplitPartView(string Title, string Status, string Branch);
 public sealed record GoalSplitView(string GoalId, string TaskId, IReadOnlyList<GoalSplitPartView> Parts, bool CanDoWhole);
+public sealed record CheckOutcomeView(
+    string State,
+    bool IsLegacy,
+    bool HasUnmet,
+    bool HasObservedPass,
+    bool IsReportedOnly,
+    bool IsZeroRuntimeChecks,
+    string UnresolvedDetail,
+    int RuntimeChecks,
+    int RequiredChecks,
+    int TestsObserved,
+    int TestsReported);
 public sealed record WorkView(string Title, string Status, int Done, int Total, IReadOnlyList<WorkStep> Steps, IReadOnlyList<string> Results)
 {
     public GoalSplitView? GoalSplit { get; init; }
@@ -29,6 +42,7 @@ public sealed record WorkView(string Title, string Status, int Done, int Total, 
     public string Id { get; init; } = "";
     public string PlainSummary { get; init; } = "";
     public string PlainSummaryFrom { get; init; } = "";
+    public CheckOutcomeView? CheckOutcomes { get; init; }
 }
 // Job 75a: the project tools that stop the work, with the owner's install command (to copy) and Check again.
 public sealed record PrerequisiteProblemView(string Tool, string Status, string Text, string InstallCommand, string DownloadUrl);
@@ -50,6 +64,7 @@ public sealed record ProjectView(string Id, string Name, string Status, IReadOnl
     public string? Addition { get; init; }
     // Job 75a: set while the last tool check stopped the work. Nothing starts from it; the owner presses Check again.
     public PrerequisitesView? Prerequisites { get; init; }
+    public string StatusKind { get; init; } = "";
 }
 
 // Reads the server's snapshot the way the chat page does: same labels, same next action, same stop sentences.
@@ -86,6 +101,125 @@ public static class ProjectViews
 
     static string S(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : "";
     static bool B(JsonNode? node) => node is JsonValue value && value.TryGetValue<bool>(out var flag) && flag;
+    static int I(JsonNode? node) => node is JsonValue value && value.TryGetValue<int>(out var number) ? number : 0;
+
+    public static CheckOutcomeView ResolveCheckOutcomes(JsonObject? row)
+    {
+        var stored = row?["checkOutcomes"] as JsonObject ?? row?["megaTask"]?["checkOutcomes"] as JsonObject;
+        if (stored is null)
+        {
+            var fromResults = (row?["results"] as JsonArray ?? [])
+                .OfType<JsonObject>()
+                .Select(result => result["checkOutcomes"] as JsonObject)
+                .OfType<JsonObject>()
+                .ToList();
+            if (fromResults.Count > 0)
+            {
+                // Entries are the raw evidence. Commands are the derived view of those
+                // entries, so a result contributes one or the other, never both.
+                var evidence = new List<JsonObject>();
+                foreach (var co in fromResults)
+                {
+                    var rawEntries = (co["entries"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+                    if (rawEntries.Count > 0)
+                    {
+                        evidence.AddRange(rawEntries);
+                        continue;
+                    }
+                    evidence.AddRange((co["commands"] as JsonArray ?? []).OfType<JsonObject>());
+                }
+                stored = evidence.Count > 0 ? CheckOutcomes.Aggregate(evidence) : fromResults[0];
+            }
+        }
+
+        if (stored is null)
+        {
+            return new CheckOutcomeView(
+                CheckOutcomes.Unknown,
+                IsLegacy: true,
+                HasUnmet: false,
+                HasObservedPass: false,
+                IsReportedOnly: false,
+                IsZeroRuntimeChecks: false,
+                UnresolvedDetail: "",
+                RuntimeChecks: 0,
+                RequiredChecks: 0,
+                TestsObserved: 0,
+                TestsReported: 0);
+        }
+
+        var effective = stored["entries"] is JsonArray entries && entries.Count > 0
+            ? CheckOutcomes.Recompute(stored)
+            : stored;
+
+        var hasUnmet = CheckOutcomes.HasUnmetRequiredChecks(effective);
+        var unresolved = CheckOutcomes.UnresolvedRequiredCommands(effective);
+        var effectiveOutcome = CheckOutcomes.CanonicalState(S(effective["outcome"]));
+        var state = effectiveOutcome;
+        if (state is not (CheckOutcomes.DidNotRun or CheckOutcomes.TimedOut or CheckOutcomes.Failed))
+        {
+            var unresolvedStates = unresolved
+                .Select(cmd => CheckOutcomes.CanonicalState(
+                    S(cmd["outcome"]) is { Length: > 0 } outcome ? outcome
+                    : S(cmd["status"]) is { Length: > 0 } status ? status
+                    : S(cmd["state"])))
+                .ToList();
+            foreach (var priority in new[] { CheckOutcomes.DidNotRun, CheckOutcomes.TimedOut, CheckOutcomes.Failed })
+            {
+                if (unresolvedStates.Contains(priority, StringComparer.Ordinal))
+                {
+                    state = priority;
+                    break;
+                }
+            }
+            if (state == effectiveOutcome && hasUnmet && state is CheckOutcomes.Passed or CheckOutcomes.Skipped)
+                state = CheckOutcomes.Unknown;
+        }
+
+        var runtimeChecks = I(effective["runtimeChecks"]);
+        var requiredChecks = I(effective["requiredChecks"]);
+        var testsObserved = I(effective["testsObserved"]);
+        var testsReported = I(effective["testsReported"]);
+        var entriesCount = (effective["entries"] as JsonArray)?.Count ?? 0;
+        var observedPassed = effective["observed"] is JsonObject observedObj
+            ? I(observedObj["passed"])
+            : testsObserved;
+
+        var isZeroRuntimeChecks = !hasUnmet && runtimeChecks == 0 && requiredChecks == 0 && entriesCount == 0;
+        var hasObservedPass = !hasUnmet && state == CheckOutcomes.Passed && requiredChecks > 0 && observedPassed > 0;
+        var hasUnresolvedReportedPass = unresolved.Any(cmd =>
+            CheckOutcomes.CanonicalState(
+                S(cmd["outcome"]) is { Length: > 0 } outcome ? outcome
+                : S(cmd["status"]) is { Length: > 0 } status ? status
+                : S(cmd["state"])) == CheckOutcomes.Passed
+            && S(cmd["provenance"]) != CheckOutcomes.Observed);
+        var reportedPassed = effective["reported"] is JsonObject reportedObj
+            ? I(reportedObj[CheckOutcomes.Passed])
+            : testsReported;
+        var isReportedOnly = hasUnmet && testsObserved == 0 && (reportedPassed > 0 || hasUnresolvedReportedPass);
+
+        var unresolvedNames = unresolved
+            .Select(cmd => S(cmd["command"]) is { Length: > 0 } cmdName ? cmdName : S(cmd["normalizedCommand"]))
+            .Where(name => !string.IsNullOrWhiteSpace(name))
+            .Select(name => name.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .Take(3)
+            .ToList();
+        var unresolvedDetail = string.Join(", ", unresolvedNames);
+
+        return new CheckOutcomeView(
+            state,
+            IsLegacy: false,
+            hasUnmet,
+            hasObservedPass,
+            isReportedOnly,
+            isZeroRuntimeChecks,
+            unresolvedDetail,
+            runtimeChecks,
+            requiredChecks,
+            testsObserved,
+            testsReported);
+    }
     static bool IsPartOne(JsonObject? split)
     {
         if (split?["partNumber"] is not JsonValue value) return true;
@@ -191,7 +325,15 @@ public static class ProjectViews
         (snapshot["projects"] as JsonArray ?? []).OfType<JsonObject>()
             .Select((row, index) => (row, index, used: LastUsed(snapshot, S(row["id"]))))
             .OrderByDescending(item => item.used).ThenBy(item => item.index)
-            .Select(item => new ProjectItem(S(item.row["id"]), S(item.row["name"]), StatusOf(snapshot, item.row)) { SavingMode = SavingModes.Normalize(S(item.row["savingMode"])) }).ToList();
+            .Select(item =>
+            {
+                var status = ChatViews.Status(snapshot, item.row);
+                return new ProjectItem(S(item.row["id"]), S(item.row["name"]), status.Text)
+                {
+                    SavingMode = SavingModes.Normalize(S(item.row["savingMode"])),
+                    StatusKind = status.Kind
+                };
+            }).ToList();
 
     public static DateTimeOffset LastUsed(JsonNode snapshot, string projectId)
     {
@@ -269,6 +411,7 @@ public static class ProjectViews
                 Waiting = subs.Select(sub => S(sub["status"]).ToUpperInvariant() == "PENDING" ? S(sub["waitingFor"]) : "").FirstOrDefault(text => text.Length > 0) ?? "",
                 PlainSummary = plainSummary,
                 PlainSummaryFrom = plainFrom,
+                CheckOutcomes = ResolveCheckOutcomes(row),
                 // What each step reported, in order, with its role and model: the commit message is made from it.
                 StepResults = (row["results"] as JsonArray ?? []).OfType<JsonObject>().Where(result => !B(result["modelChange"]) && S(result["summary"]).Length > 0)
                     .Select(result => steps.FirstOrDefault(step => step.Id == S(result["subTaskId"])) is { } step ? new StepResult(step.Role, step.Model, S(result["summary"])) : null)
@@ -298,23 +441,29 @@ public static class ProjectViews
         if (nextGoal != null && !TeamViews.SuggestionIsCurrent(suggestedAt, work?.StartedAt)) nextGoal = null;
         var addition = chatMode == "talk" || lastAsk == null || !running ? null : additionText;
 
+        var checksForStop = work?.CheckOutcomes ?? ResolveCheckOutcomes(row);
+        var effectiveStopReason = stopReason == "GOAL_REACHED" && (checksForStop.HasUnmet || checksForStop.IsLegacy)
+            ? "LEAD_UNCONFIRMED"
+            : stopReason;
+
         (CrewAction action, string text, string hint) = working ? (CrewAction.StopTheCrew, Strings.T("Stop the crew"), running
                 ? Strings.T("The crew is working. You can keep chatting with the lead and change models at any time.")
                 : S(row["status"]) == "complete" ? Strings.T("The work is done. The lead is checking the result and deciding the next step; Stop the crew if it should not go on.")
                 : Strings.T("A step stopped before the work was done. The lead is deciding how to go on; Stop the crew if it should not go on."))
             : S(row["status"]) == "needs_approval" ? (CrewAction.Approve, Strings.T("Approve and start"), Strings.T("The lead proposed some work. Approve it, or tell the lead what to change."))
             : B(row["canStop"]) ? (CrewAction.StopWork, Strings.T("Stop work"), Strings.T("Work in progress. You can keep chatting with the lead."))
-            : B(row["canResume"]) ? (CrewAction.Resume, Strings.T("Resume"), (stopReason.Length > 0 && stopReason != "GOAL_REACHED" ? StopSentence(stopReason) + " " : "")
+            : B(row["canResume"]) ? (CrewAction.Resume, Strings.T("Resume"), (effectiveStopReason.Length > 0 && effectiveStopReason != "GOAL_REACHED" ? StopSentence(effectiveStopReason) + " " : "")
                 + Strings.T("Work was stopped. Resume continues from the saved point, or drop it to start something new."))
             : (CrewAction.LetTheCrewDoIt, Strings.T("Let the crew do it"),
-                stopReason.Length > 0 && stopReason != "GOAL_REACHED" ? StopSentence(stopReason)
+                effectiveStopReason.Length > 0 && effectiveStopReason != "GOAL_REACHED" ? StopSentence(effectiveStopReason)
                 : goal.Length == 0 && nextGoal == null ? Strings.T("Talk with the lead about what to build: it suggests a goal, then press Let the crew do it.")
                 : Strings.T("Ready. The crew will plan, build, check and stop when the goal is reached."));
         // Talk does not offer Use as the goal or Let the crew do it. Stop, approve and resume stay.
         if (chatMode == "talk" && action == CrewAction.LetTheCrewDoIt)
             (action, text, hint) = (CrewAction.None, "", Strings.T("A conversation with the lead. Nothing starts."));
         var timeLeft = work != null && stepsStillOpen(work) ? ChatViews.TimeLeft(row["timeLeft"], zone) : "";
-        return new ProjectView(id, S(row["name"]), StatusOf(snapshot, row), messages, work, action, text, hint, nextGoal, S(row["megaTaskId"]) is { Length: > 0 } mt ? mt : null) { TimeLeft = timeLeft, ChatMode = chatMode, SavingMode = savingMode, Addition = addition, Prerequisites = Prerequisites(row) };
+        var projectStatus = ChatViews.Status(snapshot, row);
+        return new ProjectView(id, S(row["name"]), projectStatus.Text, messages, work, action, text, hint, nextGoal, S(row["megaTaskId"]) is { Length: > 0 } mt ? mt : null) { TimeLeft = timeLeft, ChatMode = chatMode, SavingMode = savingMode, Addition = addition, Prerequisites = Prerequisites(row), StatusKind = projectStatus.Kind };
     }
 
     public static string FirstSentence(string text)

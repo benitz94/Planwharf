@@ -309,10 +309,15 @@ public sealed partial class MainWindow : Window
         title.Text = SavingModes.Beside(view.Name, view.SavingMode);
         var workingNow = WorkingNow(view.Id);
         badgeText.Text = workingNow is { } work ? ChatViews.WorkingText(work.Who, work.Since, DateTimeOffset.UtcNow) : view.Status;
-        // Green while working or when the goal is reached, as the chat page's badge.
-        var good = workingNow != null || view.Status == Strings.T("Done") || view.Status == Strings.T("Goal reached");
-        badgeText.Foreground = good ? Palette.Accent : Palette.Muted;
-        if (badge != null) badge.Background = good ? Palette.AccentSoft : Palette.Surface2;
+        // Green while working or when the goal is reached, as the chat page's badge; warn when attention is needed.
+        var attention = workingNow == null && (view.StatusKind == "attention"
+            || (view.StatusKind.Length == 0 && (view.Status == Strings.T("Tests did not run")
+                || view.Status == Strings.T("Checks failed")
+                || view.Status == Strings.T("Checks timed out")
+                || view.Status == Strings.T("Finished: check the result"))));
+        var good = workingNow != null || (!attention && (view.StatusKind == "done" || view.Status == Strings.T("Done") || view.Status == Strings.T("Goal reached")));
+        badgeText.Foreground = good ? Palette.Accent : attention ? Palette.Warn : Palette.Muted;
+        if (badge != null) badge.Background = good ? Palette.AccentSoft : attention ? Palette.WarnSoft : Palette.Surface2;
         var currentSplitSig = view.Id + ":" + view.Work?.GoalSplit?.GoalId + ":" + RowOf(view.Id)?["goalSize"]?.ToJsonString() + ":" + RowOf(view.Id)?["goalSplit"]?.ToJsonString();
         if (splitSig != currentSplitSig) { threadSig = null; splitSig = currentSplitSig; }
         RenderThread(view);
@@ -457,13 +462,14 @@ public sealed partial class MainWindow : Window
             var auto = snapshot?["autonomy"]?[projectId];
             var stop = auto?["stopReason"] is JsonValue value && value.TryGetValue<string>(out var text) ? text : Str(work.Row?["stopReason"]);
             var reason = (stop ?? "").Split(':')[0];
+            var checks = work.CheckOutcomes ?? ProjectViews.ResolveCheckOutcomes(work.Row);
 
             string doesItWorkText;
             IBrush doesItWorkColor;
             if (problems.Count > 0)
             {
                 var said = Str(problems[0]["summary"]).Trim();
-                doesItWorkText = Strings.Format(Strings.T("Verification failed: {0}"), said.Length > 0 ? said : Strings.T("a check failed"));
+                doesItWorkText = Strings.Format("Verification failed: {0}", said.Length > 0 ? said : Strings.T("a check failed"));
                 doesItWorkColor = Palette.Danger;
             }
             else if (verifyStep?.Status is "failed" or "blocked")
@@ -471,9 +477,47 @@ public sealed partial class MainWindow : Window
                 doesItWorkText = Strings.T("Verification failed: tests or checks did not pass.");
                 doesItWorkColor = Palette.Danger;
             }
+            else if (checks.State == CheckOutcomes.Failed)
+            {
+                doesItWorkText = checks.UnresolvedDetail.Length > 0
+                    ? Strings.Format("Tests failed: {0}", checks.UnresolvedDetail)
+                    : Strings.T("Tests or checks failed.");
+                doesItWorkColor = Palette.Danger;
+            }
+            else if (checks.State == CheckOutcomes.DidNotRun)
+            {
+                doesItWorkText = checks.UnresolvedDetail.Length > 0
+                    ? Strings.Format("Tests did not run: {0}", checks.UnresolvedDetail)
+                    : Strings.T("Tests did not run");
+                doesItWorkColor = Palette.Warn;
+            }
+            else if (checks.State == CheckOutcomes.TimedOut)
+            {
+                doesItWorkText = checks.UnresolvedDetail.Length > 0
+                    ? Strings.Format("Tests timed out: {0}", checks.UnresolvedDetail)
+                    : Strings.T("Tests timed out.");
+                doesItWorkColor = Palette.Danger;
+            }
+            else if (checks.HasUnmet)
+            {
+                doesItWorkText = checks.IsReportedOnly
+                    ? Strings.T("Tests were reported, but execution was not observed.")
+                    : Strings.T("Check results could not be confirmed.");
+                doesItWorkColor = Palette.Warn;
+            }
+            else if (checks.IsLegacy)
+            {
+                doesItWorkText = Strings.T("No observed test results recorded.");
+                doesItWorkColor = Palette.Warn;
+            }
+            else if (!checks.HasObservedPass)
+            {
+                doesItWorkText = Strings.T("No runtime tests were required or run.");
+                doesItWorkColor = Palette.Muted;
+            }
             else if (reason is "LEAD_UNCONFIRMED" or "UNREADABLE_LEAD_DECISION")
             {
-                doesItWorkText = Strings.T("Tests finished, but the lead did not confirm the goal: check the result.");
+                doesItWorkText = Strings.T("Tests passed, but the lead did not confirm the goal: check the result.");
                 doesItWorkColor = Palette.Warn;
             }
             else
@@ -490,20 +534,31 @@ public sealed partial class MainWindow : Window
             Button? whatNowButton;
             var folder = Str(work.Row?["folder"]);
 
-            if (problems.Count > 0 || verifyStep?.Status is "failed" or "blocked")
+            Button TellLeadToFixButton()
             {
-                whatNowText = Strings.T("Fix the failed check or tell the lead to fix it.");
-                whatNowButton = Look.Button(Strings.T("Tell the lead to fix it"), "alert", Look.Kind.Small);
-                whatNowButton.Click += (_, _) =>
+                var button = Look.Button(Strings.T("Tell the lead to fix it"), "alert", Look.Kind.Small);
+                button.Click += (_, _) =>
                 {
                     input.Text = Strings.T("Fix the failed check.");
                     input.Focus();
                 };
+                return button;
+            }
+
+            if (problems.Count > 0 || verifyStep?.Status is "failed" or "blocked")
+            {
+                whatNowText = Strings.T("Fix the failed check or tell the lead to fix it.");
+                whatNowButton = TellLeadToFixButton();
             }
             else if (decisions.Count > 0)
             {
                 whatNowText = decisions.Count == 1 ? Strings.T("Answer the decision below to go on.") : Strings.T("Answer the decisions below to go on.");
                 whatNowButton = null;
+            }
+            else if (checks.HasUnmet || checks.State is CheckOutcomes.DidNotRun or CheckOutcomes.Failed or CheckOutcomes.TimedOut)
+            {
+                whatNowText = Strings.T("Run the required checks so observed results are recorded, or tell the lead to fix it.");
+                whatNowButton = TellLeadToFixButton();
             }
             else if (card.Repo is { Git: true } repo && repo.Ahead > 0)
             {

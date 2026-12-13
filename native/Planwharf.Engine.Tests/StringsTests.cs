@@ -97,4 +97,61 @@ public sealed class StringsTests
         }
     }
 
+    [Fact]
+    public void Check_outcome_strings_have_Italian_translations_and_format_cleanly()
+    {
+        var english = English();
+        var italian = (Dictionary<string, string>)typeof(Strings).GetField("Italian", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+
+        string[] checkOutcomeKeys =
+        [
+            "Tests did not run",
+            "Tests did not run: {0}",
+            "Tests failed: {0}",
+            "Tests or checks failed.",
+            "Tests timed out: {0}",
+            "Tests timed out.",
+            "Tests were reported, but execution was not observed.",
+            "Check results could not be confirmed.",
+            "No runtime tests were required or run.",
+            "No observed test results recorded.",
+            "Tests passed, but the lead did not confirm the goal: check the result.",
+            "Work finished, but the lead did not confirm the goal: check the result.",
+            "Checks failed",
+            "Checks timed out",
+            "Finished: check the result",
+            "All {0} finished, but tests did not run: check the result before you rely on it.",
+            "All {0} finished, but checks failed: check the result before you rely on it.",
+            "All {0} finished, but checks timed out: check the result before you rely on it.",
+            "All {0} finished, but no observed checks were recorded: check the result before you rely on it.",
+            "Run the required checks so observed results are recorded, or tell the lead to fix it.",
+            "Tests passed and verification confirmed the goal."
+        ];
+
+        foreach (var key in checkOutcomeKeys)
+        {
+            Assert.True(english.ContainsKey(key), $"Missing English key '{key}'");
+            Assert.True(italian.ContainsKey(key), $"Missing Italian entry for '{key}'");
+            var translated = Strings.T(key, "it");
+            Assert.False(string.IsNullOrWhiteSpace(translated));
+            Assert.NotEqual(key, translated);
+            Assert.Equal(key, Strings.T(key, "en"));
+
+            if (key.Contains("{0}", StringComparison.Ordinal))
+            {
+                var enFormatted = Strings.Format(key, "dotnet test");
+                Assert.Contains("dotnet test", enFormatted, StringComparison.Ordinal);
+                Assert.DoesNotContain("{0}", enFormatted, StringComparison.Ordinal);
+
+                var itFormatted = string.Format(Strings.Culture, translated, "dotnet test");
+                Assert.Contains("dotnet test", itFormatted, StringComparison.Ordinal);
+                Assert.DoesNotContain("{0}", itFormatted, StringComparison.Ordinal);
+                Assert.Equal(1, translated.Split("{0}", StringSplitOptions.None).Length - 1);
+            }
+        }
+
+        var italianTexts = checkOutcomeKeys.Select(key => italian[key]).ToArray();
+        Assert.Equal(italianTexts.Length, italianTexts.Distinct(StringComparer.Ordinal).Count());
+    }
+
 }
