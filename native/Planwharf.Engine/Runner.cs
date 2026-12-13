@@ -1546,17 +1546,44 @@ public static class Runner
         }
 
         var cwd = AskCwd(info);
-        var work = !string.IsNullOrEmpty(cwd) ? cwd : Path.Combine(Path.GetTempPath(), "pw-ask-" + Guid.NewGuid());
+        var phone = info["purpose"]?.ToString() == "phone";
+        var createdWork = string.IsNullOrEmpty(cwd);
+        var work = createdWork ? Path.Combine(Path.GetTempPath(), "pw-ask-" + Guid.NewGuid()) : cwd;
         if (!Directory.Exists(work)) Directory.CreateDirectory(work);
+        string? phonePrompt = null;
+        // Phone questions must not leave a prompt or scratch directory after the reply.
+        void CleanupPhoneScratch()
+        {
+            if (!phone) return;
+            if (!string.IsNullOrEmpty(phonePrompt))
+            {
+                try { File.Delete(phonePrompt); } catch { }
+                var promptDir = Path.GetDirectoryName(phonePrompt);
+                if (!string.IsNullOrEmpty(promptDir)
+                    && Path.GetFileName(promptDir).StartsWith("pw-grok-prompt-", StringComparison.Ordinal)
+                    && Path.GetFullPath(promptDir).StartsWith(Path.GetFullPath(Path.GetTempPath()), StringComparison.Ordinal))
+                {
+                    try { Directory.Delete(promptDir, true); } catch { }
+                }
+            }
+            if (createdWork
+                && Path.GetFileName(work).StartsWith("pw-ask-", StringComparison.Ordinal)
+                && Path.GetFullPath(work).StartsWith(Path.GetFullPath(Path.GetTempPath()), StringComparison.Ordinal))
+            {
+                try { Directory.Delete(work, true); } catch { }
+            }
+        }
 
         LaunchSpecResult spec;
         try
         {
             var prompt = AskPrompt(info, talkInstruction, additionInstruction);
             spec = AskSpec(info, work, prompt);
+            phonePrompt = spec.PromptFile;
         }
         catch (Exception ex)
         {
+            CleanupPhoneScratch();
             var modelObj = info["model"] as JsonObject ?? new JsonObject();
             var diag = ProviderDiagnostics.DiagnoseProvider(modelObj, ex.Message);
             var ans = diag["message"]?.ToString() ?? ex.Message;
@@ -1606,6 +1633,7 @@ public static class Runner
         }
         catch (Exception ex)
         {
+            CleanupPhoneScratch();
             var modelObj = info["model"] as JsonObject ?? new JsonObject();
             var diag = ProviderDiagnostics.DiagnoseProvider(modelObj, ex.Message);
             var ans = diag["message"]?.ToString() ?? ex.Message;
@@ -1716,6 +1744,7 @@ public static class Runner
                 answer = diagMsg + (!string.IsNullOrEmpty(answer) ? "\n\n" + answer : "");
             }
 
+            CleanupPhoneScratch();
             tcs.TrySetResult(new AskOrchestratorResult(
                 answer,
                 outRes.Thinking,
