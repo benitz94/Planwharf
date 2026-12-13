@@ -8,6 +8,42 @@ namespace Planwharf.Native.Tests;
 
 public sealed partial class CSharpEngineConnectionTests
 {
+    [Theory]
+    [InlineData(401, "wrong_token")]
+    [InlineData(409, "conflict")]
+    [InlineData(200, "no_message")]
+    public async Task Phone_setup_reads_background_failures_and_checks_the_same_listener(int status, string expected)
+    {
+        var app = CreateAppRoot(new JsonObject { ["schema"] = 3, ["providers"] = new JsonArray() });
+        var data = Directory.CreateDirectory(Path.Combine(_root, "phone-setup-data")).FullName;
+        File.WriteAllText(Path.Combine(data, "plan.json"), """{"schema":2,"projects":[]}""");
+        var polls = 0;
+        await using var engine = new CSharpEngineConnection(data)
+        {
+            AppRootOverride = app, RefreshModelsOverride = false, MonitorIntervalMs = 0,
+            FetchPlansOverride = _ => Task.FromResult(new JsonArray()),
+            PhoneFetchOverride = (_, _) =>
+            {
+                polls++;
+                return Task.FromResult(new HttpResponseMessage((HttpStatusCode)status)
+                {
+                    Content = new StringContent(status == 200 ? """{"ok":true,"result":[]}""" : """{"ok":false,"description":"synthetic-token secret"}""")
+                });
+            }
+        };
+        await engine.StartAsync("test", TimeSpan.FromSeconds(5));
+        var api = new PlanwharfApi(engine);
+        await api.SetPhoneSettingsAsync(new { telegramToken = "synthetic-token", telegram = new { enabled = true } });
+        Assert.Equal("not_checked", (await api.PhonePollStateAsync())["state"]!.GetValue<string>());
+        Assert.Equal(0, polls);
+        await engine.PhoneNotifier!.PollUpdatesAsync();
+        var state = await api.PhonePollStateAsync();
+        Assert.Equal(expected, state["state"]!.GetValue<string>());
+        Assert.DoesNotContain("synthetic-token", state.ToJsonString());
+        Assert.Equal(expected, (await api.CheckPhoneConnectionAsync())!["state"]!.GetValue<string>());
+        Assert.Equal(2, polls);
+    }
+
     sealed class PhoneLead : OrchestratorLeadQuestions.ILeadModelAdapter
     {
         public readonly List<OrchestratorLeadQuestions.LeadAskInvocation> Calls = [];

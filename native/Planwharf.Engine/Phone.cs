@@ -620,7 +620,8 @@ public static class Phone
                 if (!ok)
                 {
                     var reason = data?["description"]?.GetValue<string>() ?? $"HTTP {(int)res.StatusCode}";
-                    return new JsonObject { ["ok"] = false, ["updates"] = new JsonArray(), ["reason"] = reason };
+                    return new JsonObject { ["ok"] = false, ["updates"] = new JsonArray(), ["reason"] = reason,
+                        ["status"] = (int)res.StatusCode };
                 }
                 var updates = Copy(data?["result"]) as JsonArray ?? new JsonArray();
                 return new JsonObject { ["ok"] = true, ["updates"] = updates };
@@ -705,6 +706,22 @@ public sealed class PhoneNotifier
 
     private readonly SemaphoreSlim _transitionGate = new(1, 1);
     private readonly SemaphoreSlim _commandGate = new(1, 1);
+
+    // Only a fixed diagnostic code crosses the UI boundary: Telegram errors may contain the token.
+    private string _pollState = "not_checked";
+    private string? _polledToken;
+    private string? _polledCode;
+    public string PollState
+    {
+        get
+        {
+            var fresh = Phone.LoadPhoneSettings(_storeDir, _random);
+            if (!Phone.B(fresh["telegram"]?["enabled"])) return "disabled";
+            if (string.IsNullOrEmpty(Phone.S(fresh["telegramToken"]))) return "missing_token";
+            return Phone.S(fresh["telegramToken"]) == _polledToken && Phone.S(fresh["telegram"]?["startCode"]) == _polledCode
+                ? _pollState : "not_checked";
+        }
+    }
 
     private static Task<HttpResponseMessage> SendDefaultHttpAsync(HttpRequestMessage req, CancellationToken ct) => Phone.DefaultHttpClient.SendAsync(req, ct);
 
@@ -1096,12 +1113,24 @@ public sealed class PhoneNotifier
         var fresh = Phone.LoadPhoneSettings(_storeDir, _random);
         var tg = fresh["telegram"]!.AsObject();
         var token = Phone.S(fresh["telegramToken"]);
-        if (!Phone.B(tg["enabled"]) || string.IsNullOrEmpty(token)) return;
+        if (!Phone.B(tg["enabled"])) { _pollState = "disabled"; return; }
+        if (string.IsNullOrEmpty(token)) { _pollState = "missing_token"; return; }
 
         var offsetVal = Phone.N(tg["updateOffset"]);
         if (double.IsFinite(offsetVal)) _telegramOffset = (long)offsetVal;
 
         var res = await Phone.PollTelegramUpdatesAsync(token, _telegramOffset, 0, _apiBaseUrl, _fetch);
+        var current = Phone.LoadPhoneSettings(_storeDir, _random);
+        if (!Phone.B(current["telegram"]?["enabled"]) || Phone.S(current["telegramToken"]) != token
+            || Phone.S(current["telegram"]?["startCode"]) != Phone.S(tg["startCode"])) return;
+        _polledToken = token;
+        _polledCode = Phone.S(tg["startCode"]);
+        _pollState = Phone.B(res["ok"]) ? "no_message" : Phone.N(res["status"]) switch
+        {
+            401 or 404 => "wrong_token",
+            409 => "conflict",
+            _ => "unavailable"
+        };
         if (Phone.B(res["ok"]) && res["updates"] is JsonArray updates && updates.Count > 0)
         {
             foreach (var u in updates.OfType<JsonObject>())
@@ -1113,6 +1142,8 @@ public sealed class PhoneNotifier
                 else if (u["message"] is JsonObject msg) await HandleTelegramMessageAsync(msg);
             }
         }
+        if (Phone.B(res["ok"]) && Phone.B(Phone.LoadPhoneSettings(_storeDir, _random)["telegram"]?["pairedChatId"]))
+            _pollState = "connected";
     }
 
     private async Task HandleTelegramMessageAsync(JsonObject msg)

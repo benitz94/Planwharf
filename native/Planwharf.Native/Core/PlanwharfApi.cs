@@ -147,6 +147,8 @@ public sealed class PlanwharfApi
     public Task<JsonNode> PhoneSettingsAsync() => GetAsync("/api/settings/phone");
     public Task<JsonNode?> SetPhoneSettingsAsync(object body) => PostAsync("/api/settings/phone", body);
     public Task<JsonNode?> TestPhoneAlertAsync() => PostAsync("/api/settings/phone/test", new { });
+    public Task<JsonNode> PhonePollStateAsync() => GetAsync("/api/settings/phone/poll");
+    public Task<JsonNode?> CheckPhoneConnectionAsync() => PostAsync("/api/settings/phone/poll", new { });
 
     public Task<JsonNode> AutoSwitchAsync() => GetAsync("/api/orchestrator/auto-switch");
     public Task<JsonNode?> SetAutoSwitchAsync(bool enabled, int? fiveHourPercent = null, int? weeklyPercent = null) =>

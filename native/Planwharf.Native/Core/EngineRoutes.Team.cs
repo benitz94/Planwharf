@@ -53,6 +53,8 @@ public static partial class EngineRoutes
         table["GET /api/settings/phone"] = PhoneGet;
         table["POST /api/settings/phone"] = PhonePost;
         table["POST /api/settings/phone/test"] = PhoneTest;
+        table["GET /api/settings/phone/poll"] = PhonePoll;
+        table["POST /api/settings/phone/poll"] = PhonePoll;
         table["POST /api/prs/resolve"] = PullResolve;
         table["GET /api/orchestrator/research/report"] = ResearchReportRoute;
     }
@@ -479,6 +481,13 @@ public static partial class EngineRoutes
 
     static PhoneNotifier PhoneFor(IEngineServices services)
         => new(new PhoneNotifierOptions { StoreDir = services.AttemptsFolder, Fetch = PhoneFetch.Value });
+
+    static async Task<EngineReply> PhonePoll(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
+    {
+        var notifier = services.PhoneNotifier ?? PhoneFor(services);
+        if (request.Method == "POST") await notifier.PollUpdatesAsync().ConfigureAwait(false);
+        return Ok(new JsonObject { ["state"] = notifier.PollState });
+    }
 
     static JsonNode Channel(JsonObject sent, string key)
         => sent.ContainsKey(key) ? sent[key]?.DeepClone() ?? JsonNode.Parse("null")! : JsonNode.Parse("null")!;

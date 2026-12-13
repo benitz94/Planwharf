@@ -354,6 +354,37 @@ public sealed class EngineRoutesTeamTests
         Assert.NotNull(JsonNode.Parse(asked.Body)!["projects"]);
     }
 
+    [Theory]
+    [InlineData(401, "wrong_token")]
+    [InlineData(404, "wrong_token")]
+    [InlineData(409, "conflict")]
+    [InlineData(500, "unavailable")]
+    [InlineData(200, "no_message")]
+    public async Task Phone_connection_check_returns_only_a_safe_poll_state(int status, string expected)
+    {
+        using var world = new World();
+        var requests = 0;
+        world.PhoneFetch = (req, _) =>
+        {
+            requests++;
+            Assert.EndsWith("/getUpdates", req.RequestUri!.AbsolutePath);
+            return Task.FromResult(new HttpResponseMessage((HttpStatusCode)status)
+            {
+                Content = new StringContent(status == 200 ? """{"ok":true,"result":[]}"""
+                    : """{"ok":false,"description":"synthetic-token secret"}""")
+            });
+        };
+        await world.Send("POST", "/api/settings/phone", """{"telegramToken":"synthetic-token","telegram":{"enabled":true}}""");
+        var read = await world.Send("GET", "/api/settings/phone/poll");
+        Assert.Equal(0, requests);
+        Assert.Equal("not_checked", JsonNode.Parse(read.Body)!["state"]!.GetValue<string>());
+        var check = await world.Send("POST", "/api/settings/phone/poll", "{}");
+        Assert.Equal(200, check.StatusCode);
+        Assert.Equal(expected, JsonNode.Parse(check.Body)!["state"]!.GetValue<string>());
+        Assert.Equal(1, requests);
+        Assert.DoesNotContain("synthetic-token", check.Body);
+    }
+
     [Fact]
     public async Task Phone_settings_and_test_keep_the_server_shape_without_a_local_model_probe()
     {

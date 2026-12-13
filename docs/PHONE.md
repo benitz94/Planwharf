@@ -4,6 +4,24 @@ Planwharf can tell you on the phone when the crew starts, switches model, verifi
 from there. Set it up in **Settings → Phone**: ntfy (a private topic name, no account) or a Telegram bot you create with
 BotFather and pair with the code shown there.
 
+In **Settings → Phone**, follow the three Telegram steps:
+
+1. **Paste the bot token** from @BotFather.
+2. **Turn Telegram on** with the switch.
+3. **Send this code** to your bot in Telegram.
+
+Press **Save and check connection** to save the token and switch together and check for your message.
+You can press the same button again after sending the code. A blank token field keeps the saved token.
+The status under the steps also follows background checks without clearing anything you are typing:
+
+- **Wrong bot token:** copy the token from @BotFather and save again.
+- **Telegram Conflict:** another app, computer or webhook is using this bot. Stop the other listener and try again.
+- **No message yet:** send the displayed code to your bot, then check again.
+
+The setup messages support English and Italian, following the saved Phone language.
+
+![Phone setup with three numbered Telegram steps, one save/check button and connection status, rendered from sample data](images/phone-settings.png)
+
 The Telegram bot speaks like a ship's crew: you are the captain, the project is the ship, the goal is the mission. It
 writes in English or Italian, like the app (**Settings → Look → Language**).
 
