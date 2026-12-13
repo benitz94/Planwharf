@@ -47,6 +47,22 @@ public class CheckOutcomesTests
         Assert.Equal(expected, CheckOutcomes.Classify(raw)["outcome"]!.GetValue<string>());
     }
 
+    [Theory]
+    [InlineData("summary", "Did not repeat the fresh timed-out repository-wide node --test run.")]
+    [InlineData("blockers", "GitHub CI not run here; the owner checks it.")]
+    [InlineData("status", "passed; the slow suite was not run again")]
+    public void The_workers_own_words_do_not_overrule_an_observed_exit(string key, string words)
+    {
+        // Job 77a, 13 December 2026: dotnet test exited 0, observed, and the card said "Tests did not run".
+        var raw = Evidence(exit: 0);
+        raw["output"] = "Passed!  - Failed: 0, Passed: 4031";
+        raw[key] = words;
+        Assert.Equal(CheckOutcomes.Passed, CheckOutcomes.Classify(raw)["outcome"]!.GetValue<string>());
+        var reported = Evidence();
+        reported[key] = words;
+        Assert.NotEqual(CheckOutcomes.Passed, CheckOutcomes.Classify(reported)["outcome"]!.GetValue<string>());
+    }
+
     [Fact]
     public void Missing_command_exit_is_reported_even_when_provider_exited_zero()
     {

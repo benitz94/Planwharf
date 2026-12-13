@@ -880,6 +880,28 @@ public class ClearerScreensTests
     }
 
     [AvaloniaFact]
+    public void With_unmet_checks_the_push_button_stays_next_to_tell_the_lead()
+    {
+        // Owner, 13 December 2026: "I pushed with the hidden button". The owner decides; the push is not hidden in the fold.
+        var state = SampleState.Finished(includeCheckOutcomes: false);
+        state["projects"]![0]!["folder"] = "/sample/weather";
+        state["projects"]![0]!["checkOutcomes"] = CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Observed, ["exitCode"] = 127 }]);
+        var window = new MainWindow("v0.2.24");
+        window.Show();
+        try
+        {
+            window.Show(state);
+            window.ShowRepo("weather", "MT-1", JsonNode.Parse("""{ "local": { "exists": true, "git": true, "branch": "main", "uncommitted": 0, "changes": [] }, "comparison": { "ahead": 2 } }""")!);
+            window.UpdateLayout();
+            var tell = ButtonNamed(window, "Tell the lead to fix it");
+            Assert.NotNull(tell);
+            var line = (Panel)tell!.Parent!;
+            Assert.Contains(line.Children.OfType<Button>(), button => Texts(button).Contains("Push 2 commits to GitHub"));
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
     public void WorkCard_shows_failed_and_timed_out_checks_in_danger_red()
     {
         var cases = new (string ExpectedLine, string ExpectedBadge, JsonObject CheckOutcomes)[]

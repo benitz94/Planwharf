@@ -56,7 +56,10 @@ public static class CheckOutcomes
         var exit = Integer(raw["exitCode"]);
         var observed = Text(raw["provenance"]) == Observed &&
             (exit.HasValue || Flag(raw, "timedOut") || Flag(raw, "launchFailed"));
-        var signal = NegativeControl(string.Join("\n", new[] { "status", "state", "output", "evidence", "summary", "blockers" }
+        // With an observed exit, only the command's own output can overrule it ("sh: tool: not found" with exit 0).
+        // The worker's own words (status, summary, blockers) describe the whole step: "did not repeat the timed-out
+        // node run" there made every observed passing command read as "Tests did not run" (job 77a, 13 December 2026).
+        var signal = NegativeControl(string.Join("\n", (observed ? new[] { "output", "evidence" } : new[] { "status", "state", "output", "evidence", "summary", "blockers" })
             .Select(key => raw[key]?.ToString() ?? "")));
         var claimed = CanonicalState(Text(raw["status"]) ?? Text(raw["state"]));
         var outcome = exit == 127 || Flag(raw, "launchFailed") || signal == DidNotRun ? DidNotRun
