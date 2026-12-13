@@ -156,3 +156,54 @@ so this commit does not add it. The tracked progress is `docs/NEXT-WORK.md` and
 `docs/BUILT-WITH-PLANWHARF.md`.
 
 `git diff --check` after these progress edits: exit 0.
+
+## Second independent pass
+
+This pass reviewed `2615edfe8fc45212c1edd7384b1b7b1a61290523` against
+`d62f49eadadc853fa2b85437ad05d2eb2e933a05` and repeated the Linux checks.
+It did not edit production code and did not rebuild the isolated baseline
+worktree. The branch has no upstream. `origin/main` is still `d62f49e`.
+This branch is not pushed and not merged.
+
+The diff is the eleven files listed above. No JavaScript, package, or
+notebook file changed. `WithTeamState` takes the state gate and then the
+catalog lock. Catalog publication (`AddCatalogProvider`, `SyncCatalogModels`,
+and the catalog snapshots) takes only the catalog lock, so the new order
+does not invert an existing lock. Nested roster and lead calls reuse the
+reentrant gate and the reentrant catalog lock. Neither gate is held across
+an await. `RefreshResearch` still reads logs synchronously; on the snapshot
+path that read now also sits inside the catalog lock.
+
+Disposal still sets stop before draining, rejects a new writer inside the
+queue lock, and lets a write already on the writer thread finish.
+`ShutdownAsync` runs on a retained task, so the existing deadline covers
+its synchronous persistence and process check. Timeout or any other closure
+failure keeps the lock and is the inner exception of the existing
+"already using this data" exception. A shutdown that finishes after that
+timeout does not release the lock. Malformed or changed ownership still
+fails closed after a completed shutdown. The cleanup helper keeps a body
+exception and a disposal exception as separate objects, with their stacks.
+
+`ResearchModel` and several team setters still call roster or `Persist`
+outside `WithTeamState`. That is not the account-add path reproduced here.
+
+Commands from the repository root, exit codes as observed:
+
+- `python3 .agents/check-updates.py`: 0. Upstream skill updates are available. None were installed.
+- Engine ownership filter: 0. 3 passed, 816 ms.
+- Native concurrent and disposal filter (10 tests): 0. 10 passed, 420 ms.
+- Twelve `--no-build` repeats of the concurrent-account test: 0 each.
+- `dotnet test native/Planwharf.Native.Tests --verbosity quiet`: 0. 564 passed, 1 m 33 s.
+- `dotnet test native/Planwharf.FakeCli.Tests --verbosity quiet`: 0. 64 passed, 229 ms.
+- `dotnet test native/Planwharf.Engine.Tests --verbosity quiet`: 1. 4007 passed, 1 failed, 58 s.
+  The failure is `WorktreesTests.DropRemovesACopyGitNoLongerKnowsAndABranchAlreadyGone`.
+  A direct rerun reports `Assert.Contains` looking for `not a git repository` in
+  `fatal: non è un repository Git (né lo è a...`. `WorktreesTests.cs` has no diff
+  against `d62f49e`.
+- `dotnet build native/Planwharf.Engine -c Release -t:Rebuild --verbosity minimal`: 0. 0 warnings, 0 errors.
+- `dotnet build native/Planwharf.Native -c Release -t:Rebuild --verbosity minimal`: 0. 2 warnings, 0 errors.
+  Both are CS8619 at `CSharpEngineConnection.cs` lines 1136 and 1138. `git blame` dates those
+  lines to 3 December 2026. This commit does not touch them.
+- `git diff --check d62f49eadadc853fa2b85437ad05d2eb2e933a05..HEAD`: 0.
+
+Not run in this pass: the isolated red baseline, and Windows, macOS, and Linux GitHub Actions.
