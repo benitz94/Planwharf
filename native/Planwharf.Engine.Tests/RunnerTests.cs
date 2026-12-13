@@ -584,8 +584,10 @@ public sealed class RunnerTests
             var swOut = new StringWriter();
 
             // Run with a simulated exit 0 process
+            string? crewStep = null;
             var code = Runner.Run(["node", "runner.cjs", "--job-file", jobFile], swOut, swErr, processRunner: psi =>
             {
+                crewStep = psi.Environment.TryGetValue(Runner.CrewStepVariable, out var marked) ? marked : null;
                 // Like a real AI program, it reads the prompt first: a process that exits before the runner has
                 // written it is a failed launch, and a fast computer could make the test fail (Linux and Windows ARM).
                 var runPsi = OperatingSystem.IsWindows()
@@ -597,6 +599,8 @@ public sealed class RunnerTests
             var statusText = File.ReadAllText(resultPath);
             Assert.True(code == 0, $"Exit code was {code}. Status: {statusText}. Err: {swErr}");
             Assert.Contains("STATUS: COMPLETE", statusText);
+            // Everything the AI program starts knows it runs in a crew step, so a Planwharf it starts opens no window.
+            Assert.Equal("1", crewStep);
             Assert.True(File.Exists(exitPath));
             var exitJson = JsonNode.Parse(File.ReadAllText(exitPath));
             Assert.Equal(0, exitJson?["exitCode"]?.GetValue<int>());

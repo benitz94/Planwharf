@@ -17,6 +17,11 @@ namespace Planwharf.Engine;
 
 public static class Runner
 {
+    // Set for the AI program of a crew step and everything it starts. A Planwharf started there (a crew checking
+    // the app) must not open a window on the owner's screen (owner, 13 December 2026: "it opened another, empty
+    // Planwharf").
+    public const string CrewStepVariable = "PLANWHARF_CREW_STEP";
+
     private static ArgumentException ArgError(string message) => new(message);
     private static InvalidOperationException InvalidOp(string message) => new(message);
 
@@ -1625,6 +1630,7 @@ public static class Runner
         {
             if (v != null) psi.Environment[k] = v;
         }
+        psi.Environment[CrewStepVariable] = "1";
 
         Process child;
         try
@@ -1940,6 +1946,7 @@ public static class Runner
         {
             if (v != null) psi.Environment[k] = v;
         }
+        psi.Environment[CrewStepVariable] = "1";
 
         Process child;
         try

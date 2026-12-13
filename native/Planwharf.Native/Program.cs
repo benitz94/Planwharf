@@ -20,6 +20,11 @@ static class Program
             Environment.ExitCode = worked;
             return;
         }
+        if (CrewStep(Environment.GetEnvironmentVariable(Planwharf.Engine.Runner.CrewStepVariable)) is int refused)
+        {
+            Environment.ExitCode = refused;
+            return;
+        }
         try { NativeUpdater.CleanStages(NativeUpdater.InstallFolder); }
         catch (IOException) { /* a stage still in use is removed on the next start */ }
         catch (UnauthorizedAccessException) { }
@@ -50,6 +55,16 @@ static class Program
             (errors ?? Console.Error).WriteLine(error.Message);
             return 1;
         }
+    }
+
+    // A crew step that starts the app (to check a screen) gets a reason and no window: the owner saw an empty
+    // Planwharf open on their screen while the crew worked (13 December 2026). Screens are checked with the headless
+    // screenshot tests. Null when this is not a crew step.
+    public static int? CrewStep(string? value, TextWriter? errors = null)
+    {
+        if (value != "1") return null;
+        (errors ?? Console.Error).WriteLine("Planwharf was started from a crew step, so it does not open a window on the owner's screen. Check screens with the headless screenshot tests instead.");
+        return 3;
     }
 
     public static AppBuilder BuildAvaloniaApp() => AppBuilder.Configure<App>().UsePlatformDetect().WithInterFont().LogToTrace();
