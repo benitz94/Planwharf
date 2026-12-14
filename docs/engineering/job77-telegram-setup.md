@@ -2,8 +2,9 @@
 
 Implemented on `fix/settings-and-phone-steps`, based on refreshed `origin/main`
 `7e45b582b9c45a4b2b41f5d5eeef475c62e036c2`.
-Job 77a is recorded as Done (#314). Section style, step handovers and model display
-names remain To do in separate rows 77b–77d.
+Job 77a is recorded as Done (#314). Section style and model display names remain
+To do in rows 77b and 77d; step handovers are recorded in
+[job 77c validation](job77c-validation.md).
 
 ## Behavior and assumptions
 

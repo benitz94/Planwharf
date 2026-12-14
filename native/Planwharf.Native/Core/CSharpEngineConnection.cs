@@ -421,18 +421,39 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
         };
     }
 
+    // The phone names models and leads as Team does: from the roster, which adds the display names and account
+    // suffixes the stored state does not have.
+    internal async Task<JsonObject?> PhoneSnapshotAsync()
+    {
+        var snap = await Orchestrator.SnapshotAsync().ConfigureAwait(false);
+        var roster = Orchestrator.Roster();
+        var lead = Orchestrator.LeadModel();
+        return PhoneSnapshot(snap, Orchestrator.Store, roster, id => Orchestrator.ProjectLeadLabel(id, lead));
+    }
+
     // The snapshot the phone reads. Each sub-task goes as it is stored, as the screens get it, because the phone's
     // crew lines read the step's model (assignedModelId) from there; the plain record keeps it only inside "raw".
     // When store is supplied, include goalSize (only for too-big) and goalSplit without mutating ProjectSnapshot.
-    internal static JsonObject? PhoneSnapshot(OrchestratorStateSnapshot snap, JsonObject? store = null)
+    internal static JsonObject? PhoneSnapshot(OrchestratorStateSnapshot snap, JsonObject? store = null,
+        JsonArray? roster = null, Func<string, string>? leadLabel = null)
     {
         if (JsonSerializer.SerializeToNode(snap, CamelJson) is not JsonObject json) return null;
+        var hasRoster = roster is { Count: > 0 };
+        if (hasRoster)
+        {
+            // Stored models the roster no longer lists keep the name they had.
+            var known = roster!.OfType<JsonObject>().Select(m => Text(m["id"])).ToHashSet(StringComparer.Ordinal);
+            var stored = (json["models"] as JsonArray ?? new JsonArray()).OfType<JsonObject>().Where(m => !known.Contains(Text(m["id"])));
+            json["models"] = new JsonArray(roster!.OfType<JsonObject>().Concat(stored).Select(m => m.DeepClone()).ToArray());
+        }
         var storeProjects = store?["projects"] as JsonObject;
         if (json["projects"] is JsonArray rows)
         {
             for (var i = 0; i < rows.Count && i < snap.Projects.Count; i++)
             {
                 if (rows[i] is not JsonObject row) continue;
+                if (hasRoster && leadLabel is not null && snap.Projects[i].Id is { Length: > 0 } leadProject)
+                    row["leadLabel"] = leadLabel(leadProject);
                 row["subTasks"] = new JsonArray(snap.Projects[i].SubTasks
                     .Select(sub => sub.Raw?.DeepClone() ?? JsonSerializer.SerializeToNode(sub, CamelJson))
                     .ToArray());
@@ -455,7 +476,7 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
         Fetch = (req, ct) =>
             (PhoneFetchOverride ?? EngineRoutes.PhoneFetch.Value)?.Invoke(req, ct)
             ?? PhoneHttp.SendAsync(req, ct),
-        GetSnapshot = async () => PhoneSnapshot(await Orchestrator.SnapshotAsync().ConfigureAwait(false), Orchestrator.Store),
+        GetSnapshot = PhoneSnapshotAsync,
         OnStopProject = projectId => InWriteQueueAsync(async () =>
         {
             await Orchestrator.StopAsync(projectId).ConfigureAwait(false);
@@ -1135,9 +1156,9 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
                 var adapterId = Text(provider["adapter"]) is { Length: > 0 } a ? a : Text(provider["id"]);
                 Task<JsonObject?>? reading = null;
                 if (adapterId == "claude" && ProviderAdapters.FetchImpl is null)
-                    reading = ReadClaudeQuotaWithHttpAsync(provider, ct);
+                    reading = ReadClaudeQuotaWithHttpAsync(provider, ct)!;
                 else if (ProviderAdapters.AdapterFor(provider) is { } adapter)
-                    reading = adapter.QuotaAsync(provider, ct);
+                    reading = adapter.QuotaAsync(provider, ct)!;
                 // Every tick waits for this: a company that never answers must not stop the engine. The quota of
                 // that company is then shown as not readable, as when it answers with an error.
                 if (reading is not null)
