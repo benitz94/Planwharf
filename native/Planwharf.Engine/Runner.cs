@@ -1012,7 +1012,8 @@ public static class Runner
             string? msg = obj["message"]?.ToString()
                 ?? obj["error"]?["message"]?.ToString()
                 ?? obj["result"]?.ToString()
-                ?? "Provider reported a failed turn.";
+                ?? (obj["subtype"]?.ToString() is { Length: > 0 } failedKind && failedKind != "success"
+                    ? $"Provider reported a failed turn ({failedKind})." : "Provider reported a failed turn.");
             acc.Error ??= msg;
         }
 

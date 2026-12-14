@@ -185,6 +185,25 @@ public sealed partial class Orchestrator
                         spoken = await _options.AskModel.AskModelAsync(invocation with { Model = new OrchestratorLeadQuestions.Model(next) }, cancellationToken).ConfigureAwait(false);
                         if (!AskCurrent(token)) return await AskFinishCancelledAsync(chatKey).ConfigureAwait(false);
                     }
+                    // A lead whose run broke (the process died or the provider failed the turn) gets one retry, then
+                    // the next usable lead answers this message. The chosen lead stays as it is.
+                    if (AskLeadDied(spoken))
+                    {
+                        if (!string.IsNullOrEmpty(contextProjectId))
+                            Note(contextProjectId, $"{Text(lead["label"])} failed to answer ({spoken.Failure}). Retrying once.");
+                        spoken = await _options.AskModel.AskModelAsync(invocation with { Model = new OrchestratorLeadQuestions.Model(lead) }, cancellationToken).ConfigureAwait(false);
+                        if (!AskCurrent(token)) return await AskFinishCancelledAsync(chatKey).ConfigureAwait(false);
+                        if (AskLeadDied(spoken) && AskNextLead(triedLeads) is { } other)
+                        {
+                            if (!string.IsNullOrEmpty(contextProjectId))
+                                Note(contextProjectId, $"{Text(other["label"])} answers this message: {Text(lead["label"])} failed to answer twice ({spoken.Failure}).");
+                            lead = other;
+                            invokedLead = other;
+                            _thinkingByKey[chatKey]["lead"] = Text(other["label"]);
+                            spoken = await _options.AskModel.AskModelAsync(invocation with { Model = new OrchestratorLeadQuestions.Model(other) }, cancellationToken).ConfigureAwait(false);
+                            if (!AskCurrent(token)) return await AskFinishCancelledAsync(chatKey).ConfigureAwait(false);
+                        }
+                    }
 
                     thinking = string.IsNullOrEmpty(spoken.Thinking) ? null : spoken.Thinking;
                     ms = spoken.Ms ?? (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - started);
@@ -410,6 +429,21 @@ public sealed partial class Orchestrator
         if (Text(spoken.Diagnostic?["code"]) == "PROVIDER_USAGE_LIMIT")
             return Text(spoken.Diagnostic?["message"]) is { Length: > 0 } message ? message : text.Length > 0 ? text : "quota limit";
         return null;
+    }
+
+    static bool AskLeadDied(OrchestratorLeadQuestions.LeadSpokenResponse spoken) =>
+        spoken.Failure == "process" || (spoken.Failure == "provider" && Text(spoken.Diagnostic?["code"]) == "PROVIDER_EXECUTION_FAILED");
+
+    // The best usable lead not tried yet for this message, or null.
+    JsonObject? AskNextLead(HashSet<string> tried)
+    {
+        var candidates = new JsonArray(RosterRows()
+            .Where(item => !tried.Contains(Text(item["id"])) && LeadUsable(item, PlansLive) && !CoreIsLowQuota(item))
+            .Select(item => (JsonNode)item.DeepClone()).ToArray());
+        var top = Text(OrchestratorTeamModels.LeadRanking(candidates, PlansLive).OfType<JsonObject>().FirstOrDefault()?["id"]);
+        var next = string.IsNullOrEmpty(top) ? null : RosterRows().FirstOrDefault(item => Text(item["id"]) == top);
+        if (next is not null) tried.Add(top);
+        return next;
     }
 
     static JsonObject AskFail(string reason) => new() { ["ok"] = false, ["reason"] = reason };
