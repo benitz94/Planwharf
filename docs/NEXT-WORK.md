@@ -53,9 +53,9 @@ Jobs are numbered in order; the porting jobs 01 to 04 come first.
 
 ### Where we are (14 December 2026)
 
-- **Done:** jobs 01 to 60, 72, 74 (with 74a to 74d), 75 (with 75a and 75b; 75b part 3 is #311), 76, 77, 77a, 77c and 77d (#319), 78a (#324), and 77b (built on `fix/phone-section-style`, awaiting merge).
-- **In progress:** 78. Parts 78b, 78c and 78d are still to do.
-- **Next, in this order:** 78b, 78c, 78d, then 79 to 91.
+- **Done:** jobs 01 to 60, 72, 74 (with 74a to 74d), 75 (with 75a and 75b; 75b part 3 is #311), 76, 77, 77a, 77c and 77d (#319), 78a (#324), 77b (built on `fix/phone-section-style`, awaiting merge), and 78b (built on `feat/look-sections-settings`, awaiting merge).
+- **In progress:** 78. Parts 78c and 78d are still to do.
+- **Next, in this order:** 78c, 78d, then 79 to 91.
 - The numbers 61 to 71 and 73 are not used any more: those jobs were renumbered 74 to 86 on 11 December.
 - Keep this box up to date with every merged job, in the same branch as the job.
 
@@ -139,7 +139,7 @@ Jobs are numbered in order; the porting jobs 01 to 04 come first.
 | 77d | Fixes | **Telegram uses Team's display names.** Find why `CrewOfProject` does not match `assignedModelId` with the snapshot's models and shows ids such as `gpt-6.1-sol` or `luna` instead of names such as `GPT-6.1 Sol Business`. Show the same names as Team, with tests | `fix/phone-model-display-names` | Done (#319) |
 | 78 | New look | **Clear sections everywhere** (owner, 10 December 2026: "you can't tell where each section starts and ends", across the whole app, not only Settings). One section style in `Look.cs`: a card with its title, an optional one-line explanation, the same padding and spacing, and a clear gap or line between sections, in the new look's colours ([the new look](design/new-look/NEW-LOOK.md)). Use it in every side panel (Team, Progress, Usage, Files, Decisions, Pull requests, Settings) and in the chat's cards, so they all look the same. No feature changes. Screenshot tests of each panel, before and after, in the pull request | `feat/look-sections` | Split into 78a–78d. [Sheet](../native/porting/jobs/78-look-sections.md). 78a is on this branch |
 | 78a | New look | **The shared section card.** One card in `Look.Section`: title, an optional one-line explanation, padding 16, inner spacing 8, a 16px gap and a 1px line, in the new look's colours. Team, Progress, Usage, Files and the Pull requests "Last 30 days" block already use `Look.Section`, so they pick it up. No feature changes. Before and after screenshot tests of each of those panels. [Sheet](../native/porting/jobs/78-look-sections.md) | `feat/look-sections` | Done (#324) |
-| 78b | New look | **Settings sections use the card** from 78a. Phone stays job 77b. Before and after screenshot of Settings. No feature changes | `feat/look-sections-settings` | To do |
+| 78b | New look | **Settings sections use the card** from 78a. Phone stays job 77b. Before and after screenshot of Settings. No feature changes | `feat/look-sections-settings` | Done, awaiting merge |
 | 78c | New look | **Decisions groups use the card** from 78a: the open group and the answered group. Each decision stays its own card inside the group. Before and after screenshot. No feature changes | `feat/look-sections-decisions` | To do |
 | 78d | New look | **The chat's cards use the same section style** (welcome, start, the work card, a decision in the thread): title, optional one-line explanation, the same padding and gap. Before and after screenshots. No feature changes | `feat/look-sections-chat` | To do |
 | 79 | New look | **Chat mode: you talk only with the lead**, section 2 of [the new look](design/new-look/NEW-LOOK.md) with `prototype.html` as reference: input "Write to the lead…", the crew's exchanges small, indented and collapsible with names and company colours, decisions in an orange box with buttons, the goal sheet on the right (goal ✓/✗/?, team, progress, "Put it in the factory"), the "Talk · Factory" switch. Screenshot tests with `SampleState` | `feat/look-chat` | To do |

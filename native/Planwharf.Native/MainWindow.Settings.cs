@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Templates;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
@@ -105,6 +106,17 @@ public sealed partial class MainWindow
         return Look.Head(icon, color, soft, text).With(head => head.Margin = new Thickness(0, 12, 0, 0));
     }
 
+    // The card is narrower than the old row. A long switch label wraps instead of running out of the card.
+    static readonly FuncDataTemplate<string> SwitchText = new((text, _) =>
+        new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, MaxWidth = 210 });
+
+    static void FitCard(ToggleSwitch toggle)
+    {
+        if (!Look.SectionCards) return;
+        toggle.OnContentTemplate = SwitchText;
+        toggle.OffContentTemplate = SwitchText;
+    }
+
     static Button Small(string label, bool primary = false, bool danger = false)
     {
         var button = Look.Button(label, null, primary ? Look.Kind.Primary : danger ? Look.Kind.Danger : Look.Kind.Small);
@@ -132,18 +144,19 @@ public sealed partial class MainWindow
         var row = CurrentRow();
         if (row != null)
         {
-            side.Children.Add(SettingsHead(Strings.T("This project")));
-            side.Children.Add(Explain(Strings.Format("Folder on your computer for {0}.", name)));
+            // The folder line, the GitHub line and the git-offer line each belong to one control.
+            var section = Look.Section("folder", Palette.Accent, Palette.AccentSoft, Strings.T("This project"));
+            section.Children.Add(Explain(Strings.Format("Folder on your computer for {0}.", name)));
             var box = Look.Field(new TextBox { Text = folder, Watermark = OperatingSystem.IsWindows() ? @"C:\Projects\my-website" : "~/Projects/my-website" });
             var browse = Small(Strings.T("Browse\u2026"));
             browse.Click += async (_, _) => { if (await ProjectDialog.Pick(this) is { } path) box.Text = path; };
-            side.Children.Add(box);
-            side.Children.Add(browse);
-            side.Children.Add(Explain(Strings.T("GitHub repository (optional)")));
+            section.Children.Add(box);
+            section.Children.Add(browse);
+            section.Children.Add(Explain(Strings.T("GitHub repository (optional)")));
             var offered = GithubOffer(row);
             var github = Look.Field(new TextBox { Text = Str(row["github"]) is { Length: > 0 } link ? link : offered, Watermark = "https://github.com/you/my-website" });
-            side.Children.Add(github);
-            if (offered.Length > 0) side.Children.Add(Explain(Strings.T("Filled in from this folder\u0027s git settings. Save to link it, or empty the field and save if you do not want a link.")));
+            section.Children.Add(github);
+            if (offered.Length > 0) section.Children.Add(Explain(Strings.T("Filled in from this folder\u0027s git settings. Save to link it, or empty the field and save if you do not want a link.")));
             var save = Small(Strings.T("Save"), primary: true);
             save.Click += async (_, _) =>
             {
@@ -162,79 +175,86 @@ public sealed partial class MainWindow
                 open.Click += async (_, _) => await OpenLink(saved);
                 buttons.Children.Add(open);
             }
-            side.Children.Add(buttons);
-
+            section.Children.Add(buttons);
+            side.Children.Add(section);
         }
 
-        // Everyday settings first: folders, language, look, phone, updates
-        side.Children.Add(SettingsHead(Strings.T("New projects")));
-        side.Children.Add(Explain(Strings.T("Default folder for new projects. When you leave the folder empty on a new project, Planwharf creates it here.")));
-        var root = Look.Field(new TextBox { Text = projectsRoot ?? "", Watermark = OperatingSystem.IsWindows() ? @"C:\Projects" : "~/Projects" });
-        var rootBrowse = Small(Strings.T("Browse\u2026"));
-        rootBrowse.Click += async (_, _) => { if (await ProjectDialog.Pick(this) is { } path) root.Text = path; };
-        var rootSave = Small(Strings.T("Save"), primary: true);
-        rootSave.Click += async (_, _) => await DoAsync(async () => { await api!.SetProjectsRootAsync(root.Text?.Trim() ?? ""); projectsRoot = await api.ProjectsRootAsync(); }, Strings.T("Saved."));
-        side.Children.Add(root);
-        side.Children.Add(Row(rootBrowse, rootSave));
-
-        var keepPlan = new ToggleSwitch { OnContent = Strings.T("Keep the work plan in git"), OffContent = Strings.T("Keep the work plan in git"), IsChecked = Flag(appSettings?["keepWorkPlan"]) };
-        keepPlan.IsCheckedChanged += async (_, _) =>
+        // Everyday settings first: folders, language, look, phone, updates.
+        // One intro for the default folder; the work-plan switch has no line of its own.
         {
-            if ((keepPlan.IsChecked == true) != Flag(appSettings?["keepWorkPlan"]))
-                await DoAsync(async () => appSettings = await api!.SetKeepWorkPlanAsync(keepPlan.IsChecked == true), Strings.T("Work plan preference saved."));
-        };
-        side.Children.Add(keepPlan);
+            var section = Look.Section("plus", Palette.Build, Palette.BuildSoft, Strings.T("New projects"), Strings.T("Default folder for new projects. When you leave the folder empty on a new project, Planwharf creates it here."));
+            var root = Look.Field(new TextBox { Text = projectsRoot ?? "", Watermark = OperatingSystem.IsWindows() ? @"C:\Projects" : "~/Projects" });
+            var rootBrowse = Small(Strings.T("Browse\u2026"));
+            rootBrowse.Click += async (_, _) => { if (await ProjectDialog.Pick(this) is { } path) root.Text = path; };
+            var rootSave = Small(Strings.T("Save"), primary: true);
+            rootSave.Click += async (_, _) => await DoAsync(async () => { await api!.SetProjectsRootAsync(root.Text?.Trim() ?? ""); projectsRoot = await api.ProjectsRootAsync(); }, Strings.T("Saved."));
+            section.Children.Add(root);
+            section.Children.Add(Row(rootBrowse, rootSave));
+
+            var keepPlan = new ToggleSwitch { OnContent = Strings.T("Keep the work plan in git"), OffContent = Strings.T("Keep the work plan in git"), IsChecked = Flag(appSettings?["keepWorkPlan"]) };
+            keepPlan.IsCheckedChanged += async (_, _) =>
+            {
+                if ((keepPlan.IsChecked == true) != Flag(appSettings?["keepWorkPlan"]))
+                    await DoAsync(async () => appSettings = await api!.SetKeepWorkPlanAsync(keepPlan.IsChecked == true), Strings.T("Work plan preference saved."));
+            };
+            section.Children.Add(keepPlan);
+            side.Children.Add(section);
+        }
 
         // Light or dark, and in the dark theme the text colour, as in the chat page.
-        side.Children.Add(SettingsHead(Strings.T("Look")));
-        side.Children.Add(Explain(Strings.T("Alerts when work is done or needs you")));
-        foreach (var alertName in new[] { nameof(AlertOptions.Notification), nameof(AlertOptions.Flash), nameof(AlertOptions.Sound) })
+        // Alerts, the main colour and the text colour each have their own line, so the card has no single intro.
         {
-            var enabled = alertName switch { "Notification" => Prefs.Alerts.Notification, "Flash" => Prefs.Alerts.Flash, _ => Prefs.Alerts.Sound };
-            var alertToggle = new ToggleSwitch { OnContent = Strings.T(alertName), OffContent = Strings.T(alertName), IsChecked = enabled };
-            Avalonia.Automation.AutomationProperties.SetName(alertToggle, Strings.Format("Alerts: {0}", alertName.ToLowerInvariant()));
-            alertToggle.IsCheckedChanged += (_, _) =>
+            var section = Look.Section("sun", Palette.Lead, Palette.LeadSoft, Strings.T("Look"));
+            section.Children.Add(Explain(Strings.T("Alerts when work is done or needs you")));
+            foreach (var alertName in new[] { nameof(AlertOptions.Notification), nameof(AlertOptions.Flash), nameof(AlertOptions.Sound) })
             {
-                var onAlert = alertToggle.IsChecked == true;
-                Prefs.Save(alerts: alertName switch { "Notification" => Prefs.Alerts with { Notification = onAlert },
-                    "Flash" => Prefs.Alerts with { Flash = onAlert }, _ => Prefs.Alerts with { Sound = onAlert } });
-                if (alertName == "Flash" && !onAlert) desktopAlerts?.ClearAttention();
-            };
-            side.Children.Add(alertToggle);
-        }
-        var themes = new WrapPanel();
-        foreach (var (value, icon, label) in new[] { ("light", "sun", Strings.T("Light")), ("dark", "moon", Strings.T("Dark")) })
-        {
-            var chip = Look.Chip(label, icon, Palette.Accent, Palette.AccentSoft, Prefs.Theme == value);
-            chip.Click += (_, _) => { if (Prefs.Theme == value) { chip.IsChecked = true; return; } Prefs.Save(theme: value); App.Restyle(this); };
-            themes.Children.Add(chip);
-        }
-        side.Children.Add(themes);
-        // The main colour of buttons, chips, the open project and links.
-        side.Children.Add(Explain(Strings.T("Main colour")));
-        var accents = new WrapPanel();
-        foreach (var (key, label, darkShade, lightShade) in Palette.Accents)
-        {
-            var swatch = new Border { Width = 12, Height = 12, CornerRadius = new CornerRadius(6), Background = Brush.Parse(Palette.Dark ? darkShade : lightShade), Margin = new Thickness(0, 0, 5, 0), VerticalAlignment = VerticalAlignment.Center };
-            var chip = Look.Chip(label, null, Palette.Accent, Palette.AccentSoft, Prefs.Accent == key);
-            chip.Content = new StackPanel { Orientation = Orientation.Horizontal, Children = { swatch, new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center } } };
-            chip.Click += (_, _) => { if (Prefs.Accent == key) { chip.IsChecked = true; return; } Prefs.Save(accent: key); App.Restyle(this); };
-            accents.Children.Add(chip);
-        }
-        side.Children.Add(accents);
-        if (Palette.Dark)
-        {
-            side.Children.Add(Explain(Strings.T("Text colour")));
-            var inks = new WrapPanel();
-            foreach (var (key, label, colour) in Palette.Inks)
-            {
-                var swatch = new Border { Width = 12, Height = 12, CornerRadius = new CornerRadius(6), Background = Brush.Parse(colour), Margin = new Thickness(0, 0, 5, 0), VerticalAlignment = VerticalAlignment.Center };
-                var chip = Look.Chip(label, null, Palette.Accent, Palette.AccentSoft, Prefs.Ink == key);
-                chip.Content = new StackPanel { Orientation = Orientation.Horizontal, Children = { swatch, new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center } } };
-                chip.Click += (_, _) => { if (Prefs.Ink == key) { chip.IsChecked = true; return; } Prefs.Save(ink: key); App.Restyle(this); };
-                inks.Children.Add(chip);
+                var enabled = alertName switch { "Notification" => Prefs.Alerts.Notification, "Flash" => Prefs.Alerts.Flash, _ => Prefs.Alerts.Sound };
+                var alertToggle = new ToggleSwitch { OnContent = Strings.T(alertName), OffContent = Strings.T(alertName), IsChecked = enabled };
+                Avalonia.Automation.AutomationProperties.SetName(alertToggle, Strings.Format("Alerts: {0}", alertName.ToLowerInvariant()));
+                alertToggle.IsCheckedChanged += (_, _) =>
+                {
+                    var onAlert = alertToggle.IsChecked == true;
+                    Prefs.Save(alerts: alertName switch { "Notification" => Prefs.Alerts with { Notification = onAlert },
+                        "Flash" => Prefs.Alerts with { Flash = onAlert }, _ => Prefs.Alerts with { Sound = onAlert } });
+                    if (alertName == "Flash" && !onAlert) desktopAlerts?.ClearAttention();
+                };
+                section.Children.Add(alertToggle);
             }
-            side.Children.Add(inks);
+            var themes = new WrapPanel();
+            foreach (var (value, icon, label) in new[] { ("light", "sun", Strings.T("Light")), ("dark", "moon", Strings.T("Dark")) })
+            {
+                var chip = Look.Chip(label, icon, Palette.Accent, Palette.AccentSoft, Prefs.Theme == value);
+                chip.Click += (_, _) => { if (Prefs.Theme == value) { chip.IsChecked = true; return; } Prefs.Save(theme: value); App.Restyle(this); };
+                themes.Children.Add(chip);
+            }
+            section.Children.Add(themes);
+            // The main colour of buttons, chips, the open project and links.
+            section.Children.Add(Explain(Strings.T("Main colour")));
+            var accents = new WrapPanel();
+            foreach (var (key, label, darkShade, lightShade) in Palette.Accents)
+            {
+                var swatch = new Border { Width = 12, Height = 12, CornerRadius = new CornerRadius(6), Background = Brush.Parse(Palette.Dark ? darkShade : lightShade), Margin = new Thickness(0, 0, 5, 0), VerticalAlignment = VerticalAlignment.Center };
+                var chip = Look.Chip(label, null, Palette.Accent, Palette.AccentSoft, Prefs.Accent == key);
+                chip.Content = new StackPanel { Orientation = Orientation.Horizontal, Children = { swatch, new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center } } };
+                chip.Click += (_, _) => { if (Prefs.Accent == key) { chip.IsChecked = true; return; } Prefs.Save(accent: key); App.Restyle(this); };
+                accents.Children.Add(chip);
+            }
+            section.Children.Add(accents);
+            if (Palette.Dark)
+            {
+                section.Children.Add(Explain(Strings.T("Text colour")));
+                var inks = new WrapPanel();
+                foreach (var (key, label, colour) in Palette.Inks)
+                {
+                    var swatch = new Border { Width = 12, Height = 12, CornerRadius = new CornerRadius(6), Background = Brush.Parse(colour), Margin = new Thickness(0, 0, 5, 0), VerticalAlignment = VerticalAlignment.Center };
+                    var chip = Look.Chip(label, null, Palette.Accent, Palette.AccentSoft, Prefs.Ink == key);
+                    chip.Content = new StackPanel { Orientation = Orientation.Horizontal, Children = { swatch, new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center } } };
+                    chip.Click += (_, _) => { if (Prefs.Ink == key) { chip.IsChecked = true; return; } Prefs.Save(ink: key); App.Restyle(this); };
+                    inks.Children.Add(chip);
+                }
+                section.Children.Add(inks);
+            }
+            side.Children.Add(section);
         }
 
         PhoneSection();
@@ -245,7 +265,8 @@ public sealed partial class MainWindow
 
         if (row != null)
         {
-            adv.Children.Add(SettingsHead(Strings.T("Tools")));
+            // Each tool has its own explanation, so the card has no single intro.
+            var section = Look.Section("box", Palette.Lead, Palette.LeadSoft, Strings.T("Tools"));
             var on = snapshot?["projectTools"]?[Str(row["id"])];
             foreach (var (tool, label, explain) in Tools)
             {
@@ -258,35 +279,40 @@ public sealed partial class MainWindow
                     if (wanted && tool == "mcp" && !await Confirm(explain + Strings.T(" Turn it on for this project?"), Strings.T("Yes, turn on MCP servers"))) { sideSig = null; Render(); return; }
                     await DoAsync(() => api!.SetToolsAsync(projectId!, new Dictionary<string, bool> { [tool] = wanted }), wanted ? Strings.Format("{0} on for {1}.", label, name) : Strings.T("Turned off."));
                 };
-                adv.Children.Add(toggle);
-                adv.Children.Add(Explain(explain));
+                section.Children.Add(toggle);
+                section.Children.Add(Explain(explain));
             }
+            adv.Children.Add(section);
         }
 
-        adv.Children.Add(SettingsHead(Strings.T("Approvals")));
-        var auto = Str(snapshot?["mode"]) == "auto";
-        adv.Children.Add(Explain(Strings.T("Choose whether the lead asks for your approval before starting work.")));
-        var mode = new ToggleSwitch { OnContent = Strings.T("Let the lead start approved work by itself"), OffContent = Strings.T("Let the lead start approved work by itself"), IsChecked = auto };
-        mode.IsCheckedChanged += async (_, _) => { if ((mode.IsChecked == true) != auto) await DoAsync(() => api!.SetModeAsync(mode.IsChecked == true ? "auto" : "manual"), Strings.T("Saved.")); };
-        adv.Children.Add(mode);
+        {
+            var section = Look.Section("verify", Palette.Verify, Palette.VerifySoft, Strings.T("Approvals"), Strings.T("Choose whether the lead asks for your approval before starting work."));
+            var auto = Str(snapshot?["mode"]) == "auto";
+            var mode = new ToggleSwitch { OnContent = Strings.T("Let the lead start approved work by itself"), OffContent = Strings.T("Let the lead start approved work by itself"), IsChecked = auto };
+            FitCard(mode);
+            mode.IsCheckedChanged += async (_, _) => { if ((mode.IsChecked == true) != auto) await DoAsync(() => api!.SetModeAsync(mode.IsChecked == true ? "auto" : "manual"), Strings.T("Saved.")); };
+            section.Children.Add(mode);
 
-        var defaultAutoDecide = snapshot?["defaultAutoDecide"] is JsonValue dad && dad.TryGetValue<bool>(out var dadFlag) && dadFlag;
-        var autoDecideToggle = new ToggleSwitch
-        {
-            OnContent = Strings.T("Let the lead decide new decisions by default"),
-            OffContent = Strings.T("Let the lead decide new decisions by default"),
-            IsChecked = defaultAutoDecide
-        };
-        autoDecideToggle.IsCheckedChanged += async (_, _) =>
-        {
-            if (api == null) return;
-            var wanted = autoDecideToggle.IsChecked == true;
-            if (wanted != defaultAutoDecide)
+            var defaultAutoDecide = snapshot?["defaultAutoDecide"] is JsonValue dad && dad.TryGetValue<bool>(out var dadFlag) && dadFlag;
+            var autoDecideToggle = new ToggleSwitch
             {
-                await DoAsync(() => api.SetDefaultDecisionAutoAsync(wanted), Strings.T("Saved."));
-            }
-        };
-        adv.Children.Add(autoDecideToggle);
+                OnContent = Strings.T("Let the lead decide new decisions by default"),
+                OffContent = Strings.T("Let the lead decide new decisions by default"),
+                IsChecked = defaultAutoDecide
+            };
+            FitCard(autoDecideToggle);
+            autoDecideToggle.IsCheckedChanged += async (_, _) =>
+            {
+                if (api == null) return;
+                var wanted = autoDecideToggle.IsChecked == true;
+                if (wanted != defaultAutoDecide)
+                {
+                    await DoAsync(() => api.SetDefaultDecisionAutoAsync(wanted), Strings.T("Saved."));
+                }
+            };
+            section.Children.Add(autoDecideToggle);
+            adv.Children.Add(section);
+        }
 
         if (autoSwitch != null)
         {
@@ -295,27 +321,26 @@ public sealed partial class MainWindow
             var both = Percent("thresholdPercent", 35);
             var five = Percent("fiveHourPercent", both);
             var week = Percent("weeklyPercent", both);
-            adv.Children.Add(SettingsHead(Strings.T("Model switch")));
-            adv.Children.Add(Explain(Strings.T("Switches to another model automatically when quota runs low.")));
+            var section = Look.Section("usage", Palette.Accent, Palette.AccentSoft, Strings.T("Model switch"), Strings.T("Switches to another model automatically when quota runs low."));
             var toggle = new ToggleSwitch { OnContent = Strings.T("Switch model automatically"), OffContent = Strings.T("Switch model automatically"), IsChecked = enabled };
             toggle.IsCheckedChanged += async (_, _) => { if ((toggle.IsChecked == true) != enabled) await DoAsync(async () => autoSwitch = await api!.SetAutoSwitchAsync(toggle.IsChecked == true), Strings.T("Model switch saved.")); };
-            adv.Children.Add(toggle);
+            section.Children.Add(toggle);
             if (enabled)
             {
                 var atFive = new NumericUpDown { Minimum = 0, Maximum = 90, Increment = 5, Value = five, FormatString = "0", Width = 120 };
                 var atWeek = new NumericUpDown { Minimum = 0, Maximum = 90, Increment = 5, Value = week, FormatString = "0", Width = 120 };
                 var saveAt = Small(Strings.T("Save"));
                 saveAt.Click += async (_, _) => await DoAsync(async () => autoSwitch = await api!.SetAutoSwitchAsync(true, (int)(atFive.Value ?? five), (int)(atWeek.Value ?? week)), Strings.T("Model switch saved."));
-                adv.Children.Add(Row(new TextBlock { Text = Strings.T("5 hours"), VerticalAlignment = VerticalAlignment.Center, Foreground = Palette.Text }, atFive));
-                adv.Children.Add(Row(new TextBlock { Text = Strings.T("Week"), VerticalAlignment = VerticalAlignment.Center, Foreground = Palette.Text, Width = 52 }, atWeek,
+                section.Children.Add(Row(new TextBlock { Text = Strings.T("5 hours"), VerticalAlignment = VerticalAlignment.Center, Foreground = Palette.Text }, atFive));
+                section.Children.Add(Row(new TextBlock { Text = Strings.T("Week"), VerticalAlignment = VerticalAlignment.Center, Foreground = Palette.Text, Width = 52 }, atWeek,
                     new TextBlock { Text = Strings.T("% left"), VerticalAlignment = VerticalAlignment.Center, Foreground = Palette.Text }, saveAt));
             }
+            adv.Children.Add(section);
         }
 
         if (skills is JsonArray programs && programs.Count > 0)
         {
-            adv.Children.Add(SettingsHead(Strings.T("Skills and instructions")));
-            adv.Children.Add(Explain(Strings.T("Skills are instructions a model reads when it needs them. The team uses the ones you have in each program. Add or change them there; Planwharf only shows and opens them.")));
+            var section = Look.Section("file", Palette.Accent, Palette.AccentSoft, Strings.T("Skills and instructions"), Strings.T("Skills are instructions a model reads when it needs them. The team uses the ones you have in each program. Add or change them there; Planwharf only shows and opens them."));
             foreach (var program in programs.OfType<JsonObject>())
             {
                 var list = (program["skills"] as JsonArray ?? []).OfType<JsonObject>().ToList();
@@ -340,11 +365,12 @@ public sealed partial class MainWindow
                 content.Children.Add(open);
                 var skillFold = Fold(Strings.Format(list.Count == 1 ? "{0} · {1} skill" : "{0} · {1} skills", Str(program["label"]), list.Count), content);
                 skillFold.IsExpanded = false;
-                adv.Children.Add(skillFold);
+                section.Children.Add(skillFold);
             }
             var again = Small(Strings.T("Read again"));
             again.Click += async (_, _) => await LoadSettingsAsync();
-            adv.Children.Add(again);
+            section.Children.Add(again);
+            adv.Children.Add(section);
         }
 
         var advFold = Fold(Strings.T("Advanced settings"), adv);
@@ -353,33 +379,35 @@ public sealed partial class MainWindow
 
         if (row != null)
         {
-            side.Children.Add(SettingsHead(Strings.T("Start over")));
-            side.Children.Add(Explain(Strings.Format("Clears the chat, plan and run history of {0} so you can begin again. The folder, its files, the GitHub link and the team stay. Nothing is deleted: the old history is kept in Planwharf\u0027s archive.", name)));
+            var startOverSection = Look.Section("refresh", Palette.Build, Palette.BuildSoft, Strings.T("Start over"), Strings.Format("Clears the chat, plan and run history of {0} so you can begin again. The folder, its files, the GitHub link and the team stay. Nothing is deleted: the old history is kept in Planwharf\u0027s archive.", name));
             var startOver = Small(Strings.T("Start over"));
             startOver.Click += async (_, _) => { if (await Confirm(Strings.Format("Start {0} over?", name), Strings.T("Yes, start over"))) await DoAsync(() => api!.StartOverAsync(projectId!), Strings.Format("{0} starts over. Tell the lead what to build.", name)); };
-            side.Children.Add(startOver);
-            side.Children.Add(SettingsHead(Strings.T("Remove project")));
-            side.Children.Add(Explain(Strings.Format("Removes {0} from Planwharf. The folder and its files stay on your computer.", name)));
+            startOverSection.Children.Add(startOver);
+            side.Children.Add(startOverSection);
+            var removeSection = Look.Section("trash", Palette.Danger, Palette.DangerSoft, Strings.T("Remove project"), Strings.Format("Removes {0} from Planwharf. The folder and its files stay on your computer.", name));
             var remove = Small(Strings.T("Remove project"), danger: true);
             remove.Click += async (_, _) =>
             {
                 if (!await Confirm(Strings.Format("Remove {0} from Planwharf? The folder and its files stay on your computer.", name), Strings.T("Yes, remove it"))) return;
                 await DoAsync(async () => { await api!.RemoveProjectAsync(projectId!); projectId = null; listSig = null; }, Strings.Format("{0} removed. Its folder is untouched.", name));
             };
-            side.Children.Add(remove);
+            removeSection.Children.Add(remove);
+            side.Children.Add(removeSection);
         }
 
-        side.Children.Add(SettingsHead(Strings.T("Quit")));
-        side.Children.Add(Explain(Strings.T("Unfinished work is saved and can be resumed next time.")));
+        // The first line introduces Quit. The version line stays under the button.
+        var quitSection = Look.Section("power", Palette.Muted, Palette.Surface2, Strings.T("Quit"), Strings.T("Unfinished work is saved and can be resumed next time."));
         var quit = Small(Strings.T("Quit Planwharf"));
         quit.Click += async (_, _) => { if (await Confirm(Strings.T("Quit Planwharf now? Unfinished work is saved."), Strings.T("Yes, quit now"))) Close(); };
-        side.Children.Add(quit);
-        side.Children.Add(Explain(Strings.Format("Planwharf {0}, native app.", version)));
+        quitSection.Children.Add(quit);
+        quitSection.Children.Add(Explain(Strings.Format("Planwharf {0}, native app.", version)));
+        side.Children.Add(quitSection);
     }
 
     void UpdatesSection()
     {
-        side.Children.Add(SettingsHead(Strings.T("Updates")));
+        // The status line changes with the check, so it stays with the buttons rather than as one intro.
+        var section = Look.Section("refresh", Palette.Accent, Palette.AccentSoft, Strings.T("Updates"));
         var check = Small(Strings.T("Check again"));
         check.Click += async (_, _) => { updates = new JsonObject { ["state"] = "checking" }; sideSig = null; Render(); await LoadSettingsAsync(checkUpdates: true); };
         var state = Str(updates?["state"]);
@@ -390,7 +418,7 @@ public sealed partial class MainWindow
                 : Strings.T("Could not check: ") + (Str(updates["reason"]) is { Length: > 0 } reason ? reason : Strings.T("unknown error"))
             : Flag(updates["available"]) ? Strings.Format("Planwharf {0} is available{1}.", Str(updates["latestVersion"]), (Str(updates["currentVersion"]) is { Length: > 0 } current ? Strings.Format(" (you have {0})", current) : ""))
             : Str(updates["currentVersion"]) is { Length: > 0 } now && state != "unchecked" ? Strings.Format("Planwharf {0} is up to date.", now) : "";
-        if (line.Length > 0) side.Children.Add(Explain(line));
+        if (line.Length > 0) section.Children.Add(Explain(line));
         check.IsEnabled = !busy;
         if (updates == null || state == "unchecked") check.Content = Strings.T("Check for updates");
         var buttons = Row(check);
@@ -409,7 +437,8 @@ public sealed partial class MainWindow
                 buttons.Children.Add(page);
             }
         }
-        side.Children.Add(buttons);
+        section.Children.Add(buttons);
+        side.Children.Add(section);
     }
 
     void PhoneSection()
