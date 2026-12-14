@@ -866,7 +866,7 @@ public static partial class EngineRoutes
         var ordered = new JsonObject();
         foreach (var kv in raw)
         {
-            if (kv.Key is "plans" or "providers" or "aiUsage" or "stepOutcomes" or "leadOrder" or "leadBackups")
+            if (kv.Key is "plans" or "providers" or "aiUsage" or "stepOutcomes" or "leadOrder" or "leadBackups" or "leadBackupsAtLimit")
                 continue;
             ordered[kv.Key] = kv.Key switch
             {
@@ -920,6 +920,7 @@ public static partial class EngineRoutes
         ordered["providers"] = NormalizeProviders(providers);
         ordered["leadOrder"] = raw["leadOrder"]?.DeepClone() ?? new JsonArray();
         ordered["leadBackups"] = raw["leadBackups"]?.DeepClone() ?? new JsonArray();
+        ordered["leadBackupsAtLimit"] = raw["leadBackupsAtLimit"]?.DeepClone() ?? new JsonArray();
 
         var models = ordered["models"] as JsonArray;
         var projects = ordered["projects"] as JsonArray;

@@ -1,4 +1,5 @@
 using Avalonia.Controls;
+using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Planwharf.Native.Core;
 using Xunit;
@@ -37,6 +38,26 @@ public class LeadAllowedTests
             var team = TeamViews.Team(state);
             Assert.Equal(team.Models.Count(model => model.CanLead && !model.NotOffered && model.PlanStatus is not ("expired" or "not signed in")), buttons.Count);
             Assert.Contains(buttons, button => button.IsChecked == true && !button.IsEnabled);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void With_every_other_lead_at_its_quota_limit_Team_says_so()
+    {
+        var state = SampleState.Working();
+        state["leadBackups"] = new System.Text.Json.Nodes.JsonArray();
+        state["leadBackupsAtLimit"] = new System.Text.Json.Nodes.JsonArray("opus");
+        var window = new MainWindow("v0.0.1") { Width = 1920, Height = 1080 };
+        window.Show();
+        try
+        {
+            window.Show(state);
+            window.OpenSide("team");
+            var label = TeamViews.Team(state).Models.Single(model => model.Id == "opus").Label;
+            var texts = Avalonia.LogicalTree.LogicalExtensions.GetLogicalDescendants(window).OfType<TextBlock>().Select(text => text.Text ?? "").ToList();
+            Assert.Contains($"No other model can take over as lead now: {label} reached the quota limit.", texts);
+            if (Environment.GetEnvironmentVariable("PLANWHARF_LEAD_SHOT") is { Length: > 0 } shot) window.CaptureRenderedFrame()!.Save(shot);
         }
         finally { window.Close(); }
     }

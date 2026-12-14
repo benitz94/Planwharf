@@ -719,9 +719,13 @@ public sealed class OrchestratorTests
                 Assert.DoesNotContain("lead-current", snap.LeadBackups);
                 Assert.DoesNotContain("low-backup", snap.LeadBackups);
                 Assert.DoesNotContain("backup-6", snap.LeadBackups);
+                // The low-quota model could lead but is at its limit; a model kept out of the lead is not listed.
+                Assert.Contains("low-backup", snap.LeadBackupsAtLimit);
+                Assert.DoesNotContain("backup-6", snap.LeadBackupsAtLimit);
+                Assert.DoesNotContain("lead-current", snap.LeadBackupsAtLimit);
 
                 var json = JsonSerializer.SerializeToNode(snap, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase })!.AsObject();
-                foreach (var key in new[] { "plans", "providers", "aiUsage", "stepOutcomes", "leadOrder", "leadBackups" })
+                foreach (var key in new[] { "plans", "providers", "aiUsage", "stepOutcomes", "leadOrder", "leadBackups", "leadBackupsAtLimit" })
                     Assert.True(json.ContainsKey(key), $"Missing serialized key '{key}'.");
             }
         }

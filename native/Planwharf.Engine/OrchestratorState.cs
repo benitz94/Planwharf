@@ -259,6 +259,7 @@ public sealed record OrchestratorStateSnapshot
     public IReadOnlyList<JsonObject> StepOutcomes { get; init; } = [];
     public IReadOnlyList<string> LeadOrder { get; init; } = [];
     public IReadOnlyList<string> LeadBackups { get; init; } = [];
+    public IReadOnlyList<string> LeadBackupsAtLimit { get; init; } = [];
 
     internal static JsonObject DefaultAiUsage() => new()
     {

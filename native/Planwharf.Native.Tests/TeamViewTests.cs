@@ -219,6 +219,8 @@ public class TeamViewTests
     {
         var team = TeamViews.Team(JsonNode.Parse("""{ "orchestratorId": "a", "leadBackups": ["c", "b"], "models": [ { "id": "a", "label": "A" }, { "id": "b", "label": "B" }, { "id": "c", "label": "C" } ] }""")!);
         Assert.Equal(["C", "B"], team.LeadBackups);
+        var atLimit = TeamViews.Team(JsonNode.Parse("""{ "orchestratorId": "a", "leadBackupsAtLimit": ["b"], "models": [ { "id": "a", "label": "A" }, { "id": "b", "label": "Opus 5" } ] }""")!);
+        Assert.Equal(["Opus 5"], atLimit.LeadAtLimit);
     }
 }
 

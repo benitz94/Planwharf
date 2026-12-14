@@ -111,6 +111,7 @@ public sealed partial class EngineComparisonTests
         Assert.Single(cRecent, entry => entry?["role"]?.GetValue<string>() == "orchestrator");
         cNorm["aiUsage"]!["orchestrator"] = new JsonArray();
         cNorm["aiUsage"]!["recent"] = new JsonArray(cRecent.Where(entry => entry?["role"]?.GetValue<string>() != "orchestrator").Select(entry => entry?.DeepClone()).ToArray());
+        cNorm.Remove("leadBackupsAtLimit");
         AssertJsonEquivalent(nNorm, cNorm, "POST /api/orchestrator/approve", "$");
         Assert.Equal("watching", cJson["projects"]![0]!["status"]!.GetValue<string>());
         Assert.Equal(Planwharf.Engine.PlanFile.Read(nr), Planwharf.Engine.PlanFile.Read(cr));
