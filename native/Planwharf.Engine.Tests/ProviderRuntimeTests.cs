@@ -173,4 +173,3 @@ public class ProviderRuntimeTests
         Assert.DoesNotContain("--json-schema", lead.Args);
     }
 }
-
