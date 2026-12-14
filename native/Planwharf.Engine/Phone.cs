@@ -47,9 +47,13 @@ public static class Phone
             "waiting_on_you" => "needs_owner", "blocked_no_worker" or "blocked_no_folder" => "blocked", _ => null
         };
     }
-    public static JsonObject? RunningStep(JsonNode? project)
+    public static JsonObject? RunningStep(JsonNode? project, string? trackedSubTaskId = null)
     {
-        var part = Items(project?["dispatch"]).FirstOrDefault(p => S(p["recordedSubTaskStatus"]) == "RUNNING" || B(p["alive"]));
+        var live = Items(project?["dispatch"]).Where(p => S(p["recordedSubTaskStatus"]) == "RUNNING" || B(p["alive"])).ToList();
+        // A relaunched step moves to the end of dispatch, so list order alone would read a restart or a model
+        // switch beside a parallel step as a handover: the tracked step stays while it is still running.
+        var part = live.FirstOrDefault(p => !string.IsNullOrEmpty(trackedSubTaskId) && S(p["subTaskId"]).Trim() == trackedSubTaskId)
+            ?? live.FirstOrDefault();
         if (part is null) return null;
         return new()
         {
@@ -1031,8 +1035,8 @@ public sealed class PhoneNotifier
                 continue; // First observation establishes baseline
             }
 
-            var step = Phone.RunningStep(p);
             _stepStates.TryGetValue(id, out var prevStep);
+            var step = Phone.RunningStep(p, Phone.S(prevStep?["subTaskId"]));
             RememberStep(id, step);
 
             _crewBefore.TryGetValue(id, out var before);

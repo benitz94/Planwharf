@@ -36,6 +36,19 @@ public class PhoneVoiceTests
         Assert.Equal("Non riuscito \u274c", PhoneVoice.TelegramAlertLabel("it", "failed"));
     }
 
+    [Theory]
+    [InlineData("en", "handover", "Step handed over \ud83c\udfc3", "The work moved to the next step.")]
+    [InlineData("it", "handover", "Passaggio di consegne \ud83c\udfc3", "Il lavoro \u00e8 passato al passo successivo.")]
+    [InlineData("en", "switched", "Switched model \ud83d\udd01", "The crew changed who is doing this step.")]
+    [InlineData("it", "switched", "Modello cambiato \ud83d\udd01", "L'equipaggio ha cambiato chi esegue questo passo.")]
+    [InlineData("en", "restarted", "Step restarted \ud83d\udd01", "The same step started again.")]
+    [InlineData("it", "restarted", "Passo riavviato \ud83d\udd01", "Lo stesso passo \u00e8 ricominciato.")]
+    public void StepTransitions_HaveTheirOwnWordsInBothLanguages(string language, string type, string label, string plain)
+    {
+        Assert.Equal(label, PhoneVoice.TelegramAlertLabel(language, type));
+        Assert.Equal(plain, PhoneVoice.PlainAlert(language, type));
+    }
+
     [Fact]
     public void FitTelegram_ClosesUnclosedTagsAndTruncatesTo4096Characters()
     {

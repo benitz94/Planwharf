@@ -532,6 +532,77 @@ public sealed class PhoneTests
         Assert.DoesNotContain(sentTelegram, text => text.Contains("Switched model", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void Numeric_zero_is_a_real_sub_task_id()
+    {
+        JsonObject? Step(int id, string model) => Phone.RunningStep(new JsonObject
+        {
+            ["dispatch"] = new JsonArray(new JsonObject
+            {
+                ["subTaskId"] = id, ["alive"] = true, ["slice"] = "Build", ["label"] = model, ["attemptId"] = "attempt-1"
+            })
+        });
+
+        Assert.Equal("0", Step(0, "Builder")?["subTaskId"]?.GetValue<string>());
+        Assert.Equal("switched", Phone.AlertForStep(Step(0, "Builder"), Step(0, "Reviewer")));
+        Assert.Equal("handover", Phone.AlertForStep(Step(0, "Builder"), Step(1, "Builder")));
+    }
+
+    // A new attempt of a sub-task is appended at the end of dispatch (Execution launches it that way),
+    // so a parallel sibling becomes the first live part.
+    [Theory]
+    [InlineData("Builder", "Step restarted 🔁")]
+    [InlineData("Reviewer", "Switched model 🔁")]
+    public async Task Relaunched_parallel_step_moved_to_the_end_is_not_a_handover(string model, string expected)
+    {
+        using var store = new TempStore();
+        Phone.SavePhoneSettings(store.Path, new JsonObject
+        {
+            ["telegram"] = new JsonObject { ["enabled"] = true, ["pairedChatId"] = "owner-chat" },
+            ["language"] = "en"
+        }, newToken: "fake-token");
+        var sent = new List<string>();
+        async Task<HttpResponseMessage> FakeHttp(HttpRequestMessage req, CancellationToken ct)
+        {
+            var body = req.Content is null ? "" : await req.Content.ReadAsStringAsync(ct);
+            if (req.RequestUri!.AbsolutePath.Contains("sendMessage"))
+                sent.Add(JsonNode.Parse(body)!["text"]!.GetValue<string>());
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"ok":true,"result":{}}""", System.Text.Encoding.UTF8, "application/json")
+            };
+        }
+        JsonObject Part(string subTaskId, string label, string attempt) => new()
+        {
+            ["subTaskId"] = subTaskId, ["alive"] = true, ["slice"] = "Build the part",
+            ["label"] = label, ["attemptId"] = attempt
+        };
+        var project = new JsonObject
+        {
+            ["id"] = "harbor", ["name"] = "Harbor", ["status"] = "watching", ["goal"] = "Build a harbor",
+            ["dispatch"] = new JsonArray(Part("ST-1", "Builder", "attempt-1"), Part("ST-2", "Other", "attempt-2"))
+        };
+        var notifier = Phone.CreatePhoneNotifier(new PhoneNotifierOptions
+        {
+            StoreDir = store.Path, Fetch = FakeHttp,
+            GetSnapshot = () => Task.FromResult<JsonObject?>(new JsonObject { ["projects"] = new JsonArray { project.DeepClone() } })
+        });
+
+        await notifier.CheckTransitionsAsync();
+        project["dispatch"] = new JsonArray(Part("ST-2", "Other", "attempt-2"), Part("ST-1", model, "attempt-3"));
+        await notifier.CheckTransitionsAsync();
+
+        Assert.Contains(expected, Assert.Single(sent));
+
+        // The relaunched step stays the tracked one, and its end is still a handover.
+        sent.Clear();
+        await notifier.CheckTransitionsAsync();
+        Assert.Empty(sent);
+        project["dispatch"] = new JsonArray(Part("ST-2", "Other", "attempt-2"));
+        await notifier.CheckTransitionsAsync();
+        Assert.Contains("Step handed over 🏃", Assert.Single(sent));
+    }
+
     private sealed class TempStore : IDisposable
     {
         public string Path { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "pw-phone-test-" + Guid.NewGuid().ToString("N"));
