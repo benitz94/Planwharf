@@ -416,32 +416,31 @@ public sealed partial class MainWindow
     {
         var language = Str(phone?["language"]);
         string Text(string key) => Strings.T(key, language);
-        side.Children.Add(SettingsHead(Strings.T("Phone")));
-        side.Children.Add(Explain(Strings.T("Alerts on your phone when work finishes or needs you, and short Telegram commands.")));
+        var section = Look.Section("phone", Palette.Accent, Palette.AccentSoft, Strings.T("Phone"), Strings.T("Alerts on your phone when work finishes or needs you, and short Telegram commands."));
 
         var ntfyEnabled = Flag(phone?["ntfy"]?["enabled"]);
         var ntfyToggle = new ToggleSwitch { OnContent = Strings.T("ntfy alerts"), OffContent = Strings.T("ntfy alerts"), IsChecked = ntfyEnabled };
         var ntfyTopicBox = Look.Field(new TextBox { Text = Str(phone?["ntfy"]?["topic"]), Watermark = Strings.T("Topic name, e.g. pw-my-alerts") });
-        side.Children.Add(ntfyToggle);
-        side.Children.Add(Explain(Strings.T("ntfy (no account): pick a private topic name, then install the ntfy app and subscribe to it.")));
-        side.Children.Add(ntfyTopicBox);
+        section.Children.Add(ntfyToggle);
+        section.Children.Add(Explain(Strings.T("ntfy (no account): pick a private topic name, then install the ntfy app and subscribe to it.")));
+        section.Children.Add(ntfyTopicBox);
 
         var tgEnabled = Flag(phone?["telegram"]?["enabled"]);
-        side.Children.Add(Explain(Text("1. Paste the bot token")));
-        side.Children.Add(Explain(Text("Create a bot with @BotFather and paste its token here.")));
+        section.Children.Add(Explain(Text("1. Paste the bot token")));
+        section.Children.Add(Explain(Text("Create a bot with @BotFather and paste its token here.")));
         var tokenBox = Look.Field(new TextBox { PasswordChar = '●', Text = phoneTokenDraft, Watermark = Flag(phone?["telegram"]?["tokenConfigured"]) ? string.Format(Strings.Culture, Text("Token saved ({0}). Paste new token to replace."), Str(phone?["telegram"]?["tokenPreview"])) : Text("Bot token from @BotFather") });
         Avalonia.Automation.AutomationProperties.SetName(tokenBox, Text("1. Paste the bot token"));
-        side.Children.Add(tokenBox);
-        side.Children.Add(Explain(Text("2. Turn Telegram on")));
+        section.Children.Add(tokenBox);
+        section.Children.Add(Explain(Text("2. Turn Telegram on")));
         var tgToggle = new ToggleSwitch { OnContent = Text("Telegram bot"), OffContent = Text("Telegram bot"), IsChecked = tgEnabled };
-        side.Children.Add(tgToggle);
-        side.Children.Add(Explain(Text("3. Send this code")));
+        section.Children.Add(tgToggle);
+        section.Children.Add(Explain(Text("3. Send this code")));
 
         var paired = Flag(phone?["telegram"]?["paired"]);
         if (paired)
         {
             var who = Str(phone?["telegram"]?["pairedUsername"]) is { Length: > 0 } u ? $" (@{u})" : "";
-            side.Children.Add(Explain(string.Format(Strings.Culture, Text("Connected to chat {0}{1}. Responds to /status, /stop <project>, /resume <project>."), Str(phone?["telegram"]?["pairedChatId"]), who)));
+            section.Children.Add(Explain(string.Format(Strings.Culture, Text("Connected to chat {0}{1}. Responds to /status, /stop <project>, /resume <project>."), Str(phone?["telegram"]?["pairedChatId"]), who)));
             var unpairBtn = Small(Text("Unpair"));
             unpairBtn.Click += async (_, _) =>
             {
@@ -450,14 +449,14 @@ public sealed partial class MainWindow
                     sideSig = null; Render();
                 }, Text("Telegram unpaired."));
             };
-            side.Children.Add(unpairBtn);
+            section.Children.Add(unpairBtn);
         }
         else
         {
             var code = Str(phone?["telegram"]?["startCode"]);
             if (code.Length > 0)
             {
-                side.Children.Add(Explain(string.Format(Strings.Culture, Text("Open your bot in Telegram and send this code to connect:\n{0}"), code)));
+                section.Children.Add(Explain(string.Format(Strings.Culture, Text("Open your bot in Telegram and send this code to connect:\n{0}"), code)));
                 var newCodeBtn = Small(Text("New code"));
                 newCodeBtn.Click += async (_, _) =>
                 {
@@ -466,14 +465,14 @@ public sealed partial class MainWindow
                         sideSig = null; Render();
                     }, Text("New start code generated."));
                 };
-                side.Children.Add(newCodeBtn);
+                section.Children.Add(newCodeBtn);
             }
         }
 
         var status = Explain(PhoneSetupView.Status(phonePollState, language));
         phoneStatus = status;
         Avalonia.Automation.AutomationProperties.SetLiveSetting(status, Avalonia.Automation.AutomationLiveSetting.Polite);
-        side.Children.Add(status);
+        section.Children.Add(status);
         var saveBtn = Small(Text("Save and check connection"), primary: true);
         saveBtn.Click += async (_, _) =>
         {
@@ -533,7 +532,9 @@ public sealed partial class MainWindow
             }, Text("Test alert sent."));
         };
 
-        side.Children.Add(Row(saveBtn, testBtn));
+        // The card is narrower than the panel: the second button moves down when both do not fit.
+        section.Children.Add(new WrapPanel { ItemSpacing = 8, LineSpacing = 8, Children = { saveBtn, testBtn } });
+        side.Children.Add(section);
     }
 
     // Downloads the checked native zip, saves running work the same way as Stop the crew, then quits so the new copy can replace this folder.
