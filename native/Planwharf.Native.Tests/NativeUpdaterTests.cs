@@ -544,4 +544,16 @@ public class NativeUpdaterTests
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
         }
     }
+
+    [Fact]
+    public void A_second_planwharf_does_not_get_the_instance_lock_until_the_first_closes()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "planwharf-lock-" + Guid.NewGuid().ToString("N"), "app.lock");
+        var first = Program.SingleInstance(path, TimeSpan.Zero);
+        Assert.NotNull(first);
+        Assert.Null(Program.SingleInstance(path, TimeSpan.FromMilliseconds(300)));
+        first!.Dispose();
+        using var again = Program.SingleInstance(path, TimeSpan.Zero);
+        Assert.NotNull(again);
+    }
 }
