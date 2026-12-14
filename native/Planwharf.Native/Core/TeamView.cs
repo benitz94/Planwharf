@@ -51,6 +51,8 @@ public sealed record TeamView(string? LeadId, IReadOnlyList<TeamModel> Models)
     public IReadOnlyList<ProviderView> Providers { get; init; } = [];
     // Who takes over as lead when its quota runs low, in order.
     public IReadOnlyList<string> LeadBackups { get; init; } = [];
+    // Models that could lead but are out of quota now.
+    public IReadOnlyList<string> LeadAtLimit { get; init; } = [];
 }
 
 // The project's team as the chat page shows it: the lead, and who can build, verify or review, with quota left.
@@ -113,7 +115,9 @@ public static class TeamViews
             .Select(id => models.FirstOrDefault(model => model.Id == id)?.Label ?? id).ToList();
         // Every model that can lead now, best first (the lead menu follows it).
         var order = (snapshot["leadOrder"] as JsonArray ?? []).Select(id => S(id)).Where(id => id.Length > 0).ToList();
-        return new TeamView(lead, models) { Providers = providers, LeadBackups = backups, LeadOrder = order };
+        var atLimit = (snapshot["leadBackupsAtLimit"] as JsonArray ?? []).Select(id => S(id)).Where(id => id.Length > 0)
+            .Select(id => models.FirstOrDefault(model => model.Id == id)?.Label ?? id).ToList();
+        return new TeamView(lead, models) { Providers = providers, LeadBackups = backups, LeadOrder = order, LeadAtLimit = atLimit };
     }
 
     // The models that can lead, best first as the ranking Planwharf uses to hand over.

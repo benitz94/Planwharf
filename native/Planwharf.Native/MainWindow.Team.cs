@@ -39,7 +39,9 @@ public sealed partial class MainWindow
             Background = Palette.Background, BorderBrush = Palette.Line, CornerRadius = new CornerRadius(10), Padding = new Thickness(11, 8), FontSize = 15 };
         leadMenu.SelectionChanged += async (_, _) => { if (leadMenu.SelectedIndex >= 0 && leads[leadMenu.SelectedIndex].Id != team.LeadId) await DoAsync(() => api!.SetLeadAsync(projectId!, leads[leadMenu.SelectedIndex].Id, leads[leadMenu.SelectedIndex].Lead), Strings.T("Lead chosen.")); };
         lead.Children.Add(leadMenu);
-        lead.Children.Add(Explain(team.LeadBackups.Count > 0 ? Strings.Format("If the lead runs low on quota, Planwharf hands over to: {0}, in this order.", string.Join(", ", team.LeadBackups)) : Strings.T("No other model can take over as lead now.")));
+        lead.Children.Add(Explain(team.LeadBackups.Count > 0 ? Strings.Format("If the lead runs low on quota, Planwharf hands over to: {0}, in this order.", string.Join(", ", team.LeadBackups))
+            : team.LeadAtLimit.Count > 0 ? Strings.Format("No other model can take over as lead now: {0} reached the quota limit.", string.Join(", ", team.LeadAtLimit))
+            : Strings.T("No other model can take over as lead now.")));
         side.Children.Add(lead);
 
         // Models the AI tools on this computer no longer offer are hidden: they could not work anyway.

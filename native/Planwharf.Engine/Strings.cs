@@ -561,6 +561,7 @@ public static class Strings
         "Lead chosen.",
         "If the lead runs low on quota, Planwharf hands over to: {0}, in this order.",
         "No other model can take over as lead now.",
+        "No other model can take over as lead now: {0} reached the quota limit.",
         "On the team \u00b7 {0}",
         "Build",
         "Verify",

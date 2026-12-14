@@ -433,6 +433,8 @@ public sealed partial class EngineComparisonTests : IAsyncLifetime
         if (node is JsonObject obj)
         {
             obj.Remove("checkOutcomes");
+            // Models that could lead but are at their quota limit: Team names them (native only).
+            obj.Remove("leadBackupsAtLimit");
             // A worker result record (it has a resultId and its evidence kind) also keeps its log and exit files.
             if (obj.ContainsKey("resultId") && obj.ContainsKey("evidenceKind")) { obj.Remove("logPath"); obj.Remove("exitPath"); }
             foreach (var child in obj.Select(pair => pair.Value).ToArray()) WithoutNativeOnlyKeys(child);

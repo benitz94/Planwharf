@@ -1210,6 +1210,20 @@ public sealed partial class Orchestrator
                 .Take(5)
                 .ToArray();
 
+            // Models that could lead but are out of quota now: Team says why nobody can take over.
+            var leadBackupsAtLimit = rosterRows
+                .Where(item =>
+                {
+                    var id = Text(item["id"]);
+                    return !string.IsNullOrEmpty(id) && id != currentLeadId && !leadBackups.Contains(id)
+                        && LeadAllowed(id) && ModelRoles.RoleEligibility(item)["orchestrator"]
+                        && !Truthy(item["creditsNeeded"]) && !Truthy(item["neverUsable"])
+                        && (!LeadUsable(item, plansLive) || CoreIsLowQuota(item))
+                        && OrchestratorTeamModels.CanOrchestrate(WithOrchestratorRole(WithoutQuota(item)));
+                })
+                .Select(item => Text(item["id"]))
+                .ToArray();
+
             var stepOutcomesSummary = global::Planwharf.Engine.StepOutcomes.OutcomesSummary(StepOutcomes());
             var aiUsage = AiUsageView(stepOutcomesSummary);
 
@@ -1222,7 +1236,8 @@ public sealed partial class Orchestrator
                 StepOutcomes = stepOutcomesSummary,
                 AiUsage = aiUsage,
                 LeadOrder = leadOrder,
-                LeadBackups = leadBackups
+                LeadBackups = leadBackups,
+                LeadBackupsAtLimit = leadBackupsAtLimit
             };
         });
     }
@@ -1266,6 +1281,15 @@ public sealed partial class Orchestrator
     {
         var target = TeamFor() ?? Store;
         return !(target["notLead"] as JsonArray ?? []).Any(item => Text(item) == id);
+    }
+
+    // The model as if its quota were fine: a refusal for quota or credits no longer marks it unavailable.
+    JsonObject WithoutQuota(JsonObject model)
+    {
+        var copy = (JsonObject)model.DeepClone();
+        if ((Store["refusals"] as JsonObject)?.ContainsKey(Text(model["id"])) == true) copy["available"] = true;
+        copy.Remove("lowQuota");
+        return copy;
     }
 
     bool LeadUsable(JsonObject model, JsonArray plansLive)
