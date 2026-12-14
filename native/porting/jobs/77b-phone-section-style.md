@@ -58,6 +58,7 @@ The rest of Settings (job 78b), Decisions (job 78c) and the chat's cards (job
 - `native/Planwharf.Native/MainWindow.Settings.cs`
 - `native/Planwharf.Native.Tests/PhoneSectionTests.cs`
 - `docs/design/new-look/sections/phone-before.png` and `phone-after.png`
+- `docs/images/phone-settings.png`, retaken for `docs/PHONE.md`
 - this sheet, `docs/NEXT-WORK.md` and `docs/BUILT-WITH-PLANWHARF.md`
 
 ## Delivery evidence
@@ -68,5 +69,7 @@ Built on the requested branch. On Linux, on 14 December 2026, the `Phone` filter
 the card's right edge; the button row now wraps and the saved pictures are from
 after that fix.
 
-Not done here: `docs/images/phone-settings.png`, the picture in `docs/PHONE.md`,
-still shows the plain look. Owner checks and GitHub Windows/macOS/Linux CI remain.
+Verified independently afterwards on Linux: the `Phone` filter (43 tests) and the
+`LookSection` filter (32 tests) passed again on the committed tree, and
+`docs/images/phone-settings.png`, the picture in `docs/PHONE.md`, was retaken so
+it shows the card. Owner checks and GitHub Windows/macOS/Linux CI remain.
