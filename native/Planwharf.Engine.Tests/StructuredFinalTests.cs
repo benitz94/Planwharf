@@ -37,6 +37,22 @@ public class StructuredFinalTests
         Assert.NotNull(StructuredFinal.ReadFinalResult("claude", "\uFEFF" + success + "\uFEFF"));
     }
 
+    [Fact]
+    public void A_result_event_without_structured_output_uses_the_last_json_block_of_its_text()
+    {
+        // Owner's attempt-132, 14 December 2026: Haiku finished with its result in a ```json block followed by notes;
+        // with no structured_output the step read as "ended without a valid structured result".
+        var text = "Job 77d was already committed.\n\n```json\n{\n  \"resultId\": \"R-attempt-132\",\n  \"status\": \"COMPLETE\",\n  \"summary\": \"verified\"\n}\n```\n\nFor the owner to check:\n- CI.";
+        var line = new JsonObject { ["type"] = "result", ["is_error"] = false, ["subtype"] = "success", ["result"] = text }.ToJsonString();
+        var result = StructuredFinal.ReadFinalResult("claude", "{\"type\":\"system\"}\n" + line + "\n");
+        Assert.Equal("COMPLETE", result!["status"]!.GetValue<string>());
+        Assert.Equal("R-attempt-132", result["resultId"]!.GetValue<string>());
+        // An error result, a block that is not an object, or no block at all still yields nothing.
+        Assert.Null(StructuredFinal.ReadFinalResult("claude", new JsonObject { ["type"] = "result", ["is_error"] = true, ["result"] = text }.ToJsonString()));
+        Assert.Null(StructuredFinal.ReadFinalResult("claude", new JsonObject { ["type"] = "result", ["result"] = "```json\n[1]\n```" }.ToJsonString()));
+        Assert.Null(StructuredFinal.ReadFinalResult("claude", new JsonObject { ["type"] = "result", ["result"] = "Done." }.ToJsonString()));
+    }
+
     [Theory]
     [InlineData("claude", "{\"status\":\"COMPLETE\",\"summary\":\"probe ok\"}")]
     [InlineData("claude", "plain text")]

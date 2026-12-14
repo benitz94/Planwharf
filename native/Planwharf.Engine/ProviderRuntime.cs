@@ -301,6 +301,12 @@ public static class ProviderRuntime
             args.AddRange(["-p", "--model", cli, "--output-format", "stream-json", "--verbose", "--include-partial-messages"]);
             args.AddRange(Claude.ClaudeToolArgs(model["tools"] as JsonObject));
             args.AddRange(["--disallowedTools", "Agent,Task", "--permission-mode", alwaysApprove ? "bypassPermissions" : "dontAsk"]);
+            // Port of provider-runtime.cjs: a Claude worker returns its result as schema-checked final output. Without it
+            // the result stayed in free text, every Claude step read as "ended without a valid structured result"
+            // and the step went from Sonnet to Opus to Haiku and stopped (owner, 14 December 2026).
+            if (!lead && model["apiResultOutputPath"]?.ToString() is { Length: > 0 } && model["apiResultIdentity"] is JsonObject identity
+                && StructuredFinal.SupportsFinalResult(new JsonObject { ["adapter"] = adapter }))
+                args.AddRange(["--json-schema", StructuredFinal.ResultSchema(identity).ToJsonString()]);
             stdin = prompt;
         }
         else if (adapter == "grok")
