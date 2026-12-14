@@ -596,10 +596,15 @@ public sealed partial class MainWindow : Window
                 };
             }
 
-            var line3 = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
-            line3.Children.Add(new TextBlock { Text = whatNowText, Foreground = Palette.Text, FontSize = 14, VerticalAlignment = VerticalAlignment.Center });
-            if (whatNowButton != null) line3.Children.Add(whatNowButton);
-            if (secondButton != null) line3.Children.Add(secondButton);
+            // The sentence wraps and the buttons keep their room inside the card: with two buttons the Push button
+            // stood past the card's edge (owner, 14 December 2026).
+            var line3 = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 10 };
+            line3.Children.Add(new TextBlock { Text = whatNowText, Foreground = Palette.Text, FontSize = 14, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center });
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
+            if (whatNowButton != null) buttons.Children.Add(whatNowButton);
+            if (secondButton != null) buttons.Children.Add(secondButton);
+            Grid.SetColumn(buttons, 1);
+            line3.Children.Add(buttons);
             panel.Children.Add(line3);
             if (decisions.Count > 0) panel.Children.Add(DecisionBox(decisions));
 

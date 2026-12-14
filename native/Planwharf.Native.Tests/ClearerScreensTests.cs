@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
@@ -892,11 +893,18 @@ public class ClearerScreensTests
         {
             window.Show(state);
             window.ShowRepo("weather", "MT-1", JsonNode.Parse("""{ "local": { "exists": true, "git": true, "branch": "main", "uncommitted": 0, "changes": [] }, "comparison": { "ahead": 2 } }""")!);
+            // As on the owner's screen: a side panel open, so the card is narrow.
+            window.Width = 1920; window.Height = 1080;
+            window.OpenSide("team");
             window.UpdateLayout();
             var tell = ButtonNamed(window, "Tell the lead to fix it");
             Assert.NotNull(tell);
             var line = (Panel)tell!.Parent!;
-            Assert.Contains(line.Children.OfType<Button>(), button => Texts(button).Contains("Push 2 commits to GitHub"));
+            var push = Assert.Single(line.Children.OfType<Button>(), button => Texts(button).Contains("Push 2 commits to GitHub"));
+            // Both buttons stay inside the card (owner, 14 December 2026: the Push button stood past its edge).
+            var card = (Control)((Control)line).Parent!;
+            var right = push.TranslatePoint(new Avalonia.Point(push.Bounds.Width, 0), card)!.Value.X;
+            Assert.True(right <= card.Bounds.Width + 0.5, $"Push ends at {right}, card is {card.Bounds.Width} wide");
         }
         finally { window.Close(); }
     }
