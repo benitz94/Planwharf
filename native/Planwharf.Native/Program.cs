@@ -25,6 +25,15 @@ static class Program
             Environment.ExitCode = refused;
             return;
         }
+        // Only one Planwharf on the owner's computer, whoever starts the second one (owner, 14 December 2026:
+        // "a second Planwharf must never open"). The lock is held until this process ends.
+        instanceLock = SingleInstance(InstanceLockPath(), TimeSpan.FromSeconds(3));
+        if (instanceLock is null)
+        {
+            Console.Error.WriteLine("Planwharf is already open on this computer, so a second one does not open.");
+            Environment.ExitCode = 4;
+            return;
+        }
         try { NativeUpdater.CleanStages(NativeUpdater.InstallFolder); }
         catch (IOException) { /* a stage still in use is removed on the next start */ }
         catch (UnauthorizedAccessException) { }
@@ -65,6 +74,26 @@ static class Program
         if (value != "1") return null;
         (errors ?? Console.Error).WriteLine("Planwharf was started from a crew step, so it does not open a window on the owner's screen. Check screens with the headless screenshot tests instead.");
         return 3;
+    }
+
+    static FileStream? instanceLock;
+
+    public static string InstanceLockPath() =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.Create), "Planwharf", "app.lock");
+
+    // The open lock file when this is the only Planwharf; null when another one holds it. A short wait lets a
+    // Planwharf that is closing (an update restart) let go first.
+    public static FileStream? SingleInstance(string path, TimeSpan wait)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var deadline = DateTime.UtcNow + wait;
+        while (true)
+        {
+            try { return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+            catch (IOException) when (DateTime.UtcNow < deadline) { Thread.Sleep(200); }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+        }
     }
 
     public static AppBuilder BuildAvaloniaApp() => AppBuilder.Configure<App>().UsePlatformDetect().WithInterFont().LogToTrace();
