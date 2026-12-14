@@ -905,6 +905,9 @@ public class ClearerScreensTests
             var card = (Control)((Control)line).Parent!;
             var right = push.TranslatePoint(new Avalonia.Point(push.Bounds.Width, 0), card)!.Value.X;
             Assert.True(right <= card.Bounds.Width + 0.5, $"Push ends at {right}, card is {card.Bounds.Width} wide");
+            // Owner, 14 December 2026: the Push button stands out, painted as the main action.
+            Assert.Equal(Palette.ColorOf(Palette.Accent), Palette.ColorOf(push.Background!));
+            if (Environment.GetEnvironmentVariable("PLANWHARF_PUSH_SHOT") is { Length: > 0 } shot) window.CaptureRenderedFrame()!.Save(shot);
         }
         finally { window.Close(); }
     }

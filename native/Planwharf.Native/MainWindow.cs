@@ -570,7 +570,7 @@ public sealed partial class MainWindow : Window
                 whatNowButton = TellLeadToFixButton();
                 // The owner decides: commits waiting to go to GitHub are offered here too, not only inside the fold
                 // (owner, 13 December 2026: "I pushed with the hidden button").
-                if (card.Repo is { Git: true } unmetRepo && unmetRepo.Ahead > 0) secondButton = PushButton(unmetRepo.Ahead, Look.Kind.Small);
+                if (card.Repo is { Git: true } unmetRepo && unmetRepo.Ahead > 0) secondButton = PushButton(unmetRepo.Ahead, Look.Kind.Primary);
             }
             else if (card.Repo is { Git: true } repo && repo.Ahead > 0)
             {
