@@ -244,12 +244,23 @@ static class Look
         return chip;
     }
 
-    // A section of a side panel: a heading with its tile, an explanation, then its content.
-    public static StackPanel Section(string icon, IBrush color, IBrush soft, string title, string? explain = null)
+    // True in the app. Tests set this false before opening a window to photograph the previous
+    // plain sections. Read when the section is built; a section already on screen keeps its look.
+    public static bool SectionCards { get; set; } = true;
+
+    public const double SectionPadding = 16;
+    public const double SectionGap = 16;
+    public const double SectionSpacing = 8;
+    public const double PlainSectionGap = 14;
+    public const double SectionRadius = 14;
+
+    // A section of a side panel: a card, its title, an optional one-line explanation, then its content.
+    public static SectionCard Section(string icon, IBrush color, IBrush soft, string title, string? explain = null)
     {
-        var section = new StackPanel { Spacing = 8, Margin = new Thickness(0, 0, 0, 14), Children = { Head(icon, color, soft, title) } };
-        if (explain != null) section.Children.Add(new TextBlock { Text = explain, Foreground = Palette.Muted, FontSize = 14, TextWrapping = TextWrapping.Wrap });
-        return section;
+        var body = new StackPanel { Spacing = SectionSpacing, Children = { Head(icon, color, soft, title) } };
+        if (!string.IsNullOrEmpty(explain))
+            body.Children.Add(new TextBlock { Text = explain, Foreground = Palette.Muted, FontSize = 14, TextWrapping = TextWrapping.Wrap });
+        return new SectionCard(body, SectionCards);
     }
 
     // A text box as the chat page's fields: dark inside, round corners.
@@ -262,6 +273,41 @@ static class Look
         box.Resources["TextControlBorderBrushFocused"] = Palette.Accent;
         return box;
     }
+}
+
+// The one section style: a card with a title, an optional explanation, and room for the caller to add contents.
+public sealed class SectionCard : Border
+{
+    readonly StackPanel body;
+
+    internal SectionCard(StackPanel body, bool card)
+    {
+        this.body = body;
+        IsCard = card;
+        Child = body;
+        if (card)
+        {
+            Background = Palette.Card;
+            BorderBrush = Palette.Line;
+            BorderThickness = new Thickness(1);
+            CornerRadius = new CornerRadius(Look.SectionRadius);
+            Padding = new Thickness(Look.SectionPadding);
+            Margin = new Thickness(0, 0, 0, Look.SectionGap);
+        }
+        else
+        {
+            Background = Brushes.Transparent;
+            BorderBrush = Brushes.Transparent;
+            BorderThickness = new Thickness(0);
+            Padding = new Thickness(0);
+            Margin = new Thickness(0, 0, 0, Look.PlainSectionGap);
+        }
+    }
+
+    public bool IsCard { get; }
+
+    // What the panel adds under the title. The title and the explanation are already here.
+    public Controls Children => body.Children;
 }
 
 static class ControlExtensions
