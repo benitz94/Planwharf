@@ -45,7 +45,7 @@ public sealed class OrchestratorAskTests
         public List<string> Aborted { get; } = [];
 
         public Harness(IEnumerable<string>? projects = null, FakeLeadAdapter? lead = null,
-            string? selectedProjectId = null, string? goldModelId = null, bool phase2 = true)
+            string? selectedProjectId = null, string? goldModelId = null, bool phase2 = true, JsonArray? models = null, string leadId = "fixture", string? fixedNow = null)
         {
             Dir = Path.Combine(Path.GetTempPath(), "planwharf-ask-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Dir);
@@ -56,10 +56,10 @@ public sealed class OrchestratorAskTests
                 Dir = Dir,
                 Phase2 = phase2,
                 SessionId = "session-ask",
-                Now = () => "2026-01-0" + (++Ticks % 9 + 1) + "T00:00:00.000Z",
+                Now = () => fixedNow ?? "2026-01-0" + (++Ticks % 9 + 1) + "T00:00:00.000Z",
                 ReadPlan = _ => Task.FromResult(Plan()),
                 Attempts = AttemptEngine.Create(Path.Combine(Dir, "attempts")),
-                Models = FixtureModels(),
+                Models = models ?? FixtureModels(),
                 AskModel = lead,
                 AbortAsk = key => Aborted.Add(key ?? ""),
                 InspectFolder = _ => new JsonObject
@@ -71,7 +71,7 @@ public sealed class OrchestratorAskTests
                 }
             });
             // A selectable lead is required before AskModelAsync is invoked.
-            Orchestra.Store["orchestratorId"] = "fixture";
+            Orchestra.Store["orchestratorId"] = leadId;
             // engine/orchestrator.js keeps the selected project and the gold choice in the store.
             if (!string.IsNullOrEmpty(selectedProjectId)) Orchestra.Store["selectedProjectId"] = selectedProjectId;
             if (!string.IsNullOrEmpty(goldModelId)) Orchestra.Store["goldModelId"] = goldModelId;
@@ -113,6 +113,38 @@ public sealed class OrchestratorAskTests
                 ? new OrchestratorLeadQuestions.LeadSpokenResponse(Answer: "ok")
                 : Replies.Dequeue();
         }
+    }
+
+    static JsonObject ClaudeLead(string id, string cli, string label) => new()
+    {
+        ["id"] = id, ["provider"] = "claude", ["cli"] = cli, ["label"] = label,
+        ["enabled"] = true, ["available"] = true, ["cost"] = 1, ["limit"] = 100,
+        ["orchestratorEligible"] = true, ["workerEligible"] = true, ["reviewerEligible"] = true,
+        ["roles"] = new JsonObject { ["orchestrator"] = true, ["worker"] = true, ["reviewer"] = true, ["supervisor"] = false }
+    };
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_lead_that_needs_credits_or_quota_hands_the_chat_reply_to_the_next_lead(bool credits)
+    {
+        var lead = new FakeLeadAdapter();
+        lead.Replies.Enqueue(new OrchestratorLeadQuestions.LeadSpokenResponse(
+            Answer: credits ? "claude CLI failed (provider): Fable 5 requires usage credits. Switch to another model, or manage usage credits." : "claude CLI failed (provider): rate limit reached",
+            Failure: "provider",
+            Diagnostic: new JsonObject { ["code"] = "PROVIDER_USAGE_LIMIT", ["message"] = "PROVIDER_USAGE_LIMIT: claude / claude-fable-5" }));
+        lead.Replies.Enqueue(new OrchestratorLeadQuestions.LeadSpokenResponse(Answer: "Reading NEXT-WORK.md now."));
+        using var world = new Harness(["alpha"], lead,
+            models: new JsonArray(ClaudeLead("fable-5", "claude-fable-5", "Fable 5"), ClaudeLead("opus-5-5", "claude-opus-5-5", "Opus 5.5")),
+            leadId: "fable-5", fixedNow: "2026-12-14T10:00:00.000Z");
+
+        var result = await world.Orchestra.AskAsync("Read docs/NEXT-WORK.md and continue.", "alpha");
+
+        Assert.Equal(2, lead.Calls);
+        Assert.Equal("opus-5-5", Text(lead.Received[1].Model.Data["id"]));
+        Assert.Equal("Reading NEXT-WORK.md now.", Text(result["answer"]));
+        Assert.Equal("opus-5-5", Text(result["orchestratorId"]));
+        Assert.Equal(credits, world.Orchestra.Store["creditsNeeded"]?["fable-5"] is not null);
     }
 
     [Fact]
