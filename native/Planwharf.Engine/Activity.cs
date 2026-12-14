@@ -205,7 +205,7 @@ public static class Activity
         var adapter = context?["adapter"].Str() ?? context?["provider"].Str();
         bool api = adapter == "api";
         bool isLead = context?["lead"].Bool() == true;
-        bool structured = adapter is "antigravity" or "claude" || api || (isLead && adapter is "codex" or "grok");
+        bool structured = adapter is "antigravity" or "claude" or "grok" || api || (isLead && adapter == "codex");
 
         string expectedFormat = structured
             ? (api ? "planwharf-api-bridge" : (adapter is "antigravity" or "claude" ? "stream-json" : (adapter == "codex" ? "json" : "streaming-messages-json")))

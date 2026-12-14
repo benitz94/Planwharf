@@ -315,6 +315,36 @@ public sealed class WorkerResultTests : IDisposable
         Assert.Equal(1, checks["testsObserved"]!.GetValue<int>());
     }
 
+    // The owner's Grok sample (14 December 2026), with the test command in place of "echo ciao".
+    const string GrokStream = """
+{"type":"system","subtype":"init","model":"grok-4.7","cwd":"/home/owner","permissionMode":"bypassPermissions"}
+{"type":"assistant","message":{"id":"msg_0","type":"message","role":"assistant","model":"grok-4.7","content":[{"type":"text","text":"I'll run the tests."},{"type":"tool_use","id":"call-1","name":"run_terminal_command","input":{"command":"dotnet test","description":"Run the tests"}}],"stop_reason":"tool_use"}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call-1","content":"{\"type\":\"Bash\",\"output\":[111,107,10],\"output_for_prompt\":\"exit: 0\\nPassed!\\n\",\"exit_code\":0,\"command\":\"dotnet test\",\"truncated\":false,\"signal\":null,\"timed_out\":false,\"current_dir\":\"/home/owner\"}","is_error":false}]}}
+{"type":"result","subtype":"success","is_error":false,"num_turns":2,"result":"Tests pass."}
+""";
+
+    [Fact]
+    public void A_grok_worker_stream_records_the_observed_exit_of_its_commands()
+    {
+        var technical = ActivityEvidence.TechnicalEvidence(GrokStream, new JsonObject { ["adapter"] = "grok" });
+        var entry = Assert.Single(technical["entries"]!.AsArray())!.AsObject();
+        Assert.Equal("dotnet test", entry["command"]!.GetValue<string>());
+        Assert.Equal(0, entry["exitCode"]!.GetValue<int>());
+        Assert.Equal("observed", entry["provenance"]!.GetValue<string>());
+        Assert.Equal("passed", Outcome(WorkerResult.ClassifyChecks(Claiming("PASSED", "all green"), 0, technical)));
+
+        // A big file write and a long test output on single lines do not push the command out of the evidence.
+        var lines = GrokStream.Split('\n').ToList();
+        var bigWrite = new JsonObject { ["type"] = "assistant", ["message"] = new JsonObject { ["content"] = new JsonArray(new JsonObject
+            { ["type"] = "tool_use", ["name"] = "write", ["input"] = new JsonObject { ["content"] = new string('x', 200_000) } }) } }.ToJsonString();
+        var longResult = lines[2].Replace("Passed!", new string('.', 50_000) + "Passed!");
+        var noisy = string.Join("\n", [lines[0], lines[1], longResult, bigWrite, lines[3]]);
+        var compact = ActivityEvidence.TechnicalEvidence(noisy, new JsonObject { ["adapter"] = "grok" });
+        var kept = Assert.Single(compact["entries"]!.AsArray())!.AsObject();
+        Assert.Equal(0, kept["exitCode"]!.GetValue<int>());
+        Assert.EndsWith("Passed!\n", kept["output"]!.GetValue<string>());
+    }
+
     [Theory]
     [InlineData("NOT_RUN", "dotnet missing", "did not run")]
     [InlineData("PASSED", "bash: dotnet: command not found", "did not run")]

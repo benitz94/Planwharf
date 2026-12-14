@@ -312,7 +312,7 @@ public static class ProviderRuntime
         else if (adapter == "grok")
         {
             args.AddRange(["--cwd", folder, "-m", cli, "--no-subagents", "--max-turns", lead ? "8" : "500",
-                "--permission-mode", alwaysApprove ? "bypassPermissions" : "dontAsk", "--output-format", lead ? "streaming-messages-json" : "plain"]);
+                "--permission-mode", alwaysApprove ? "bypassPermissions" : "dontAsk", "--output-format", "streaming-messages-json"]);
             if (alwaysApprove) args.Add("--always-approve");
             if (lead) args.Add("--include-partial-messages");
 
