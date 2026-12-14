@@ -1300,29 +1300,21 @@ public sealed partial class MainWindow : Window
             }
         });
 
-        side.Children.Add(SettingsHead(Strings.Format("{0} ({1})", Strings.T("Open"), inbox.OpenCount)));
+        // The open group is one section card. Each decision stays its own card inside it.
+        var open = Look.Section("check", Palette.Warn, Palette.WarnSoft, Strings.Format("{0} ({1})", Strings.T("Open"), inbox.OpenCount));
         if (inbox.Open.Count == 0)
-        {
-            side.Children.Add(Line(Strings.T("No decisions waiting"), Palette.Muted, 14));
-        }
+            open.Children.Add(Line(Strings.T("No decisions waiting"), Palette.Muted, 14));
         else
-        {
-            foreach (var dec in inbox.Open)
-            {
-                side.Children.Add(OpenDecisionCard(dec));
-            }
-        }
+            foreach (var dec in inbox.Open) open.Children.Add(OpenDecisionCard(dec));
+        side.Children.Add(open);
 
         if (inbox.Answered.Count > 0)
         {
-            var answeredPanel = new StackPanel { Spacing = 8 };
-            foreach (var dec in inbox.Answered)
-            {
-                answeredPanel.Children.Add(AnsweredDecisionCard(dec));
-            }
-            var fold = Fold(Strings.Format("{0} ({1})", Strings.T("Answered decisions"), inbox.Answered.Count), answeredPanel);
-            fold.IsExpanded = true;
-            side.Children.Add(fold);
+            // The answered group is the same kind of card. The list stays open, as the old fold did
+            // when the panel was drawn. Each answered decision stays its own card inside the group.
+            var answered = Look.Section("check", Palette.Muted, Palette.Surface2, Strings.Format("{0} ({1})", Strings.T("Answered decisions"), inbox.Answered.Count));
+            foreach (var dec in inbox.Answered) answered.Children.Add(AnsweredDecisionCard(dec));
+            side.Children.Add(answered);
         }
     }
 
