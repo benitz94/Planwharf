@@ -147,19 +147,23 @@ public class ClearerScreensTests
     [InlineData(false)] // Light theme
     public void Theme_contrast_meets_accessibility_minimums(bool dark)
     {
-        Palette.Apply(dark, null);
-        var text = Palette.ColorOf(Palette.Text);
-        var muted = Palette.ColorOf(Palette.Muted);
-        var card = Palette.ColorOf(Palette.Card);
-        var bg = Palette.ColorOf(Palette.Background);
+        try
+        {
+            Palette.Apply(dark, null);
+            var text = Palette.ColorOf(Palette.Text);
+            var muted = Palette.ColorOf(Palette.Muted);
+            var card = Palette.ColorOf(Palette.Card);
+            var bg = Palette.ColorOf(Palette.Background);
 
-        // Body text against card and background >= 4.5:1
-        Assert.True(ContrastRatio(text, card) >= 4.5, $"Text against Card contrast ratio in {(dark ? "dark" : "light")} theme must be >= 4.5");
-        Assert.True(ContrastRatio(text, bg) >= 4.5, $"Text against Background contrast ratio in {(dark ? "dark" : "light")} theme must be >= 4.5");
+            // Body text against card and background >= 4.5:1
+            Assert.True(ContrastRatio(text, card) >= 4.5, $"Text against Card contrast ratio in {(dark ? "dark" : "light")} theme must be >= 4.5");
+            Assert.True(ContrastRatio(text, bg) >= 4.5, $"Text against Background contrast ratio in {(dark ? "dark" : "light")} theme must be >= 4.5");
 
-        // Secondary / muted text contrast >= 4.5:1
-        Assert.True(ContrastRatio(muted, card) >= 4.5, $"Muted against Card contrast ratio in {(dark ? "dark" : "light")} theme must be >= 4.5");
-        Assert.True(ContrastRatio(muted, bg) >= 4.5, $"Muted against Background contrast ratio in {(dark ? "dark" : "light")} theme must be >= 4.5");
+            // Secondary / muted text contrast >= 4.5:1
+            Assert.True(ContrastRatio(muted, card) >= 4.5, $"Muted against Card contrast ratio in {(dark ? "dark" : "light")} theme must be >= 4.5");
+            Assert.True(ContrastRatio(muted, bg) >= 4.5, $"Muted against Background contrast ratio in {(dark ? "dark" : "light")} theme must be >= 4.5");
+        }
+        finally { Palette.Apply(true, null); }
     }
 
     [Fact]

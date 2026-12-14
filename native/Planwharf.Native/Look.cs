@@ -258,7 +258,7 @@ static class Look
     public static SectionCard Section(string icon, IBrush color, IBrush soft, string title, string? explain = null)
     {
         var body = new StackPanel { Spacing = SectionSpacing, Children = { Head(icon, color, soft, title) } };
-        if (!string.IsNullOrEmpty(explain))
+        if (!string.IsNullOrWhiteSpace(explain))
             body.Children.Add(new TextBlock { Text = explain, Foreground = Palette.Muted, FontSize = 14, TextWrapping = TextWrapping.Wrap });
         return new SectionCard(body, SectionCards);
     }

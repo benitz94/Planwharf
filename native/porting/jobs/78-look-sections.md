@@ -33,8 +33,10 @@ previous part is merged, so they pick up the card.
   the card is the edge; the gap is the space between edges.
 - The title is the existing heading (icon tile plus bold text).
 - The explanation is optional. It is one sentence in one text block, in muted
-  text, and it wraps when the panel is narrow. An empty explanation is the
-  same as none. It is not a second heading and not a second paragraph.
+  text, and it wraps when the panel is narrow. An empty explanation, including
+  one that is only spaces or line breaks, is the same as none. A sentence with
+  spaces around it keeps those spaces. It is not a second heading and not a
+  second paragraph.
 - Callers still add the section's contents with `Children.Add`. Those contents
   do not change.
 
