@@ -169,6 +169,22 @@ public sealed partial class Orchestrator
                         GrillKind: route.GrillKind);
                     var spoken = await _options.AskModel.AskModelAsync(invocation, cancellationToken).ConfigureAwait(false);
                     if (!AskCurrent(token)) return await AskFinishCancelledAsync(chatKey).ConfigureAwait(false);
+                    // A lead that needs usage credits or is out of quota hands the reply to the next lead.
+                    var triedLeads = new HashSet<string>(StringComparer.Ordinal) { Text(lead["id"]) };
+                    while (AskLeadRefused(spoken) is { } refusal && triedLeads.Count <= 5)
+                    {
+                        CoreOnRefusal(Text(lead["id"]), refusal);
+                        var next = LeadModel();
+                        if (next is null || !triedLeads.Add(Text(next["id"]))) break;
+                        if (!string.IsNullOrEmpty(contextProjectId))
+                            Note(contextProjectId, $"Planwharf switched the lead: {Text(lead["label"])} → {Text(next["label"])}. Why: {Text(lead["label"])} "
+                            + (CreditsNeededPattern.IsMatch(refusal) ? "needs usage credits." : "is out of quota."));
+                        lead = next;
+                        invokedLead = next;
+                        _thinkingByKey[chatKey]["lead"] = Text(next["label"]);
+                        spoken = await _options.AskModel.AskModelAsync(invocation with { Model = new OrchestratorLeadQuestions.Model(next) }, cancellationToken).ConfigureAwait(false);
+                        if (!AskCurrent(token)) return await AskFinishCancelledAsync(chatKey).ConfigureAwait(false);
+                    }
 
                     thinking = string.IsNullOrEmpty(spoken.Thinking) ? null : spoken.Thinking;
                     ms = spoken.Ms ?? (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - started);
@@ -384,6 +400,17 @@ public sealed partial class Orchestrator
     // ---------------------------------------------------------------------------------------------
     // Helpers private to this part. An "Ask" prefix keeps them distinct from the core's members.
     // ---------------------------------------------------------------------------------------------
+
+    // The refusal text when the lead's reply failed because it needs usage credits or is out of quota.
+    static string? AskLeadRefused(OrchestratorLeadQuestions.LeadSpokenResponse spoken)
+    {
+        if (string.IsNullOrEmpty(spoken.Failure)) return null;
+        var text = !string.IsNullOrEmpty(spoken.Answer) ? spoken.Answer! : spoken.Error ?? "";
+        if (CreditsNeededPattern.IsMatch(text)) return text;
+        if (Text(spoken.Diagnostic?["code"]) == "PROVIDER_USAGE_LIMIT")
+            return Text(spoken.Diagnostic?["message"]) is { Length: > 0 } message ? message : text.Length > 0 ? text : "quota limit";
+        return null;
+    }
 
     static JsonObject AskFail(string reason) => new() { ["ok"] = false, ["reason"] = reason };
 

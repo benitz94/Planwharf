@@ -622,12 +622,12 @@ public class OrchestratorTeamModelsTests
     }
 
     [Fact]
-    public void SelectLeadCrossProviderFallbackOnActiveLeadRefusal()
+    public void SelectLeadHandsOverOnActiveLeadRefusal()
     {
-        // Setup: Active lead 'lead1' from provider 'codex' is refused.
-        // Another model 'peer' from same provider 'codex' is also low quota, so LeadRanking finds no eligible candidate.
+        // Setup: Active lead 'lead1' from provider 'codex' is refused, which marks it unavailable.
+        // Another model 'peer' from same provider 'codex' is low quota, so the ranking skips it.
         // A model 'alt' from provider 'grok' is eligible.
-        // SelectLead should fall back across providers to 'alt' and record fallbackFrom: 'lead1'.
+        // SelectLead hands the lead over to 'alt': the refusal itself must not keep the refused lead.
         var models = Arr("""
         [
             {"id":"lead1","label":"Lead 1","provider":"codex","cli":"gpt-6","enabled":true,"available":true},
@@ -655,7 +655,31 @@ public class OrchestratorTeamModelsTests
         var lead = OrchestratorTeamModels.SelectLead(context);
         Assert.NotNull(lead);
         Assert.Equal("alt", lead!["id"]!.GetValue<string>());
-        Assert.Equal("lead1", lead["fallbackFrom"]!.GetValue<string>());
+        Assert.Equal("alt", store["orchestratorId"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void SelectLeadHandsOverToTheSameCompanyWhenTheLeadNeedsCredits()
+    {
+        // The owner's case: every lead is a Claude model and Fable 5 needs usage credits.
+        var models = Arr("""
+        [
+            {"id":"fable5","label":"Fable 5","provider":"claude","cli":"claude-fable-5","enabled":true,"available":true},
+            {"id":"opus","label":"Opus 5.5","provider":"claude","cli":"claude-opus-5-5","enabled":true,"available":true}
+        ]
+        """);
+        var store = Obj("""
+        {
+            "orchestratorId": "fable5",
+            "creditsNeeded": { "fable5": { "at": "2026-01-02T11:00:00Z" } }
+        }
+        """);
+
+        var lead = OrchestratorTeamModels.SelectLead(Context(models, store));
+
+        Assert.NotNull(lead);
+        Assert.Equal("opus", lead!["id"]!.GetValue<string>());
+        Assert.Equal("opus", store["orchestratorId"]!.GetValue<string>());
     }
 
     [Fact]

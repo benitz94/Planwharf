@@ -424,7 +424,7 @@ public static class OrchestratorTeamModels
     {
         var candidate = Copy(model);
         candidate["roles"] = Merge(model["roles"] as JsonObject, new JsonObject { ["orchestrator"] = true });
-        return LeadAllowed(context, S(model["id"])) && ModelRoles.RoleEligibility(model)["orchestrator"]
+        return LeadAllowed(context, S(model["id"])) && !T(model["creditsNeeded"]) && ModelRoles.RoleEligibility(model)["orchestrator"]
             && CanOrchestrate(candidate) && !T(ModelPolicy.UsagePolicy(model, context.PlansLive)["blocked"])
             && !Exhausted(context.PlansLive, Pool(model)) && Refused(context, S(model["id"]), Now(context)) is null;
     }
@@ -482,7 +482,9 @@ public static class OrchestratorTeamModels
         if (picked is null) return null;
         var policy = ModelPolicy.UsagePolicy(picked, context.PlansLive);
         var refusal = Refused(context, id, Now(context));
-        var outOfQuota = !False(picked["available"]) && (Low(context, picked) || Exhausted(context.PlansLive, Pool(picked)) || S(policy["state"]) == "limit" || refusal is not null);
+        // A refusal (credits or quota) itself marks the lead unavailable, so it hands over whatever its availability says.
+        var outOfQuota = refusal is not null || T(picked["creditsNeeded"])
+            || (!False(picked["available"]) && (Low(context, picked) || Exhausted(context.PlansLive, Pool(picked)) || S(policy["state"]) == "limit"));
         if (outOfQuota)
         {
             var next = Rows(LeadRanking(Array(Rows(list).Where(item => S(item["id"]) != id && LeadUsable(context, item) && !Low(context, item))), context.PlansLive)).FirstOrDefault();
@@ -490,7 +492,7 @@ public static class OrchestratorTeamModels
             {
                 var left = ModelPolicy.QuotaLeft(picked, context.PlansLive);
                 var label = S(Or(picked["label"], picked["id"]));
-                var why = refusal is not null ? $"{label} refused the work (credits or quota)." : left is not null
+                var why = T(picked["creditsNeeded"]) ? $"{label} needs usage credits." : refusal is not null ? $"{label} refused the work (credits or quota)." : left is not null
                     ? FormattableString.Invariant($"quota of {label} is at {left}% (switch at {LimitText(context, picked)}).") : $"{label} cannot lead now.";
                 SwitchLead(context, picked, next, why);
                 return next;
