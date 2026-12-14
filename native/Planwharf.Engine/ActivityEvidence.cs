@@ -10,6 +10,53 @@ namespace Planwharf.Engine;
 // Optional Technical view only. Never infer an operation or validated outcome.
 public static class ActivityEvidence
 {
+    // The command result inside a Grok tool_result row, or null when the row is not one.
+    static JsonObject? GrokCommandResult(JsonObject row)
+    {
+        if (TryString(row["type"]) != "user" || (row["message"] as JsonObject)?["content"] is not JsonArray content) return null;
+        foreach (var part in content.OfType<JsonObject>())
+        {
+            if (TryString(part["type"]) != "tool_result") continue;
+            var text = TryString(part["content"])
+                ?? (part["content"] as JsonArray)?.OfType<JsonObject>().Select(block => TryString(block["text"])).FirstOrDefault(value => value is not null);
+            if (string.IsNullOrEmpty(text)) continue;
+            try
+            {
+                if (JsonNode.Parse(text) is JsonObject result && result.ContainsKey("exit_code") && result.ContainsKey("command")) return result;
+            }
+            catch (JsonException) { }
+        }
+        return null;
+    }
+
+    static string CompactGrok(string? log)
+    {
+        var kept = new List<string>();
+        foreach (var line in (log ?? "").Split('\n'))
+        {
+            if (!line.Contains("\"tool_result\"", StringComparison.Ordinal)) continue;
+            JsonObject? row;
+            try { row = JsonNode.Parse(line) as JsonObject; }
+            catch (JsonException) { continue; }
+            if (row is null || GrokCommandResult(row) is not { } ran) continue;
+            var output = TryString(ran["output_for_prompt"]) ?? "";
+            if (output.Length > 4000) output = output[^4000..];
+            var compact = new JsonObject
+            {
+                ["command"] = TryString(ran["command"]),
+                ["exit_code"] = ran["exit_code"]?.DeepClone(),
+                ["timed_out"] = ran["timed_out"]?.DeepClone(),
+                ["output_for_prompt"] = output
+            };
+            kept.Add(new JsonObject
+            {
+                ["type"] = "user",
+                ["message"] = new JsonObject { ["content"] = new JsonArray(new JsonObject { ["type"] = "tool_result", ["content"] = compact.ToJsonString() }) }
+            }.ToJsonString());
+        }
+        return string.Join("\n", kept);
+    }
+
     public static class LIMITS
     {
         public const int TailBytes = 32768;
@@ -173,6 +220,10 @@ public static class ActivityEvidence
         string[] knownAdapters = ["codex", "api", "antigravity", "grok", "claude"];
         var known = adapter is not null && knownAdapters.Contains(adapter);
         if (!known) Warn(Strings.T("Adapter identity is unknown; protocol excerpts are not verified provider evidence."));
+
+        // A Grok log holds whole files and test output on single lines, so the bounded tail would lose the commands.
+        // Only its command results are evidence: keep those, compact, before the tail is cut.
+        if (adapter == "grok") tail = CompactGrok(tail);
 
         var rawBytes = Encoding.UTF8.GetBytes(tail ?? "");
         if (rawBytes.Length > LIMITS.TailBytes)
@@ -379,6 +430,23 @@ public static class ActivityEvidence
                 }
 
                 Warn(Strings.T("Claude Code excerpts contain retained tool metadata only; detailed output is not verified."));
+            }
+            else if (adapter == "grok" && GrokCommandResult(row) is { } ran)
+            {
+                // Grok's streaming-messages-json returns each terminal command's result, with its exit code, as a
+                // tool_result whose content is a JSON object (owner's sample, 14 December 2026).
+                entry = new JsonObject
+                {
+                    ["protocol"] = "message-events",
+                    ["provenance"] = "observed",
+                    ["eventType"] = Field(rowType, 80),
+                    ["tool"] = "run_terminal_command"
+                };
+                if (TryString(ran["command"]) is { } ranCommand) entry["command"] = Field(ranCommand, LIMITS.CommandBytes);
+                if (TryString(ran["output_for_prompt"]) is { } ranOutput) entry["output"] = Field(ranOutput);
+                if (ran.TryGetPropertyValue("exit_code", out var ranCode) && TryJsInteger(ranCode, out var ranNumber))
+                    entry["exitCode"] = JsonInteger(ranNumber);
+                if (ran["timed_out"] is JsonValue timedOut && timedOut.TryGetValue<bool>(out var late) && late) entry["timedOut"] = true;
             }
             else
             {
