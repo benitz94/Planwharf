@@ -106,6 +106,11 @@ public class ProviderRuntimeTests
         Assert.NotNull(spec.PromptFile);
         Assert.True(File.Exists(spec.PromptFile));
         Assert.Equal("hello grok", File.ReadAllText(spec.PromptFile));
+        Assert.Contains("streaming-messages-json", spec.Args);
+
+        // A lead has no turn limit (owner, 14 December 2026).
+        var lead = ProviderRuntime.LaunchSpec(model, "C:\\work", "hello lead", lead: true);
+        Assert.DoesNotContain("--max-turns", lead.Args);
     }
 
     [Fact]

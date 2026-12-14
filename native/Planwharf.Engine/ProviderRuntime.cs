@@ -311,8 +311,11 @@ public static class ProviderRuntime
         }
         else if (adapter == "grok")
         {
-            args.AddRange(["--cwd", folder, "-m", cli, "--no-subagents", "--max-turns", lead ? "8" : "500",
-                "--permission-mode", alwaysApprove ? "bypassPermissions" : "dontAsk", "--output-format", "streaming-messages-json"]);
+            // A lead has no turn limit, as a Claude lead: with 8 turns a Grok lead spent them all reading the plan and git
+            // and failed before it answered (owner, 14 December 2026: "remove the limit").
+            args.AddRange(["--cwd", folder, "-m", cli, "--no-subagents"]);
+            if (!lead) args.AddRange(["--max-turns", "500"]);
+            args.AddRange(["--permission-mode", alwaysApprove ? "bypassPermissions" : "dontAsk", "--output-format", "streaming-messages-json"]);
             if (alwaysApprove) args.Add("--always-approve");
             if (lead) args.Add("--include-partial-messages");
 

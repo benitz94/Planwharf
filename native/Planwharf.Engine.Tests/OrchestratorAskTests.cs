@@ -148,6 +148,29 @@ public sealed class OrchestratorAskTests
     }
 
     [Fact]
+    public async Task A_lead_whose_turn_fails_twice_lets_the_next_lead_answer_and_stays_the_lead()
+    {
+        var lead = new FakeLeadAdapter();
+        var failed = new OrchestratorLeadQuestions.LeadSpokenResponse(
+            Answer: "grok CLI failed (provider): Provider reported a failed turn (error_max_turns).", Failure: "provider",
+            Diagnostic: new JsonObject { ["code"] = "PROVIDER_EXECUTION_FAILED" });
+        lead.Replies.Enqueue(failed);
+        lead.Replies.Enqueue(failed);
+        lead.Replies.Enqueue(new OrchestratorLeadQuestions.LeadSpokenResponse(Answer: "Reading NEXT-WORK.md now."));
+        using var world = new Harness(["alpha"], lead,
+            models: new JsonArray(ClaudeLead("fable-5", "claude-fable-5", "Fable 5"), ClaudeLead("opus-5-5", "claude-opus-5-5", "Opus 5.5")),
+            leadId: "fable-5", fixedNow: "2026-12-14T10:00:00.000Z");
+
+        var result = await world.Orchestra.AskAsync("Read docs/NEXT-WORK.md and continue.", "alpha");
+
+        Assert.Equal(3, lead.Calls);
+        Assert.Equal("fable-5", Text(lead.Received[1].Model.Data["id"]));
+        Assert.Equal("opus-5-5", Text(lead.Received[2].Model.Data["id"]));
+        Assert.Equal("Reading NEXT-WORK.md now.", Text(result["answer"]));
+        Assert.Equal("fable-5", Text(world.Orchestra.LeadModel()?["id"]));
+    }
+
+    [Fact]
     public async Task Question_with_no_lead_adapter_falls_back_to_the_deterministic_answer()
     {
         using var world = new Harness(["alpha"]);
