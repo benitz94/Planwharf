@@ -166,7 +166,9 @@ public static class ApiAgent
         var anthropic = Text(config["apiProtocol"]) == "anthropic";
         var messages = new JsonArray((JsonNode)new JsonObject { ["role"] = "user", ["content"] = prompt });
         double inputTotal = 0, outputTotal = 0, cachedTotal = 0; var observed = false;
-        for (var turn = 0; turn < Number(config["maxTurns"]); turn++)
+        // A lead has no turn limit, as every lead (owner, 14 December 2026); maxTurns bounds workers only.
+        var maxTurns = lead ? double.MaxValue : Number(config["maxTurns"]);
+        for (var turn = 0; turn < maxTurns; turn++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var body = new JsonObject { ["model"] = model, ["messages"] = Copy(messages), ["max_tokens"] = Copy(config["maxOutputTokens"]), ["stream"] = false };

@@ -158,6 +158,18 @@ public sealed class ApiAgentTests : IDisposable
         await Assert.ThrowsAsync<ObjectDisposedException>(() => response!.Content.ReadAsStringAsync());
     }
     [Fact]
+    public async Task A_lead_has_no_turn_limit()
+    {
+        var job = Job(); job["config"]!["maxTurns"] = 1; job["lead"] = true;
+        var calls = 0;
+        var deps = new ApiAgent.Dependencies { Folder = root, Http = (_, _) => Task.FromResult(++calls < 4
+            ? Reply("""{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"a","function":{"name":"list_files","arguments":"{}"}}]}}]}""")
+            : Reply("""{"choices":[{"message":{"role":"assistant","content":"done"}}]}""")) };
+        var result = await ApiAgent.RunAgentAsync(job, deps);
+        Assert.Equal(4, calls);
+        Assert.Contains("done", result.ToJsonString());
+    }
+    [Fact]
     public async Task Unsafe_usage_is_ignored_and_http_cancellation_propagates()
     {
         var deps = new ApiAgent.Dependencies { Folder = root, Http = (_, _) => Task.FromResult(Reply("""{"usage":{"prompt_tokens":9007199254740992,"completion_tokens":1},"choices":[{"message":{"role":"assistant","content":"ok"}}]}""")) };
