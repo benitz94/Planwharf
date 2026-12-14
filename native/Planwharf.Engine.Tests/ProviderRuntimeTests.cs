@@ -154,4 +154,22 @@ public class ProviderRuntimeTests
             ProviderRuntime.LaunchSpec(claudeModel, "C:\\work", "prompt", lead: false));
         Assert.Contains("PERMISSION_NEEDED", exClaude.Message);
     }
+    [Fact]
+    public void A_claude_worker_gets_the_result_schema_and_a_lead_does_not()
+    {
+        // Port of provider-runtime.cjs (--json-schema): without it Claude workers' results stayed in free text.
+        var model = new JsonObject
+        {
+            ["providerId"] = "claude", ["adapter"] = "claude", ["cli"] = "claude-haiku-5-5", ["alwaysApprove"] = true,
+            ["apiResultOutputPath"] = "/tmp/attempt.json",
+            ["apiResultIdentity"] = new JsonObject { ["resultId"] = "R-1", ["attemptId"] = "attempt-1", ["subTaskId"] = "s", ["megaTaskId"] = "m" }
+        };
+        var worker = ProviderRuntime.LaunchSpec(model, Path.GetTempPath(), "prompt", lead: false);
+        var at = worker.Args.ToList().IndexOf("--json-schema");
+        Assert.True(at >= 0, string.Join(" ", worker.Args));
+        var schema = JsonNode.Parse(worker.Args[at + 1])!;
+        Assert.Contains("R-1", schema.ToJsonString());
+        var lead = ProviderRuntime.LaunchSpec(model, Path.GetTempPath(), "prompt", lead: true);
+        Assert.DoesNotContain("--json-schema", lead.Args);
+    }
 }

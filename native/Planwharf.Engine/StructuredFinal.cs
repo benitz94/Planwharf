@@ -68,7 +68,21 @@ public static class StructuredFinal
             try { item = JsonNode.Parse(line.TrimEnd('\r')); }
             catch (System.Text.Json.JsonException) { continue; }
             if (String(Field(item, "type")) == "result")
-                return Truthy(Field(item, "is_error")) ? null : Field(item, "structured_output")?.DeepClone();
+                return Truthy(Field(item, "is_error")) ? null : Field(item, "structured_output")?.DeepClone() ?? FencedResult(String(Field(item, "result")));
+        }
+        return null;
+    }
+
+    // When Claude Code gives no structured_output, the worker's last ```json block in its final text is the result, if
+    // it is an object. The runner still validates it (identity, files, tests) like any result file.
+    static JsonNode? FencedResult(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return null;
+        var blocks = System.Text.RegularExpressions.Regex.Matches(text, "```json[ \t]*\r?\n(.*?)\r?\n```", System.Text.RegularExpressions.RegexOptions.Singleline);
+        for (var i = blocks.Count - 1; i >= 0; i--)
+        {
+            try { if (JsonNode.Parse(blocks[i].Groups[1].Value) is JsonObject found) return found; }
+            catch (JsonException) { }
         }
         return null;
     }
