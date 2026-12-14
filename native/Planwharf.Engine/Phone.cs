@@ -51,11 +51,21 @@ public static class Phone
     {
         var part = Items(project?["dispatch"]).FirstOrDefault(p => S(p["recordedSubTaskStatus"]) == "RUNNING" || B(p["alive"]));
         if (part is null) return null;
-        return new() { ["role"] = Regex.IsMatch(S(part["slice"] ?? part["title"]), "verify", RegexOptions.IgnoreCase) ? "Verify" : "Build", ["model"] = S(part["label"] ?? part["modelId"]), ["attempt"] = S(part["attemptId"]) };
+        return new()
+        {
+            ["subTaskId"] = S(part["subTaskId"]).Trim(),
+            ["role"] = Regex.IsMatch(S(part["slice"] ?? part["title"]), "verify", RegexOptions.IgnoreCase) ? "Verify" : "Build",
+            ["model"] = S(part["label"] ?? part["modelId"]),
+            ["attempt"] = S(part["attemptId"])
+        };
     }
     public static string? AlertForStep(JsonNode? previous, JsonNode? current)
     {
         if (previous is null || current is null) return null;
+        var previousSubTask = S(previous["subTaskId"]).Trim();
+        var currentSubTask = S(current["subTaskId"]).Trim();
+        if (previousSubTask.Length == 0 || currentSubTask.Length == 0) return null;
+        if (previousSubTask != currentSubTask) return "handover";
         if (S(previous["role"]) != "Verify" && S(current["role"]) == "Verify") return "verify";
         if (B(previous["model"]) && B(current["model"]) && S(previous["model"]) != S(current["model"])) return "switched";
         return B(previous["attempt"]) && B(current["attempt"]) && S(previous["attempt"]) != S(current["attempt"]) ? "restarted" : null;
@@ -93,7 +103,7 @@ public static class Phone
         var m = R(S(mode).Trim().ToLowerInvariant().Replace('_', '-'), @"\s+", " ");
         return m switch { "safe" or "sicura" or "sicuro" => lang == "it" ? "Sicura" : "Safe", "ultra-safe" or "ultra safe" or "ultrasafe" or "ultra sicura" or "ultra sicuro" => lang == "it" ? "Ultra sicura" : "Ultra safe", _ => lang == "it" ? "Normale" : "Normal" };
     }
-    internal static readonly HashSet<string> AlertTypes = ["done", "failed", "needs_owner", "stopped", "started", "resumed", "blocked", "verify", "switched", "lead", "restarted", "updated"];
+    internal static readonly HashSet<string> AlertTypes = ["done", "failed", "needs_owner", "stopped", "started", "resumed", "blocked", "verify", "handover", "switched", "lead", "restarted", "updated"];
     public static string FormatAlertMessage(JsonObject input)
     {
         var lang = PhoneVoice.LanguageOrDefault(S(input["language"])); var it = lang == "it"; var type = S(input["type"]);
@@ -108,9 +118,10 @@ public static class Phone
             if (B(time["sure"])) estimate += " · " + S(time["sure"]);
             msg += $"\n{(it ? "Stima" : "Estimate")}: {estimate}";
         }
-        if (B(input["detail"])) msg += "\n" + SanitizeText(S(input["detail"]));
+        var detailText = B(input["detail"]) ? SanitizeText(S(input["detail"])) : "";
+        if (detailText != "") msg += "\n" + detailText;
         var plain = PhoneVoice.PlainAlert(lang, known ? type : "updated");
-        if (plain != "") msg += "\n" + plain;
+        if (plain != "" && plain != detailText) msg += "\n" + plain;
         return msg + $"\n{(it ? "Risparmio" : "Saving")}: {Saving(input["savingMode"], lang)}";
     }
     static readonly JsonObject Voice = JsonNode.Parse("""
@@ -154,6 +165,10 @@ public static class Phone
       "verify": [
         "🔭 A second pair of eyes is checking the work.",
         "🦜 Another model is inspecting every plank."
+      ],
+      "handover": [
+        "🏃 Passing the baton!",
+        "🦜 The next step is taking over."
       ],
       "switched": [
         "🔁 Change of watch!",
@@ -212,6 +227,10 @@ public static class Phone
       "verify": [
         "🔭 Un secondo paio d'occhi controlla il lavoro.",
         "🦜 Un altro modello ispeziona ogni asse."
+      ],
+      "handover": [
+        "🏃 Passaggio di consegne!",
+        "🦜 Il passo successivo prende il lavoro."
       ],
       "switched": [
         "🔁 Cambio della guardia!",
@@ -841,6 +860,8 @@ public sealed class PhoneNotifier
         var fresh = Phone.LoadPhoneSettings(_storeDir, _random);
         var isIt = PhoneVoice.LanguageOrDefault(Phone.S(fresh["language"])) == "it";
         var detail = Phone.S(input["detail"]);
+        if (Phone.S(input["type"]) == "restarted" && isIt)
+            detail = PhoneVoice.PlainAlert("it", "restarted");
         var breaks = Phone.B(input["breaks"]);
         if (breaks && !detail.Contains("break") && !detail.Contains("rompere"))
         {
@@ -949,6 +970,12 @@ public sealed class PhoneNotifier
         };
     }
 
+    private void RememberStep(string projectId, JsonObject? step)
+    {
+        if (step is null || string.IsNullOrWhiteSpace(Phone.S(step["subTaskId"]))) return;
+        _stepStates[projectId] = step;
+    }
+
     public async Task CheckTransitionsAsync()
     {
         await _transitionGate.WaitAsync();
@@ -998,6 +1025,7 @@ public sealed class PhoneNotifier
 
             if (prev == null)
             {
+                RememberStep(id, Phone.RunningStep(p));
                 if (!string.IsNullOrEmpty(splitKey))
                     _splitAlerts[id] = (splitKey, splitText);
                 continue; // First observation establishes baseline
@@ -1005,7 +1033,7 @@ public sealed class PhoneNotifier
 
             var step = Phone.RunningStep(p);
             _stepStates.TryGetValue(id, out var prevStep);
-            _stepStates[id] = step;
+            RememberStep(id, step);
 
             _crewBefore.TryGetValue(id, out var before);
             before ??= [];

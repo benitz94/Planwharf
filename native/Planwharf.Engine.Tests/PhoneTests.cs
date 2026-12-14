@@ -36,6 +36,502 @@ public sealed class PhoneTests
         Assert.Null(Phone.AlertForStatus("watching", "watching"));
     }
 
+    [Fact]
+    public void Running_step_identifies_handover_switch_and_restart_transitions()
+    {
+        JsonObject ProjectStep(string subTaskId, string model, string attempt, string role = "Build") => new()
+        {
+            ["dispatch"] = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["subTaskId"] = subTaskId,
+                    ["recordedSubTaskStatus"] = "RUNNING",
+                    ["slice"] = role,
+                    ["label"] = model,
+                    ["attemptId"] = attempt
+                }
+            }
+        };
+
+        var first = Phone.RunningStep(ProjectStep("ST-1", "Builder", "attempt-1"));
+        var next = Phone.RunningStep(ProjectStep("ST-2", "Verifier", "attempt-2", "Verify"));
+        var switched = Phone.RunningStep(ProjectStep("ST-1", "Reviewer", "attempt-3"));
+        var restarted = Phone.RunningStep(ProjectStep("ST-1", "Reviewer", "attempt-4"));
+
+        Assert.Equal("ST-1", first?["subTaskId"]?.GetValue<string>());
+        Assert.Equal("handover", Phone.AlertForStep(first, next));
+        Assert.Equal("switched", Phone.AlertForStep(first, switched));
+        Assert.Equal("restarted", Phone.AlertForStep(switched, restarted));
+        Assert.Null(Phone.AlertForStep(
+            new JsonObject { ["model"] = "Builder", ["attempt"] = "attempt-1" },
+            new JsonObject { ["model"] = "Reviewer", ["attempt"] = "attempt-2" }));
+    }
+
+    [Fact]
+    public void Parallel_build_finishing_does_not_look_like_a_model_switch()
+    {
+        var before = Phone.RunningStep(new JsonObject
+        {
+            ["dispatch"] = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["subTaskId"] = "ST-build-1", ["recordedSubTaskStatus"] = "RUNNING",
+                    ["slice"] = "Build one", ["label"] = "Builder one", ["attemptId"] = "attempt-1"
+                },
+                new JsonObject
+                {
+                    ["subTaskId"] = "ST-build-2", ["recordedSubTaskStatus"] = "RUNNING",
+                    ["slice"] = "Build two", ["label"] = "Builder two", ["attemptId"] = "attempt-2"
+                }
+            }
+        });
+        var after = Phone.RunningStep(new JsonObject
+        {
+            ["dispatch"] = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["subTaskId"] = "ST-build-1", ["recordedSubTaskStatus"] = "COMPLETE",
+                    ["slice"] = "Build one", ["label"] = "Builder one", ["attemptId"] = "attempt-1"
+                },
+                new JsonObject
+                {
+                    ["subTaskId"] = "ST-build-2", ["recordedSubTaskStatus"] = "RUNNING",
+                    ["slice"] = "Build two", ["label"] = "Builder two", ["attemptId"] = "attempt-2"
+                }
+            }
+        });
+
+        Assert.Equal("ST-build-1", before?["subTaskId"]?.GetValue<string>());
+        Assert.Equal("ST-build-2", after?["subTaskId"]?.GetValue<string>());
+        Assert.Equal("handover", Phone.AlertForStep(before, after));
+        Assert.NotEqual("switched", Phone.AlertForStep(before, after));
+    }
+
+    [Fact]
+    public void Handover_alert_is_written_in_english_and_italian()
+    {
+        var english = Phone.FormatAlertMessage(new JsonObject
+        {
+            ["type"] = "handover", ["projectName"] = "Harbor", ["goalTitle"] = "Build a harbor",
+            ["savingMode"] = "normal", ["language"] = "en"
+        });
+        var italian = Phone.FormatAlertMessage(new JsonObject
+        {
+            ["type"] = "handover", ["projectName"] = "Porto", ["goalTitle"] = "Costruire un porto",
+            ["savingMode"] = "normal", ["language"] = "it"
+        });
+
+        Assert.Contains("Step handed over 🏃", english);
+        Assert.Contains("The work moved to the next step.", english);
+        Assert.Contains("Passaggio di consegne 🏃", italian);
+        Assert.Contains("Il lavoro è passato al passo successivo.", italian);
+    }
+
+    [Fact]
+    public async Task Notifier_alerts_when_the_running_sub_task_changes_in_both_languages()
+    {
+        using var store = new TempStore();
+        Phone.SavePhoneSettings(store.Path, new JsonObject
+        {
+            ["telegram"] = new JsonObject { ["enabled"] = true, ["pairedChatId"] = "owner-chat" },
+            ["ntfy"] = new JsonObject { ["enabled"] = true, ["topic"] = "alerts" },
+            ["language"] = "en"
+        }, newToken: "fake-token");
+
+        var sentTelegram = new List<string>();
+        var sentNtfy = new List<string>();
+        Task<HttpResponseMessage> FakeHttp(HttpRequestMessage req, CancellationToken ct)
+        {
+            var body = req.Content?.ReadAsStringAsync(ct).GetAwaiter().GetResult() ?? "";
+            if (req.RequestUri!.AbsolutePath.Contains("sendMessage"))
+                sentTelegram.Add(JsonNode.Parse(body)!["text"]!.GetValue<string>());
+            else if (req.RequestUri.Host == "ntfy.sh")
+                sentNtfy.Add(body);
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"ok":true,"result":{}}""", System.Text.Encoding.UTF8, "application/json")
+            });
+        }
+
+        JsonArray Dispatch(string subTaskId, string model, string attempt) => new()
+        {
+            new JsonObject
+            {
+                ["subTaskId"] = subTaskId, ["recordedSubTaskStatus"] = "RUNNING",
+                ["slice"] = "Build", ["label"] = model, ["attemptId"] = attempt
+            }
+        };
+        var project = new JsonObject
+        {
+            ["id"] = "proj-handover", ["name"] = "Harbor", ["status"] = "idle",
+            ["goal"] = "Build a harbor", ["dispatch"] = Dispatch("ST-1", "Builder one", "attempt-1")
+        };
+        var notifier = Phone.CreatePhoneNotifier(new PhoneNotifierOptions
+        {
+            StoreDir = store.Path,
+            Fetch = FakeHttp,
+            GetSnapshot = () => Task.FromResult<JsonObject?>(new JsonObject { ["projects"] = new JsonArray { project.DeepClone() } })
+        });
+
+        await notifier.CheckTransitionsAsync();
+        project["status"] = "watching";
+        await notifier.CheckTransitionsAsync();
+        sentTelegram.Clear();
+        sentNtfy.Clear();
+        project["dispatch"] = Dispatch("ST-2", "Builder two", "attempt-2");
+        await notifier.CheckTransitionsAsync();
+
+        Assert.Single(sentTelegram);
+        Assert.Single(sentNtfy);
+        Assert.Contains("Step handed over 🏃", sentTelegram[0]);
+        Assert.Contains("The work moved to the next step.", sentNtfy[0]);
+
+        sentTelegram.Clear();
+        sentNtfy.Clear();
+        Phone.SavePhoneSettings(store.Path, new JsonObject { ["language"] = "it" });
+        project["dispatch"] = Dispatch("ST-3", "Builder three", "attempt-3");
+        await notifier.CheckTransitionsAsync();
+
+        Assert.Single(sentTelegram);
+        Assert.Single(sentNtfy);
+        Assert.Contains("Passaggio di consegne 🏃", sentTelegram[0]);
+        Assert.Contains("Il lavoro è passato al passo successivo.", sentNtfy[0]);
+    }
+
+    [Fact]
+    public void Step_identity_edges_keep_handover_switch_and_restart_apart()
+    {
+        JsonObject Step(string? subTaskId, string model, string attempt, string role) => new()
+        {
+            ["subTaskId"] = subTaskId, ["role"] = role, ["model"] = model, ["attempt"] = attempt
+        };
+        JsonObject Part(string subTaskId, string status, string model, string attempt, bool alive = false) => new()
+        {
+            ["subTaskId"] = subTaskId, ["recordedSubTaskStatus"] = status, ["slice"] = "Build",
+            ["label"] = model, ["attemptId"] = attempt, ["alive"] = alive
+        };
+
+        Assert.Null(Phone.RunningStep(null));
+        Assert.Null(Phone.RunningStep(new JsonObject()));
+        Assert.Null(Phone.RunningStep(new JsonObject { ["dispatch"] = new JsonArray() }));
+        Assert.Null(Phone.RunningStep(new JsonObject { ["dispatch"] = new JsonArray(Part("ST-done", "COMPLETE", "Old", "a1")) }));
+
+        var same = Step("ST-1", "Builder", "attempt-1", "Build");
+        Assert.Null(Phone.AlertForStep(same, Step("ST-1", "Builder", "attempt-1", "Build")));
+        Assert.Equal("handover", Phone.AlertForStep(same, Step("ST-2", "Builder", "attempt-1", "Build")));
+        Assert.Equal("handover", Phone.AlertForStep(same, Step("ST-2", "Verifier", "attempt-2", "Verify")));
+        Assert.Equal("switched", Phone.AlertForStep(same, Step("ST-1", "Reviewer", "attempt-2", "Build")));
+        Assert.Equal("verify", Phone.AlertForStep(same, Step("ST-1", "Reviewer", "attempt-2", "Verify")));
+        Assert.Equal("switched", Phone.AlertForStep(
+            Step("ST-1", "Reviewer", "attempt-2", "Verify"), Step("ST-1", "Builder", "attempt-2", "Verify")));
+        Assert.Equal("restarted", Phone.AlertForStep(
+            Step("ST-1", "", "attempt-1", "Build"), Step("ST-1", "", "attempt-2", "Build")));
+        Assert.Equal("switched", Phone.AlertForStep(
+            Step("ST-1", "Builder", "", "Build"), Step("ST-1", "Reviewer", "", "Build")));
+        Assert.Null(Phone.AlertForStep(same, new JsonObject { ["role"] = "Build", ["model"] = "Reviewer", ["attempt"] = "attempt-9" }));
+        Assert.Null(Phone.AlertForStep(new JsonObject { ["role"] = "Verify", ["model"] = "Builder", ["attempt"] = "attempt-1" }, same));
+        Assert.Null(Phone.AlertForStep(
+            Step("  ", "Builder", "attempt-1", "Build"), Step("  ", "Reviewer", "attempt-2", "Build")));
+        Assert.Null(Phone.AlertForStep(
+            Step(" ", "Builder", "attempt-1", "Build"), Step("ST-2", "Reviewer", "attempt-2", "Verify")));
+        Assert.Equal("handover", Phone.AlertForStep(
+            Step("0", "Builder", "attempt-1", "Build"), Step("1", "Reviewer", "attempt-9", "Build")));
+        Assert.Equal("handover", Phone.AlertForStep(same, Step("st-1", "Builder", "attempt-1", "Build")));
+
+        var tracked = Phone.RunningStep(new JsonObject
+        {
+            ["dispatch"] = new JsonArray(Part("ST-build-1", "RUNNING", "Builder", "attempt-1", true), Part("ST-build-2", "RUNNING", "Builder", "attempt-2"))
+        });
+        var siblingEnded = Phone.RunningStep(new JsonObject
+        {
+            ["dispatch"] = new JsonArray(Part("ST-build-1", "RUNNING", "Builder", "attempt-1", true), Part("ST-build-2", "COMPLETE", "Builder", "attempt-2"))
+        });
+        var finishedFirst = Phone.RunningStep(new JsonObject
+        {
+            ["dispatch"] = new JsonArray(
+                Part("ST-build-1", "COMPLETE", "Old", "attempt-1"),
+                new JsonObject
+                {
+                    ["subTaskId"] = "ST-build-2", ["recordedSubTaskStatus"] = "RUNNING", ["slice"] = "Build",
+                    ["modelId"] = "model-two", ["attemptId"] = "attempt-2", ["alive"] = "false"
+                })
+        });
+        Assert.Equal("ST-build-1", tracked?["subTaskId"]?.GetValue<string>());
+        Assert.Equal("ST-build-1", siblingEnded?["subTaskId"]?.GetValue<string>());
+        Assert.Null(Phone.AlertForStep(tracked, siblingEnded));
+        Assert.Equal("ST-build-2", finishedFirst?["subTaskId"]?.GetValue<string>());
+        Assert.Equal("model-two", finishedFirst?["model"]?.GetValue<string>());
+        Assert.Equal("handover", Phone.AlertForStep(tracked, finishedFirst));
+
+        var blank = Phone.RunningStep(new JsonObject
+        {
+            ["dispatch"] = new JsonArray(new JsonObject
+            {
+                ["subTaskId"] = "  ", ["recordedSubTaskStatus"] = "RUNNING", ["slice"] = "Build",
+                ["label"] = "Builder", ["attemptId"] = "attempt-1"
+            })
+        });
+        Assert.Equal("", blank?["subTaskId"]?.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Step_change_survives_first_sighting_a_gap_and_a_failed_poll()
+    {
+        using var store = new TempStore();
+        Phone.SavePhoneSettings(store.Path, new JsonObject
+        {
+            ["telegram"] = new JsonObject { ["enabled"] = true, ["pairedChatId"] = "owner-chat" },
+            ["ntfy"] = new JsonObject { ["enabled"] = true, ["topic"] = "alerts" },
+            ["language"] = "en"
+        }, newToken: "fake-token");
+
+        var sentTelegram = new List<string>();
+        var sentNtfy = new List<string>();
+        var failSnapshot = false;
+        JsonObject Part(string subTaskId, string status, string model, string attempt) => new()
+        {
+            ["subTaskId"] = subTaskId, ["recordedSubTaskStatus"] = status, ["slice"] = "Build",
+            ["label"] = model, ["attemptId"] = attempt
+        };
+        var harbor = new JsonObject
+        {
+            ["id"] = "harbor", ["name"] = "Harbor", ["status"] = "watching",
+            ["goal"] = "Build a harbor", ["dispatch"] = new JsonArray(Part("ST-1", "RUNNING", "Builder", "attempt-1"))
+        };
+        var dock = new JsonObject
+        {
+            ["id"] = "dock", ["name"] = "Dock", ["status"] = "watching",
+            ["goal"] = "Build a dock", ["dispatch"] = new JsonArray(Part("ST-dock", "RUNNING", "Builder", "attempt-1"))
+        };
+        var projects = new JsonArray { harbor, dock };
+        Task<HttpResponseMessage> FakeHttp(HttpRequestMessage req, CancellationToken ct)
+        {
+            var body = req.Content?.ReadAsStringAsync(ct).GetAwaiter().GetResult() ?? "";
+            if (req.RequestUri!.AbsolutePath.Contains("sendMessage"))
+                sentTelegram.Add(JsonNode.Parse(body)!["text"]!.GetValue<string>());
+            else if (req.RequestUri.Host == "ntfy.sh")
+                sentNtfy.Add(body);
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"ok":true,"result":{}}""", System.Text.Encoding.UTF8, "application/json")
+            });
+        }
+        var notifier = Phone.CreatePhoneNotifier(new PhoneNotifierOptions
+        {
+            StoreDir = store.Path,
+            Fetch = FakeHttp,
+            GetSnapshot = () =>
+            {
+                if (failSnapshot) { failSnapshot = false; throw new IOException("snapshot unavailable"); }
+                return Task.FromResult<JsonObject?>(new JsonObject { ["projects"] = projects.DeepClone().AsArray() });
+            }
+        });
+
+        await notifier.CheckTransitionsAsync();
+        Assert.Empty(sentTelegram);
+        harbor["dispatch"] = new JsonArray(Part("ST-2", "RUNNING", "Reviewer", "attempt-2"));
+        await notifier.CheckTransitionsAsync();
+        Assert.Single(sentTelegram);
+        Assert.Single(sentNtfy);
+        Assert.Contains("Step handed over 🏃", sentTelegram[0]);
+        Assert.DoesNotContain("Switched model", sentTelegram[0]);
+        Assert.Contains("Harbor", sentTelegram[0]);
+        Assert.DoesNotContain("Dock", sentTelegram[0]);
+
+        sentTelegram.Clear();
+        sentNtfy.Clear();
+        harbor["dispatch"] = new JsonArray();
+        await notifier.CheckTransitionsAsync();
+        Assert.Empty(sentTelegram);
+        Phone.SavePhoneSettings(store.Path, new JsonObject { ["language"] = "it" });
+        harbor["dispatch"] = new JsonArray(Part("ST-3", "RUNNING", "Builder", "attempt-3"));
+        await notifier.CheckTransitionsAsync();
+        Assert.Single(sentTelegram);
+        Assert.Contains("Passaggio di consegne 🏃", sentTelegram[0]);
+        Assert.Contains("Il lavoro è passato al passo successivo.", sentNtfy[0]);
+
+        sentTelegram.Clear();
+        sentNtfy.Clear();
+        failSnapshot = true;
+        harbor["dispatch"] = new JsonArray(Part("ST-4", "RUNNING", "Builder", "attempt-4"));
+        await notifier.CheckTransitionsAsync();
+        Assert.Empty(sentTelegram);
+        await notifier.CheckTransitionsAsync();
+        Assert.Single(sentTelegram);
+        Assert.Contains("Passaggio di consegne 🏃", sentTelegram[0]);
+        await notifier.CheckTransitionsAsync();
+        Assert.Single(sentTelegram);
+
+        sentTelegram.Clear();
+        sentNtfy.Clear();
+        harbor["dispatch"] = new JsonArray();
+        await notifier.CheckTransitionsAsync();
+        harbor["dispatch"] = new JsonArray(Part("ST-4", "RUNNING", "Builder", "attempt-5"));
+        await notifier.CheckTransitionsAsync();
+        Assert.Single(sentTelegram);
+        Assert.Contains("Passo riavviato 🔁", sentTelegram[0]);
+        Assert.Equal(1, sentNtfy[0].Split("Lo stesso passo è ricominciato.").Length - 1);
+        Assert.DoesNotContain("The same step started again.", sentTelegram[0]);
+        Assert.DoesNotContain("The same step started again.", sentNtfy[0]);
+        Assert.DoesNotContain("Passaggio di consegne", sentTelegram[0]);
+    }
+
+    [Fact]
+    public async Task Parallel_same_model_and_language_switches_stay_on_the_same_step()
+    {
+        using var store = new TempStore();
+        Phone.SavePhoneSettings(store.Path, new JsonObject
+        {
+            ["telegram"] = new JsonObject { ["enabled"] = true, ["pairedChatId"] = "owner-chat" },
+            ["ntfy"] = new JsonObject { ["enabled"] = true, ["topic"] = "alerts" },
+            ["language"] = "en"
+        }, newToken: "fake-token");
+        var sentTelegram = new List<string>();
+        var sentNtfy = new List<string>();
+        Task<HttpResponseMessage> FakeHttp(HttpRequestMessage req, CancellationToken ct)
+        {
+            var body = req.Content?.ReadAsStringAsync(ct).GetAwaiter().GetResult() ?? "";
+            if (req.RequestUri!.AbsolutePath.Contains("sendMessage"))
+                sentTelegram.Add(JsonNode.Parse(body)!["text"]!.GetValue<string>());
+            else if (req.RequestUri.Host == "ntfy.sh")
+                sentNtfy.Add(body);
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"ok":true,"result":{}}""", System.Text.Encoding.UTF8, "application/json")
+            });
+        }
+        JsonObject Part(string subTaskId, string status, string attempt) => new()
+        {
+            ["subTaskId"] = subTaskId, ["recordedSubTaskStatus"] = status, ["slice"] = "Build the part",
+            ["label"] = "Builder", ["attemptId"] = attempt
+        };
+        var project = new JsonObject
+        {
+            ["id"] = "harbor", ["name"] = "Harbor", ["status"] = "idle", ["goal"] = "Build a harbor",
+            ["dispatch"] = new JsonArray(Part("ST-1", "RUNNING", "attempt-1"), Part("ST-2", "RUNNING", "attempt-2"))
+        };
+        var notifier = Phone.CreatePhoneNotifier(new PhoneNotifierOptions
+        {
+            StoreDir = store.Path, Fetch = FakeHttp,
+            GetSnapshot = () => Task.FromResult<JsonObject?>(new JsonObject { ["projects"] = new JsonArray { project.DeepClone() } })
+        });
+
+        await notifier.CheckTransitionsAsync();
+        project["status"] = "watching";
+        await notifier.CheckTransitionsAsync();
+        sentTelegram.Clear();
+        sentNtfy.Clear();
+        project["dispatch"] = new JsonArray(Part("ST-1", "COMPLETE", "attempt-1"), Part("ST-2", "RUNNING", "attempt-2"));
+        await notifier.CheckTransitionsAsync();
+        Assert.Single(sentTelegram);
+        Assert.Contains("Step handed over 🏃", sentTelegram[0]);
+        Assert.DoesNotContain("Switched model", sentTelegram[0]);
+        Assert.DoesNotContain("Step restarted", sentTelegram[0]);
+
+        sentTelegram.Clear();
+        sentNtfy.Clear();
+        project["dispatch"] = new JsonArray(Part("ST-2", "RUNNING", "attempt-2"));
+        ((JsonObject)project["dispatch"]![0]!)["label"] = "Reviewer";
+        await notifier.CheckTransitionsAsync();
+        Assert.Single(sentTelegram);
+        Assert.Contains("Switched model 🔁", sentTelegram[0]);
+        Assert.Contains("The crew changed who is doing this step.", sentNtfy[0]);
+        Assert.DoesNotContain("Step handed over", sentTelegram[0]);
+
+        sentTelegram.Clear();
+        sentNtfy.Clear();
+        Phone.SavePhoneSettings(store.Path, new JsonObject { ["language"] = "it" });
+        ((JsonObject)project["dispatch"]![0]!)["attemptId"] = "attempt-3";
+        await notifier.CheckTransitionsAsync();
+        Assert.Single(sentTelegram);
+        Assert.Contains("Passo riavviato 🔁", sentTelegram[0]);
+        Assert.Equal(1, sentNtfy[0].Split("Lo stesso passo è ricominciato.").Length - 1);
+        Assert.DoesNotContain("The same step started again.", sentTelegram[0]);
+        Assert.DoesNotContain("The same step started again.", sentNtfy[0]);
+        Assert.DoesNotContain("Modello cambiato", sentTelegram[0]);
+        Assert.DoesNotContain("Passaggio di consegne", sentTelegram[0]);
+    }
+
+    [Fact]
+    public async Task Overlapping_step_checks_keep_both_handovers()
+    {
+        using var store = new TempStore();
+        Phone.SavePhoneSettings(store.Path, new JsonObject
+        {
+            ["telegram"] = new JsonObject { ["enabled"] = true, ["pairedChatId"] = "owner-chat" },
+            ["ntfy"] = new JsonObject { ["enabled"] = true, ["topic"] = "alerts" },
+            ["language"] = "en"
+        }, newToken: "fake-token");
+        var sentTelegram = new List<string>();
+        Task<HttpResponseMessage> FakeHttp(HttpRequestMessage req, CancellationToken ct)
+        {
+            var body = req.Content?.ReadAsStringAsync(ct).GetAwaiter().GetResult() ?? "";
+            if (req.RequestUri!.AbsolutePath.Contains("sendMessage"))
+                sentTelegram.Add(JsonNode.Parse(body)!["text"]!.GetValue<string>());
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"ok":true,"result":{}}""", System.Text.Encoding.UTF8, "application/json")
+            });
+        }
+        var project = new JsonObject
+        {
+            ["id"] = "harbor", ["name"] = "Harbor", ["status"] = "idle", ["goal"] = "Build a harbor",
+            ["dispatch"] = new JsonArray(new JsonObject
+            {
+                ["subTaskId"] = "ST-1", ["recordedSubTaskStatus"] = "RUNNING", ["slice"] = "Build",
+                ["label"] = "Builder", ["attemptId"] = "attempt-1"
+            })
+        };
+        var holdNext = false;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var notifier = Phone.CreatePhoneNotifier(new PhoneNotifierOptions
+        {
+            StoreDir = store.Path,
+            Fetch = FakeHttp,
+            GetSnapshot = async () =>
+            {
+                var snap = new JsonObject { ["projects"] = new JsonArray { project.DeepClone() } };
+                if (holdNext)
+                {
+                    holdNext = false;
+                    entered.TrySetResult();
+                    await release.Task;
+                }
+                return snap;
+            }
+        });
+
+        await notifier.CheckTransitionsAsync();
+        project["status"] = "watching";
+        await notifier.CheckTransitionsAsync();
+        sentTelegram.Clear();
+        project["dispatch"] = new JsonArray(new JsonObject
+        {
+            ["subTaskId"] = "ST-2", ["recordedSubTaskStatus"] = "RUNNING", ["slice"] = "Build",
+            ["label"] = "Builder", ["attemptId"] = "attempt-2"
+        });
+        holdNext = true;
+        var first = notifier.CheckTransitionsAsync();
+        await entered.Task;
+        project["dispatch"] = new JsonArray(new JsonObject
+        {
+            ["subTaskId"] = "ST-3", ["recordedSubTaskStatus"] = "RUNNING", ["slice"] = "Build",
+            ["label"] = "Reviewer", ["attemptId"] = "attempt-3"
+        });
+        var second = notifier.CheckTransitionsAsync();
+        release.TrySetResult();
+        await first;
+        await second;
+
+        Assert.Equal(2, sentTelegram.Count);
+        Assert.All(sentTelegram, text => Assert.Contains("Step handed over 🏃", text));
+        Assert.DoesNotContain(sentTelegram, text => text.Contains("Switched model", StringComparison.Ordinal));
+    }
+
     private sealed class TempStore : IDisposable
     {
         public string Path { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "pw-phone-test-" + Guid.NewGuid().ToString("N"));
