@@ -804,6 +804,7 @@ public static class Strings
         "Model switch saved.",
         "5 hours",
         "Week",
+        "5h",
         "% left",
         "Alerts when work is done or needs you",
         "Notification",
