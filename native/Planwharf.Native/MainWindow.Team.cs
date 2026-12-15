@@ -256,7 +256,21 @@ public sealed partial class MainWindow
         if (model.Lead || model.Id == leadId) name.Children.Add(Look.Badge(Strings.T("Lead"), Palette.Lead, Palette.LeadSoft).With(b => b.Margin = new Thickness(8, 0, 0, 0)));
         var info = new StackPanel { Spacing = 2, Children = { name,
             new TextBlock { Text = string.Join(" · ", new[] { model.Provider, status }.Where(part => part.Length > 0)), Foreground = model.Available ? Palette.Muted : Palette.Warn, FontSize = 14, TextWrapping = TextWrapping.Wrap } } };
-        if (model.QuotaLeft is { } quota && !model.Bench) info.Children.Add(Look.Bar(quota, model.LowQuota));
+        // One bar per quota window, so 5 hours and the week read apart (owner, 15 December 2026).
+        if (!model.Bench && (model.FiveHourLeft != null || model.WeeklyLeft != null))
+        {
+            foreach (var (label, windowValue, limit) in new[] { (Strings.T("5h"), model.FiveHourLeft, model.LimitFiveHour), (Strings.T("Week"), model.WeeklyLeft, model.LimitWeekly) })
+            {
+                if (windowValue is not { } windowLeft) continue;
+                var row = new Grid { ColumnDefinitions = new ColumnDefinitions("44,*"), Tag = "quota-window" };
+                row.Children.Add(new TextBlock { Text = label, Foreground = Palette.Muted, FontSize = 12, VerticalAlignment = VerticalAlignment.Center });
+                var bar = Look.Bar(windowLeft, model.LowQuota && limit is { } at && windowLeft <= at);
+                Grid.SetColumn(bar, 1);
+                row.Children.Add(bar);
+                info.Children.Add(row);
+            }
+        }
+        else if (model.QuotaLeft is { } quota && !model.Bench) info.Children.Add(Look.Bar(quota, model.LowQuota));
         var card = new StackPanel { Spacing = 8, Children = { info, chips } };
         var toolsProject = projectId!;
         var tools = ModelToolsEditor.Create(ModelToolsView.Read(snapshot, toolsProject, model.Id),

@@ -61,4 +61,27 @@ public class LeadAllowedTests
         }
         finally { window.Close(); }
     }
+
+    [AvaloniaFact]
+    public void Each_quota_window_has_its_own_bar_in_Team()
+    {
+        // Owner, 15 December 2026: two bars, so the 5 hours and the week read apart.
+        var state = SampleState.Working();
+        foreach (var model in (System.Text.Json.Nodes.JsonArray)state["models"]!)
+            if (model is System.Text.Json.Nodes.JsonObject m && (string?)m["id"] == "opus")
+                m["quotaWindows"] = new System.Text.Json.Nodes.JsonObject { ["fiveHour"] = 100.0, ["weekly"] = 38.0 };
+        var window = new MainWindow("v0.0.1") { Width = 1920, Height = 1080 };
+        window.Show();
+        try
+        {
+            window.Show(state);
+            window.OpenSide("team");
+            var rows = Avalonia.LogicalTree.LogicalExtensions.GetLogicalDescendants(window).OfType<Grid>().Where(grid => (grid.Tag as string) == "quota-window").ToList();
+            var labels = rows.Select(row => row.Children.OfType<TextBlock>().First().Text).ToList();
+            Assert.Contains("5h", labels);
+            Assert.Contains("Week", labels);
+            if (Environment.GetEnvironmentVariable("PLANWHARF_BARS_SHOT") is { Length: > 0 } shot) window.CaptureRenderedFrame()!.Save(shot);
+        }
+        finally { window.Close(); }
+    }
 }
