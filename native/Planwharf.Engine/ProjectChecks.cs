@@ -76,8 +76,118 @@ public static class ProjectChecks
             // No usable package script. Fall through to test files.
         }
         return TestFiles(folder).Length > 0
-            ? new CheckSpec(Environment.ProcessPath ?? "", ["--test"], "node --test")
+            ? new CheckSpec(NodeProgram(), ["--test"], "node --test")
             : null;
+    }
+
+    // JavaScript uses process.execPath, which is node. This process is Planwharf, so the same choice
+    // (Environment.ProcessPath) starts a second copy. The single-instance lock waits about 3 seconds,
+    // exits 4, and the JavaScript suite never runs. A bundled node beside the program wins, then node on PATH.
+    public static string NodeFileName() => OperatingSystem.IsWindows() ? "node.exe" : "node";
+
+    public static string NodeProgram()
+    {
+        var name = NodeFileName();
+        var self = Environment.ProcessPath;
+        var starts = new List<string>(2);
+        AddStart(starts, AppContext.BaseDirectory);
+        if (!string.IsNullOrEmpty(self)) AddStart(starts, Path.GetDirectoryName(self));
+        var separator = OperatingSystem.IsWindows() ? ';' : ':';
+        return ResolveNodeProgram(self, starts, File.Exists, FirstNodeOnPath(Environment.GetEnvironmentVariable("PATH"), name, separator, self, File.Exists), name);
+    }
+
+    // A path that is this program is never returned, even when it is the only file named node.
+    public static string ResolveNodeProgram(string? selfPath, IEnumerable<string>? startDirectories, Func<string, bool> exists, string? pathNode, string nodeFileName)
+    {
+        foreach (var start in startDirectories ?? Array.Empty<string>())
+        {
+            if (string.IsNullOrEmpty(start)) continue;
+            foreach (var relative in new[] { Path.Combine("node", nodeFileName), Path.Combine("node", "bin", nodeFileName) })
+            {
+                string candidate;
+                try { candidate = Path.Combine(start, relative); }
+                catch (ArgumentException) { continue; }
+                if (IsUsableNode(candidate, selfPath, exists, nodeFileName)) return AbsoluteProgram(candidate);
+            }
+        }
+        if (pathNode is not null && IsUsableNode(pathNode, selfPath, exists, nodeFileName)) return AbsoluteProgram(pathNode);
+        return nodeFileName;
+    }
+
+    static void AddStart(List<string> starts, string? dir)
+    {
+        if (string.IsNullOrEmpty(dir)) return;
+        if (starts.Exists(existing => SamePath(existing, dir))) return;
+        starts.Add(dir);
+    }
+
+    // Quoted PATH entries are unwrapped. A missing file, this program, or a failed existence check is skipped.
+    public static string? FirstNodeOnPath(string? pathEnv, string nodeFileName, char separator, string? selfPath, Func<string, bool> exists)
+    {
+        foreach (var dir in (pathEnv ?? "").Split(separator, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var directory = dir.Trim().Trim('"');
+            if (directory.Length == 0) continue;
+            string candidate;
+            try { candidate = Path.Combine(directory, nodeFileName); }
+            catch (ArgumentException) { continue; }
+            if (IsUsableNode(candidate, selfPath, exists, nodeFileName)) return AbsoluteProgram(candidate);
+        }
+        return null;
+    }
+
+    static bool IsUsableNode(string candidate, string? selfPath, Func<string, bool> exists, string nodeFileName)
+    {
+        string name;
+        try { name = Path.GetFileName(candidate); }
+        catch (ArgumentException) { return false; }
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (!name.Equals(nodeFileName, comparison)) return false;
+        if (SamePath(candidate, selfPath)) return false;
+        try { return exists(candidate); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return false; }
+    }
+
+    // A relative PATH entry is resolved from this process, not from the project folder the child runs in.
+    // The bare file name is left as-is so the system can still search PATH.
+    static string AbsoluteProgram(string candidate)
+    {
+        try { return Normalize(candidate); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return candidate; }
+    }
+
+    static string Normalize(string path)
+    {
+        var full = Path.GetFullPath(path);
+        var root = Path.GetPathRoot(full);
+        if (string.IsNullOrEmpty(root) || full.Length <= root.Length) return full;
+        return full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+    }
+
+    // A link to this program is this program. A link to the real node binary is not.
+    static bool SamePath(string candidate, string? selfPath)
+    {
+        if (string.IsNullOrEmpty(selfPath)) return false;
+        try
+        {
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            if (PathsEqual(candidate, selfPath, comparison)) return true;
+            var candidateTarget = FinalTarget(candidate);
+            if (candidateTarget is not null && PathsEqual(candidateTarget, selfPath, comparison)) return true;
+            var selfTarget = FinalTarget(selfPath);
+            return selfTarget is not null && (PathsEqual(candidate, selfTarget, comparison)
+                || (candidateTarget is not null && PathsEqual(candidateTarget, selfTarget, comparison)));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return false; }
+    }
+
+    static bool PathsEqual(string left, string right, StringComparison comparison)
+        => string.Equals(Normalize(left), Normalize(right), comparison);
+
+    static string? FinalTarget(string path)
+    {
+        var info = File.ResolveLinkTarget(path, returnFinalTarget: true);
+        return info?.FullName;
     }
 
     // An empty ComSpec is missing. A shell path with spaces is kept and is not a joined command line.

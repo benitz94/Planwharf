@@ -3,7 +3,8 @@
 // - createServer, createOrchestrator, spawnWorker, runner.cjs, and the HTTP loops in
 //   task-completion.test.cjs, grill-chat.test.cjs, project-export.test.cjs, project-teams.test.cjs,
 //   start-over.test.cjs (archiveProject), and worker-containment.test.cjs (launch artifacts and provider cwd)
-// - Live `npm test`, live `node --test`, and live `taskkill` (the process hook covers the decision)
+// - Live `npm test` and live `taskkill` (the process hook covers the decision).
+//   Live `node --test` runs the real node program: this process with --test is the single-instance lock (exit 4).
 // - Byte-identical randomUUID values across JavaScript and C#
 // - gitEnvironment and within as parity JSON
 // - The browser root / window / AMD wrappers, models.json, and provider-catalog
@@ -15,7 +16,7 @@ using Xunit;
 namespace Planwharf.Engine.Tests;
 
 // Port of the project-checks cases in engine/autonomy-crew.test.cjs, plus the sheet's folder rules.
-// Live npm, node --test, and taskkill are deferred. runChecks tests pass the process hook.
+// Live npm and taskkill stay on the process hook. One test runs the real node program.
 public sealed class ProjectChecksTests : IDisposable
 {
     readonly string root = Directory.CreateTempSubdirectory("pw checks é テスト ").FullName;
@@ -103,7 +104,9 @@ public sealed class ProjectChecksTests : IDisposable
 
         Write("test/a.test.cjs", "throw new Error('boom');\n");
         var node = ProjectChecks.TestCommand(root)!;
-        Assert.Equal(Environment.ProcessPath ?? "", node.Command);
+        Assert.Equal(ProjectChecks.NodeProgram(), node.Command);
+        Assert.Equal(ProjectChecks.NodeFileName(), Path.GetFileName(node.Command));
+        Assert.NotEqual(Environment.ProcessPath, node.Command);
         Assert.Equal(["--test"], node.Args);
         Assert.Equal("node --test", node.Label);
 
@@ -166,7 +169,8 @@ public sealed class ProjectChecksTests : IDisposable
         Assert.True(failed.ExitCode != 0);
         Assert.False(failed.TimedOut);
         Assert.NotNull(seen);
-        Assert.Equal(Environment.ProcessPath ?? "", seen!.Command);
+        Assert.Equal(ProjectChecks.NodeProgram(), seen!.Command);
+        Assert.NotEqual(Environment.ProcessPath, seen.Command);
         Assert.Equal(["--test"], seen.Args);
         Assert.Equal(root, seen.WorkingDirectory);
 
@@ -293,5 +297,101 @@ public sealed class ProjectChecksTests : IDisposable
         Assert.Equal(3, results[0]!.ExitCode ?? -1);
         Assert.Equal("R", results[1]!.Output);
         Assert.Equal(4, results[1]!.ExitCode ?? -1);
+    }
+
+    [Fact]
+    public void Node_program_uses_a_bundled_node_then_path_and_never_this_process()
+    {
+        var self = Path.Combine(root, "Planwharf");
+        var bundled = Path.Combine(root, "app", "node", "node");
+        var binNode = Path.Combine(root, "prefix", "node", "bin", "node");
+        var onPath = Path.Combine(root, "usr", "bin", "node");
+        bool Exists(string path) => path == bundled || path == binNode || path == onPath || path == self;
+
+        Assert.Equal(bundled, ProjectChecks.ResolveNodeProgram(self, [Path.Combine(root, "app")], Exists, onPath, "node"));
+        Assert.Equal(binNode, ProjectChecks.ResolveNodeProgram(self, [Path.Combine(root, "prefix")], Exists, onPath, "node"));
+        Assert.Equal(onPath, ProjectChecks.ResolveNodeProgram(self, [Path.Combine(root, "empty"), ""], Exists, onPath, "node"));
+
+        var refused = ProjectChecks.ResolveNodeProgram(self, [Path.Combine(root, "empty")], Exists, self, "node");
+        Assert.Equal("node", refused);
+        Assert.NotEqual(self, refused);
+
+        var selfNode = Path.Combine(root, "trap", "node", "node");
+        Assert.Equal(onPath, ProjectChecks.ResolveNodeProgram(selfNode, [Path.Combine(root, "trap")], path => path == selfNode || path == onPath, onPath, "node"));
+
+        var windowsBundled = Path.Combine(root, "win", "node", "node.exe");
+        Assert.Equal(windowsBundled, ProjectChecks.ResolveNodeProgram(
+            Path.Combine(root, "Planwharf.exe"),
+            [Path.Combine(root, "win")],
+            path => path == windowsBundled,
+            Path.Combine(root, "elsewhere", "node.exe"),
+            "node.exe"));
+        Assert.Equal("node.exe", ProjectChecks.ResolveNodeProgram(
+            Path.Combine(root, "Planwharf.exe"),
+            [],
+            _ => true,
+            Path.Combine(root, "elsewhere", "node.cmd"),
+            "node.exe"));
+        Assert.Equal("node", ProjectChecks.ResolveNodeProgram(self, null, _ => true, null, "node"));
+        Assert.Equal(onPath, ProjectChecks.ResolveNodeProgram(self, [Path.Combine(root, "app")], path => path == onPath ? true : throw new IOException("denied"), onPath, "node"));
+    }
+
+    [Fact]
+    public void Node_on_path_skips_this_process_blank_entries_and_a_launch_check_that_fails()
+    {
+        var self = Path.Combine(root, "trap", "node");
+        var real = Path.Combine(root, "usr", "bin", "node");
+        var denied = Path.Combine(root, "denied");
+        var pathEnv = $":{Path.Combine(root, "missing")}:{Path.GetDirectoryName(self)}:{denied}:\"{Path.GetDirectoryName(real)}\":   :";
+        var found = ProjectChecks.FirstNodeOnPath(pathEnv, "node", ':', self, path =>
+        {
+            if (path == Path.Combine(denied, "node")) throw new IOException("denied");
+            return path == self || path == real;
+        });
+        Assert.Equal(real, found);
+
+        var winSelf = Path.Combine(root, "win", "node.exe");
+        var winReal = Path.Combine(root, "opt", "node.exe");
+        var winPath = $";{Path.GetDirectoryName(winSelf)};\"{Path.GetDirectoryName(winReal)}\";";
+        Assert.Equal(winReal, ProjectChecks.FirstNodeOnPath(winPath, "node.exe", ';', winSelf, path => path == winSelf || path == winReal));
+        Assert.Null(ProjectChecks.FirstNodeOnPath(null, "node", ':', self, _ => true));
+        Assert.Null(ProjectChecks.FirstNodeOnPath("   ", "node", ':', self, _ => true));
+    }
+
+    [Fact]
+    public void Node_program_on_this_computer_is_the_real_node_binary()
+    {
+        var program = ProjectChecks.NodeProgram();
+        Assert.Equal(ProjectChecks.NodeFileName(), Path.GetFileName(program));
+        Assert.True(File.Exists(program), program);
+        var self = Environment.ProcessPath;
+        if (!string.IsNullOrEmpty(self)) Assert.NotEqual(Path.GetFullPath(self), Path.GetFullPath(program));
+    }
+
+    [Fact(Timeout = 30000)]
+    public async Task Node_test_starts_the_real_node_program_and_a_passing_file_exits_zero()
+    {
+        Write("ok.test.cjs", "const test = require('node:test');\ntest('passes', () => {});\n");
+        var spec = ProjectChecks.TestCommand(root)!;
+        Assert.Equal(ProjectChecks.NodeProgram(), spec.Command);
+        Assert.True(File.Exists(spec.Command), spec.Command);
+        Assert.NotEqual(Environment.ProcessPath, spec.Command);
+
+        var passed = await ProjectChecks.RunChecks(root);
+        Assert.NotNull(passed);
+        Assert.False(passed!.TimedOut);
+        Assert.Equal("node --test", passed.Label);
+        Assert.True(passed.ExitCode == 0, passed.Output);
+        Assert.Contains("passes", passed.Output, StringComparison.Ordinal);
+        Assert.DoesNotContain("already open", passed.Output, StringComparison.OrdinalIgnoreCase);
+
+        Write("fail.test.cjs", "const test = require('node:test');\ntest('nope', () => { throw new Error('boom'); });\n");
+        var failed = await ProjectChecks.RunChecks(root);
+        Assert.NotNull(failed);
+        Assert.False(failed!.TimedOut);
+        Assert.NotEqual(0, failed.ExitCode);
+        Assert.NotEqual(4, failed.ExitCode);
+        Assert.Contains("boom", failed.Output, StringComparison.Ordinal);
+        Assert.DoesNotContain("already open", failed.Output, StringComparison.OrdinalIgnoreCase);
     }
 }
