@@ -342,13 +342,17 @@ public sealed class ProjectChecksTests : IDisposable
         var self = Path.Combine(root, "trap", "node");
         var real = Path.Combine(root, "usr", "bin", "node");
         var denied = Path.Combine(root, "denied");
-        var pathEnv = $":{Path.Combine(root, "missing")}:{Path.GetDirectoryName(self)}:{denied}:\"{Path.GetDirectoryName(real)}\":   :";
-        var found = ProjectChecks.FirstNodeOnPath(pathEnv, "node", ':', self, path =>
+        // A Unix PATH uses ':'; on Windows a drive letter (C:\) holds one, so this part runs where ':' separates.
+        if (!OperatingSystem.IsWindows())
         {
-            if (path == Path.Combine(denied, "node")) throw new IOException("denied");
-            return path == self || path == real;
-        });
-        Assert.Equal(real, found);
+            var pathEnv = $":{Path.Combine(root, "missing")}:{Path.GetDirectoryName(self)}:{denied}:\"{Path.GetDirectoryName(real)}\":   :";
+            var found = ProjectChecks.FirstNodeOnPath(pathEnv, "node", ':', self, path =>
+            {
+                if (path == Path.Combine(denied, "node")) throw new IOException("denied");
+                return path == self || path == real;
+            });
+            Assert.Equal(real, found);
+        }
 
         var winSelf = Path.Combine(root, "win", "node.exe");
         var winReal = Path.Combine(root, "opt", "node.exe");

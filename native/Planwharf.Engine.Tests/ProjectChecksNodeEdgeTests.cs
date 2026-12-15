@@ -155,7 +155,9 @@ public sealed class ProjectChecksNodeEdgeTests : IDisposable
         var upper = Path.Combine(root, "app", "node", "NODE");
         if (OperatingSystem.IsWindows())
         {
-            Assert.Equal(upper, ProjectChecks.ResolveNodeProgram(self, [Path.Combine(root, "app")], path => path == upper || path == onPath, onPath, "node"));
+            // Windows file names ignore case: the bundled NODE is the file found at app\node\node.
+            Assert.Equal(Path.Combine(root, "app", "node", "node"), ProjectChecks.ResolveNodeProgram(self, [Path.Combine(root, "app")],
+                path => string.Equals(path, upper, StringComparison.OrdinalIgnoreCase) || path == onPath, onPath, "node"));
             var upperExe = Path.Combine(root, "NODE.EXE");
             Assert.Equal(upperExe, ProjectChecks.ResolveNodeProgram(Path.Combine(root, "self.exe"), [], _ => true, upperExe, "node.exe"));
         }
