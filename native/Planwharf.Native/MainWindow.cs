@@ -7,6 +7,7 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Planwharf.Native.Core;
 
 namespace Planwharf.Native;
@@ -65,6 +66,9 @@ public sealed partial class MainWindow : Window
     int pullOffset;
     int pullGeneration;
     JsonNode? decisionsPayload;
+    int decisionsGeneration;
+    int decisionAutoGeneration;
+    bool decisionAutoSending;
     readonly Dictionary<string, string> gitBusy = new();
     readonly Dictionary<string, (bool Ok, string Text)> gitSaid = new();
     readonly Dictionary<string, string> commitMessages = new();
@@ -954,15 +958,26 @@ public sealed partial class MainWindow : Window
         if (sideMode == "decisions") Render();
     }
 
-    async Task LoadDecisionsAsync(bool force)
+    // Shown: this reply is the latest and is on screen. Superseded: a newer read won.
+    // Failed: this read is still the latest and the list did not change.
+    enum DecisionLoad { Shown, Superseded, Failed }
+
+    async Task<DecisionLoad> LoadDecisionsAsync(bool force)
     {
-        if (api == null) return;
+        if (api == null) return DecisionLoad.Failed;
+        var generation = ++decisionsGeneration;
         try
         {
             var res = await api.DecisionsAsync();
+            // A slower read must not put back a decision a later read already moved.
+            if (closed || generation != decisionsGeneration) return DecisionLoad.Superseded;
             ShowDecisions(res);
+            return DecisionLoad.Shown;
         }
-        catch { }
+        catch
+        {
+            return !closed && generation == decisionsGeneration ? DecisionLoad.Failed : DecisionLoad.Superseded;
+        }
     }
 
 
@@ -1278,17 +1293,32 @@ public sealed partial class MainWindow : Window
         autoToggle.IsCheckedChanged += async (_, _) =>
         {
             if (api == null || projectId == null) return;
-            var wanted = autoToggle.IsChecked == true;
+            decisionAutoGeneration++;
+            // One save at a time. A flip during that save is sent when it finishes, so the last choice wins.
+            if (decisionAutoSending) return;
+            decisionAutoSending = true;
             try
             {
-                await api.SetDecisionAutoAsync(projectId, wanted);
-                await RefreshAsync(readOnly: true);
+                while (!closed)
+                {
+                    var captured = decisionAutoGeneration;
+                    var wanted = autoToggle.IsChecked == true;
+                    try
+                    {
+                        await api.SetDecisionAutoAsync(projectId, wanted);
+                        await RefreshAsync(readOnly: true);
+                    }
+                    catch (Exception ex)
+                    {
+                        if (captured != decisionAutoGeneration) continue;
+                        hint.Text = ex.Message;
+                        hint.Foreground = Palette.Danger;
+                        break;
+                    }
+                    if (captured == decisionAutoGeneration) break;
+                }
             }
-            catch (Exception ex)
-            {
-                hint.Text = ex.Message;
-                hint.Foreground = Palette.Danger;
-            }
+            finally { decisionAutoSending = false; }
         };
         side.Children.Add(new StackPanel
         {
@@ -1300,29 +1330,21 @@ public sealed partial class MainWindow : Window
             }
         });
 
-        side.Children.Add(SettingsHead(Strings.Format("{0} ({1})", Strings.T("Open"), inbox.OpenCount)));
+        // The open group is one section card. Each decision stays its own card inside it.
+        var open = Look.Section("check", Palette.Warn, Palette.WarnSoft, Strings.Format("{0} ({1})", Strings.T("Open"), inbox.OpenCount));
         if (inbox.Open.Count == 0)
-        {
-            side.Children.Add(Line(Strings.T("No decisions waiting"), Palette.Muted, 14));
-        }
+            open.Children.Add(Line(Strings.T("No decisions waiting"), Palette.Muted, 14));
         else
-        {
-            foreach (var dec in inbox.Open)
-            {
-                side.Children.Add(OpenDecisionCard(dec));
-            }
-        }
+            foreach (var dec in inbox.Open) open.Children.Add(OpenDecisionCard(dec));
+        side.Children.Add(open);
 
         if (inbox.Answered.Count > 0)
         {
-            var answeredPanel = new StackPanel { Spacing = 8 };
-            foreach (var dec in inbox.Answered)
-            {
-                answeredPanel.Children.Add(AnsweredDecisionCard(dec));
-            }
-            var fold = Fold(Strings.Format("{0} ({1})", Strings.T("Answered decisions"), inbox.Answered.Count), answeredPanel);
-            fold.IsExpanded = true;
-            side.Children.Add(fold);
+            // The answered group is the same kind of card. The list stays open, as the old fold did
+            // when the panel was drawn. Each answered decision stays its own card inside the group.
+            var answered = Look.Section("check", Palette.Muted, Palette.Surface2, Strings.Format("{0} ({1})", Strings.T("Answered decisions"), inbox.Answered.Count));
+            foreach (var dec in inbox.Answered) answered.Children.Add(AnsweredDecisionCard(dec));
+            side.Children.Add(answered);
         }
     }
 
@@ -1369,39 +1391,44 @@ public sealed partial class MainWindow : Window
         var customBox = Look.Field(new TextBox { Watermark = Strings.T("Or write your answer"), MinWidth = 140 });
         var sendBtn = Small(Strings.T("Send"), false);
 
+        void EnableAnswer() => yes.IsEnabled = no.IsEnabled = letLead.IsEnabled = sendBtn.IsEnabled = true;
+
         async Task Answer(string val)
         {
-            if (api == null) return;
+            // A second press while this one is in flight is ignored. The buttons are already off.
+            if (api == null || !yes.IsEnabled) return;
             yes.IsEnabled = no.IsEnabled = letLead.IsEnabled = sendBtn.IsEnabled = false;
             try
             {
                 await api.AnswerDecisionAsync(dec.ProjectId, dec.Id, val);
                 await RefreshAsync(readOnly: true);
-                if (sideMode == "decisions") await LoadDecisionsAsync(false);
+                if (sideMode == "decisions" && await LoadDecisionsAsync(false) == DecisionLoad.Failed && yes.GetVisualRoot() != null)
+                    EnableAnswer();
             }
             catch (Exception ex)
             {
                 hint.Text = ex.Message;
                 hint.Foreground = Palette.Danger;
-                yes.IsEnabled = no.IsEnabled = letLead.IsEnabled = sendBtn.IsEnabled = true;
+                EnableAnswer();
             }
         }
 
         async Task Delegate()
         {
-            if (api == null) return;
+            if (api == null || !letLead.IsEnabled) return;
             yes.IsEnabled = no.IsEnabled = letLead.IsEnabled = sendBtn.IsEnabled = false;
             try
             {
                 await api.DelegateDecisionAsync(dec.ProjectId, dec.Id);
                 await RefreshAsync(readOnly: true);
-                if (sideMode == "decisions") await LoadDecisionsAsync(false);
+                if (sideMode == "decisions" && await LoadDecisionsAsync(false) == DecisionLoad.Failed && yes.GetVisualRoot() != null)
+                    EnableAnswer();
             }
             catch (Exception ex)
             {
                 hint.Text = ex.Message;
                 hint.Foreground = Palette.Danger;
-                yes.IsEnabled = no.IsEnabled = letLead.IsEnabled = sendBtn.IsEnabled = true;
+                EnableAnswer();
             }
         }
 
@@ -1463,13 +1490,14 @@ public sealed partial class MainWindow : Window
             var changeBtn = Small(Strings.T("Send"), false);
             changeBtn.Click += async (_, _) =>
             {
-                if (api == null || string.IsNullOrWhiteSpace(changeBox.Text)) return;
+                if (api == null || string.IsNullOrWhiteSpace(changeBox.Text) || !changeBtn.IsEnabled) return;
                 changeBtn.IsEnabled = false;
                 try
                 {
                     await api.AnswerDecisionAsync(dec.ProjectId, dec.Id, changeBox.Text.Trim());
                     await RefreshAsync(readOnly: true);
-                    if (sideMode == "decisions") await LoadDecisionsAsync(false);
+                    if (sideMode == "decisions" && await LoadDecisionsAsync(false) == DecisionLoad.Failed && changeBtn.GetVisualRoot() != null)
+                        changeBtn.IsEnabled = true;
                 }
                 catch (Exception ex)
                 {

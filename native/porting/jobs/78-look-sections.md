@@ -75,3 +75,24 @@ dotnet test native/Planwharf.Native.Tests --filter LookSection
 `native/Planwharf.Native/Look.cs`, `native/Planwharf.Native.Tests/LookSectionTests.cs`,
 the screenshots under `docs/design/new-look/sections/`, this sheet,
 `docs/NEXT-WORK.md` and `docs/BUILT-WITH-PLANWHARF.md`.
+
+## 78c
+
+The Decisions panel. The open group and the answered group are each one
+`Look.Section` card. A decision stays a `Look.Card` inside its group.
+
+- Open uses the check icon, `Palette.Warn` and `Palette.WarnSoft`, titled
+  `Open (N)`. An empty inbox still shows that card and "No decisions waiting".
+- Answered uses the check icon, `Palette.Muted` and `Palette.Surface2`, titled
+  `Answered decisions (N)`. It is shown only when something has been answered.
+  The list stays open. The old fold is gone, so the group has the same edge as
+  the other sections. Answering, changing an answer, and hiding **Change
+  answer** after the step has started stay as they were.
+- The panel introduction and the auto switch stay above the groups.
+- Screenshots: `docs/design/new-look/sections/decisions-before.png` and
+  `decisions-after.png`. The test takes a fresh pair each run and does not
+  compare them with the saved pictures.
+
+```
+dotnet test native/Planwharf.Native.Tests --filter Decisions
+```

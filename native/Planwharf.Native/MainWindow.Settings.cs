@@ -82,30 +82,6 @@ public sealed partial class MainWindow
         phoneStatus.Text = PhoneSetupView.Status(state, Str(phone?["language"]));
     }
 
-    // The heading of a Settings section, with the same icon and colour as in the chat page.
-    static Control SettingsHead(string text)
-    {
-        var (icon, color, soft) = text switch
-        {
-            var heading when heading == Strings.T("This project") => ("folder", Palette.Accent, Palette.AccentSoft),
-            var heading when heading == Strings.T("Tools") => ("box", Palette.Lead, Palette.LeadSoft),
-            var heading when heading == Strings.T("New projects") => ("plus", Palette.Build, Palette.BuildSoft),
-            var heading when heading == Strings.T("Approvals") => ("verify", Palette.Verify, Palette.VerifySoft),
-            var heading when heading == Strings.T("Model switch") => ("usage", Palette.Accent, Palette.AccentSoft),
-            var heading when heading == Strings.T("Skills and instructions") => ("file", Palette.Accent, Palette.AccentSoft),
-            var heading when heading == Strings.T("Move a project") => ("box", Palette.Build, Palette.BuildSoft),
-            var heading when heading == Strings.T("Start over") => ("refresh", Palette.Build, Palette.BuildSoft),
-            var heading when heading == Strings.T("Remove project") => ("trash", Palette.Danger, Palette.DangerSoft),
-            var heading when heading == Strings.T("Quit") => ("power", Palette.Muted, Palette.Surface2),
-            var heading when heading == Strings.T("Updates") => ("refresh", Palette.Accent, Palette.AccentSoft),
-            var heading when heading == Strings.T("Look") => ("sun", Palette.Lead, Palette.LeadSoft),
-            var heading when heading == Strings.T("Phone") => ("phone", Palette.Accent, Palette.AccentSoft),
-            var heading when heading == Strings.T("Engine") => ("settings", Palette.Build, Palette.BuildSoft),
-            _ => ("settings", Palette.Muted, Palette.Surface2),
-        };
-        return Look.Head(icon, color, soft, text).With(head => head.Margin = new Thickness(0, 12, 0, 0));
-    }
-
     // The card is narrower than the old row. A long switch label wraps instead of running out of the card.
     static readonly FuncDataTemplate<string> SwitchText = new((text, _) =>
         new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, MaxWidth = 210 });
