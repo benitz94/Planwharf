@@ -238,4 +238,30 @@ public sealed class PlanwharfApi
         var plan = await GetAsync("/api/plan");
         await PostAsync("/api/revisions", new { version = plan["version"]?.GetValue<string>(), projectId, draft = new { title = Strings.T("Goal from the chat"), direction = goal, state = Strings.T("Not started."), closed = Array.Empty<string>(), open = Array.Empty<string>() } });
     }
+
+    // Job 79: bounded, redacted logs for engine, workers and lead in a 10/30/60-minute window.
+    public async Task<LogsResult> LogsAsync(string projectId, int minutes = 30, string source = "all", CancellationToken ct = default)
+    {
+        var query = "/api/logs?projectId=" + Uri.EscapeDataString(projectId)
+            + "&minutes=" + minutes.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            + "&source=" + Uri.EscapeDataString(source);
+        var reply = await connection.SendAsync("GET", query, null, ct);
+        JsonNode? json = null;
+        if (!string.IsNullOrWhiteSpace(reply.Body))
+        {
+            try { json = JsonNode.Parse(reply.Body); }
+            catch (JsonException) { json = null; }
+        }
+        if (!Ok(reply.StatusCode))
+        {
+            var err = json?["error"] is JsonValue ev && ev.TryGetValue<string>(out var errText) ? errText
+                : json?["reason"] is JsonValue rv && rv.TryGetValue<string>(out var reasonText) ? reasonText
+                : null;
+            throw new InvalidOperationException(!string.IsNullOrWhiteSpace(err)
+                ? LogRedaction.Redact(err)
+                : Strings.Format("Request failed ({0}).", reply.StatusCode));
+        }
+        return LogsResult.FromJsonObject(json as JsonObject)
+            ?? throw new InvalidOperationException(Strings.T("Could not read logs response."));
+    }
 }
