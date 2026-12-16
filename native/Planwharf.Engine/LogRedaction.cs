@@ -28,7 +28,7 @@ public static class LogRedaction
     // Written in ASCII lowercase and matched via ReplaceInsensitive so Kelvin (U+212A) never folds to 'k'
     // and original prefix casing ("Bearer", "AUTHORIZATION") is preserved.
     static readonly Regex BearerAuth = new(
-        @"\b(bearer[" + HWs + @"]+)[^\s,;""']+",
+        @"\b(bearer[" + HWs + @"]+)(?:\[redacted(?: private key| encoded value)?\]|\\""(?:[^""\n\\]|\\[^""\n])*\\""|""(?:[^""\n\\]|\\.)*""|\\'(?:[^'\n\\]|\\[^'\n])*\\'|'(?:[^'\n\\]|\\.)*'|[^\s,;""']+)",
         Js);
 
     static readonly Regex BasicAuth = new(

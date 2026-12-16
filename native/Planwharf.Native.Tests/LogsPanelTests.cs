@@ -396,6 +396,58 @@ public class LogsPanelTests
     }
 
     [AvaloniaFact]
+    public async Task Programmatic_project_reassignment_in_render_clears_previous_logs_and_loads_new_project()
+    {
+        var conn = new GatedLogsConnection(autoCompleteLogs: false);
+        var window = new MainWindow("test") { Width = 1440, Height = 960 };
+        window.Show();
+        try
+        {
+            var twoProjects = JsonNode.Parse(SampleState.Working().ToJsonString())!;
+            var second = twoProjects["projects"]![0]!.DeepClone()!;
+            second["id"] = "notes";
+            second["name"] = "Recipe notes";
+            twoProjects["projects"]!.AsArray().Add(second);
+
+            conn.SnapshotJson = twoProjects.ToJsonString();
+            window.Connect(new PlanwharfApi(conn));
+            await PumpUntilAsync(window, () => HasText(window, "Recipe notes"));
+
+            window.OpenSide("logs");
+            await PumpUntilAsync(window, () => conn.PendingLogsCount == 1);
+            var weatherReq = conn.TakeNextPending();
+            Assert.Contains("projectId=weather", weatherReq.Path, StringComparison.Ordinal);
+
+            var now = new DateTimeOffset(2026, 12, 16, 18, 40, 0, TimeSpan.Zero);
+            weatherReq.Reply.SetResult(new EngineReply(200, new LogsResult(
+                "weather", "Weather", 30, "all", now.AddMinutes(-30), now,
+                [MakeEntry("weather-1", LogSourceKind.Worker, now.AddMinutes(-2), "Weather only secret log", projectId: "weather", actor: "Worker")],
+                1, false, 0, 0, 0, [], []).ToJsonString()));
+            await PumpUntilAsync(window, () => HasText(window, "Weather only secret log"));
+
+            // Remove "weather" from snapshot so Render() reassigns projectId programmatically to "notes".
+            var notesOnly = JsonNode.Parse(twoProjects.ToJsonString())!;
+            notesOnly["projects"]!.AsArray().RemoveAt(0);
+            window.Show(notesOnly.AsObject());
+            window.UpdateLayout();
+
+            Assert.False(HasText(window, "Weather only secret log"));
+            await PumpUntilAsync(window, () => conn.PendingLogsCount == 1);
+            var notesReq = conn.TakeNextPending();
+            Assert.Contains("projectId=notes", notesReq.Path, StringComparison.Ordinal);
+            Assert.True(HasText(window, "Loading logs\u2026"));
+
+            notesReq.Reply.SetResult(new EngineReply(200, new LogsResult(
+                "notes", "Recipe notes", 30, "all", now.AddMinutes(-30), now,
+                [MakeEntry("notes-2", LogSourceKind.Lead, now.AddMinutes(-1), "Reassigned notes log", projectId: "notes", actor: "Lead")],
+                1, false, 0, 0, 0, [], []).ToJsonString()));
+            await PumpUntilAsync(window, () => HasText(window, "Reassigned notes log"));
+            Assert.False(HasText(window, "Weather only secret log"));
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
     public void Logs_controls_have_accessible_names_keyboard_focus_and_target_sizes()
     {
         var window = new MainWindow("test") { Width = 1440, Height = 960 };

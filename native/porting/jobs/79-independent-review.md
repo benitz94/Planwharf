@@ -1,6 +1,7 @@
 # Job 79 Independent Review (ST-05)
 
-**Branch:** `planwharf/realizzare-il-job-79-su-feat-logs-view-d` (commits reviewed: `a314d60`, `83288ca`, `340912c`, `b82bf95`)  
+**Branch:** `planwharf/realizzare-il-job-79-su-feat-logs-view-d` (commits reviewed: `a314d60`, `83288ca`, `340912c`, `b82bf95`)
+
 **Verdict:** **NOT YET READY FOR WHOLE-JOB PASS** — Core engine, acquisition, route, UI, and independent acceptance flows pass on isolated data, **but** `LiteralStringTests.Every_native_source_file_uses_resources_for_presentation_literals` currently fails because 41 new `Strings.T` / `Strings.Format` keys have not yet been registered in `native/Planwharf.Engine/Strings.cs` (pending `ST-06`), and three implementation findings below require `ST-06` integration attention.
 
 ---

@@ -436,4 +436,28 @@ public sealed class LogsReaderTests : IDisposable
             new LogsSourceContext(_dataDir, _attemptsDir, CreatePlan(), store),
             cts.Token));
     }
+
+    [Fact]
+    public void Non_existent_folders_yield_no_false_containment_warnings_while_invalid_roots_still_do()
+    {
+        var uninitializedData = Path.Combine(_tempRoot, "uninitialized-data");
+        var uninitializedAttempts = Path.Combine(uninitializedData, ".attempts-plan");
+
+        var clean = LogsReader.Read(
+            new LogsQuery("alpha", 30, null, BaseNowUtc),
+            new LogsSourceContext(uninitializedData, uninitializedAttempts, CreatePlan(), null));
+
+        Assert.Null(clean.Error);
+        Assert.Empty(clean.Entries);
+        Assert.Empty(clean.MissingSources);
+
+        var fileInsteadOfDir = Path.Combine(_tempRoot, "not-a-directory");
+        File.WriteAllText(fileInsteadOfDir, "x", Utf8);
+
+        var rejected = LogsReader.Read(
+            new LogsQuery("alpha", 30, null, BaseNowUtc),
+            new LogsSourceContext(fileInsteadOfDir, fileInsteadOfDir, CreatePlan(), null));
+
+        Assert.Contains(rejected.MissingSources, m => m.Contains("containment check", StringComparison.Ordinal));
+    }
 }

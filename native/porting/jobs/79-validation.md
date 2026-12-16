@@ -1,6 +1,6 @@
 # Job 79 validation record
 
-Status: integrated on Linux; **pending independent verification (`ST-07`)**, owner manual check, and cross-platform GitHub CI.
+Status: **Done, verified on Linux** (`ST-07` independent verification complete); awaiting owner manual check, push/PR (`feat/logs-view`), and cross-platform GitHub CI.
 
 ## Provenance
 
@@ -23,14 +23,11 @@ Status: integrated on Linux; **pending independent verification (`ST-07`)**, own
 - **Project files:** Inspected `Planwharf.Engine.csproj`, `Planwharf.Native.csproj`, `Planwharf.Engine.Tests.csproj`, and `Planwharf.Native.Tests.csproj`. All four use SDK-style implicit includes and required no changes or new dependencies.
 - **Preserved historical & review files:** Kept `docs/design/new-look/sections/chat-*-after.png` (from 78d), `docs/images/job79/*.png` (from `ST-05`), and `native/porting/jobs/79-independent-review.md` unchanged; archived fresh `ST-06` logs and post-`Strings.cs` 1920x1080 screenshot copies in `engineering-logs/job79/`.
 
-## Remaining items outside `ST-06` scope (for `ST-07` / Verify)
-
-Because `ST-06` scope is restricted to `Strings.cs`, `.csproj` files, registers, `79-validation.md`, and `engineering-logs/job79`, the following findings from `native/porting/jobs/79-independent-review.md` and `ci.cjs` remain for `ST-07` (Verify):
-
-1. **`ST-05` Finding 2 (`MainWindow.cs`, `MainWindow.Logs.cs`):** Programmatic `projectId` reassignment outside `projectList.SelectionChanged` can leave `logsLoadedProjectId` / `logsResult` stale in `LogsSide()`.
-2. **`ST-05` Finding 3 (`LogsReader.cs`):** Non-existent `DataFolder` or `AttemptsFolder` on an uninitialized notebook triggers `"rejected by containment check"` warnings instead of returning empty cleanly.
-3. **`ST-05` Finding 4 (`LogRedaction.cs`, `LogRedactionTests.cs`):** Standalone unprefixed `Bearer "secret"` with quotes leaves `"secret"` unredacted.
-4. **`ci.cjs` `pr-patch` failure (`native/porting/jobs/79-independent-review.md:3`):** Commit `9c4eba3` left two trailing spaces on line 3 (`**Branch:** ...`), causing `git diff --check <merge-base> HEAD` to exit 1.
+- **Final verification (`ST-07`) resolutions:**
+  - **Resolved `ST-05` Finding 2 (`MainWindow.cs`, `MainWindow.Logs.cs`, `Core/LogsView.cs`):** Added `ResetLogsState()` on programmatic `projectId` reassignments in `Render()`, `NewProjectAsync()`, `OnLogsOpened()`, and `LogsSide()`, plus project-ID mismatch defense-in-depth in `LogsView.BuildState`. Added regression tests in `LogsViewTests` and `LogsPanelTests`.
+  - **Resolved `ST-05` Finding 3 (`LogsReader.cs`, `LogsReaderTests.cs`, `LogsAcceptanceTests.cs`):** Added `IsUninitializedDirectory` so missing `DataFolder`/`AttemptsFolder` on an uninitialized notebook returns empty cleanly without false `"rejected by containment check"` warnings, while real path escapes, invalid/relative roots, and file-instead-of-directory roots still report containment errors.
+  - **Resolved `ST-05` Finding 4 (`LogRedaction.cs`, `LogRedactionTests.cs`):** Updated `BearerAuth` to redact quoted standalone `Bearer "..."` / `Bearer '...'` tokens consistently with `Assignment` and `CliFlags`, and updated `LogRedactionTests`.
+  - **Resolved `ci.cjs` `pr-patch` failure (`native/porting/jobs/79-independent-review.md:3`):** Removed the two trailing spaces on line 3.
 
 ## Commands and observed results (`ST-06`)
 
@@ -46,18 +43,28 @@ Because `ST-06` scope is restricted to `Strings.cs`, `.csproj` files, registers,
 | `dotnet test native/Planwharf.FakeCli.Tests` | 0 | Passed: 64, Failed: 0, Skipped: 0 (229 ms). | `engineering-logs/job79/fakecli-tests.log` |
 | `PLANWHARF_CI_LOGS=engineering-logs/job79 node scripts/engineering/ci.cjs` | 1 | Passed: 465, Failed: 1 (`pr-patch`: `native/porting/jobs/79-independent-review.md:3: trailing whitespace`). All syntax checks, `working-patch`, `staged-patch`, `engine/*.test.cjs`, and `scripts/engineering/*.test.cjs` passed. | `engineering-logs/job79/ci-cjs.log` |
 
-## 1920x1080 Screenshot inspection
+## Final verification commands and observed results (`ST-07`)
 
-`LogsScreenshotTests.Captures_1920x1080_logs_overview_and_selected_copy_screenshots_using_isolated_data` passed during the full `Planwharf.Native.Tests` run after registering all 41 `Strings.cs` keys. Both rendered PNGs were visually inspected and archived in `engineering-logs/job79/` before restoring `docs/images/job79/` (to avoid modifying files outside `ST-06` scope):
+| Command | Exit | Observed result |
+|---|---|---|
+| `python3 .agents/check-updates.py` | 0 | Read-only check passed; upstream ECC and Matt Pocock skill updates available; none installed. |
+| `dotnet build native/Planwharf.Engine -warnaserror` | 0 | 0 warnings, 0 errors (`IsAotCompatible=true`). |
+| `dotnet build native/Planwharf.Native -warnaserror` | 0 | 0 warnings, 0 errors. |
+| `dotnet test native/Planwharf.Engine.Tests` | 0 | Passed: 4,107, Failed: 0, Skipped: 0 (1 m 5 s). |
+| `dotnet test native/Planwharf.Native.Tests` | 0 | Passed: 744, Failed: 0, Skipped: 0 (1 m 15 s). Restored 4 historical `docs/design/new-look/sections/chat-*-after.png` files touched by `ChatSectionScreenshotTests`. |
+| `dotnet test native/Planwharf.FakeCli.Tests` | 0 | Passed: 64, Failed: 0, Skipped: 0 (228 ms). |
+| `PLANWHARF_CI_LOGS=engineering-logs/job79 node scripts/engineering/ci.cjs` | pending post-commit | Pre-commit run passed 465/466 (`working-patch`, `staged-patch`, all syntax & JS test checks), with `pr-patch` flagging committed `9c4eba3` until this verification commit lands; re-run post-commit. |
 
-- `engineering-logs/job79/logs-overview-1920x1080.png`: `1920 x 1080`, 8-bit/color RGB PNG, SHA-256 `50f018779b64cbbc932295b4058951b9138f81dcba0999d010c8f7010470968e`. Verified `Logs` tab active, `10 min` / `30 min` (active) / `60 min` chips, `All` (active) / `Engine` / `Workers` / `Lead` chips, `Copy (8)`, `Engine-wide` badge with redacted `Bearer [REDACTED]`, `Workers` failed command with `Command exit: 1`, separate `Provider exit: 1`, and `Lead` entries with `Provider exit: 0`.
-- `engineering-logs/job79/logs-selected-copy-1920x1080.png`: `1920 x 1080`, 8-bit/color RGB PNG, SHA-256 `94681708bc607e1a62abc521024b8c0bbf9b27a1495f6ea9d29f40b466f8ecb0`. Verified `60 min` range active, two selected rows (`attempt-1` with `Command exit: 127` and `attempt-2` provider exit), `Copy selected (2)`, `Clear selection` enabled, and `"Copied 2 selected log entries."` rendered.
-- Tracked `ST-05` screenshots in `docs/images/job79/` retain SHA-256 `4027b5f0462d5b05b0db0379f08e1019d47c5d3b0745dc66ca34a4be1eb7b67c` (`logs-overview-1920x1080.png`) and `f3298715cc2bccc8417d2c180515567f2a92167d5bafbf873ed4f155e8592fdb` (`logs-selected-copy-1920x1080.png`).
+## Fresh 1920x1080 screenshot verification (`ST-07`)
+
+Visual inspection of the fresh `1920x1080` PNGs generated by `LogsScreenshotTests` in `docs/images/job79/`:
+
+- `docs/images/job79/logs-overview-1920x1080.png`: `1920 x 1080`, 8-bit/color RGB PNG, SHA-256 `7ec2782e3fb5cae14d140dcdd83dc29a6d553cdadf0b07e6254435e16f75e458`.
+- `docs/images/job79/logs-selected-copy-1920x1080.png`: `1920 x 1080`, 8-bit/color RGB PNG, SHA-256 `eac144e90e21372a33e48f809ee41edfe65e874cf9d8efe90fc53d26f4c835eb`.
 
 ## Limitations and checks not run
 
-- Final independent verification (`ST-07`) after `Strings.cs` registration and remaining findings (`ST-05` Findings 2–4 and `79-independent-review.md:3` whitespace) has not run yet.
 - Windows and macOS GitHub CI runs (and remote Linux CI) were not executed locally.
 - Native AOT `dotnet publish` was not executed locally.
 - Manual desktop interactive inspection by the owner was not run.
-- No push, pull request, or merge was executed.
+- No push, pull request, or merge was executed (`PR #?`).

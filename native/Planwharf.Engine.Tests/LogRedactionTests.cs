@@ -31,7 +31,9 @@ public sealed class LogRedactionTests
         // Ordinary prose containing "basic" must not be corrupted.
         Assert.Equal("basic authentication check passed", LogRedaction.Redact("basic authentication check passed"));
         Assert.Equal("Basic setup instructions", LogRedaction.Redact("Basic setup instructions"));
-        Assert.Equal("Bearer \"quoted\"", LogRedaction.Redact("Bearer \"quoted\""));
+        Assert.Equal("Bearer [REDACTED]", LogRedaction.Redact("Bearer \"quoted\""));
+        Assert.Equal("Bearer [REDACTED]", LogRedaction.Redact("Bearer 'single-quoted secret'"));
+        Assert.Equal("Authorization: Bearer [REDACTED]", LogRedaction.Redact("Authorization: Bearer \"quoted-secret\""));
     }
 
     [Fact]

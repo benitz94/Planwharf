@@ -391,10 +391,11 @@ public sealed class LogsAcceptanceTests : IDisposable
         Assert.Equal(25, finalSnap.Entries.Count(e => e.Source == LogSourceKind.Worker));
         Assert.Equal(25, finalSnap.Entries.Count(e => e.Source == LogSourceKind.Lead));
 
-        // 3. Non-existent root directories currently surface containment warnings in MissingSources (finding documented in 79-independent-review.md).
+        // 3. Non-existent root directories on an uninitialized notebook return empty cleanly without false containment warnings.
         var missingRoot = Path.Combine(_root, "does-not-exist");
         var missingRootResult = await orchestrator.ReadLogsAsync("alpha", 30, null, BaseNowUtc, TimeZoneInfo.Utc, missingRoot, Path.Combine(missingRoot, ".attempts-plan"));
         Assert.Null(missingRootResult.Error);
-        Assert.NotEmpty(missingRootResult.MissingSources);
+        Assert.Empty(missingRootResult.Entries);
+        Assert.Empty(missingRootResult.MissingSources);
     }
 }

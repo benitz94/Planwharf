@@ -60,17 +60,7 @@ public sealed partial class MainWindow
         previous.Dispose();
     }
 
-    void OnLogsOpened()
-    {
-        logsCopyFeedback = null;
-        if (api != null && !string.IsNullOrWhiteSpace(projectId) && !logsLoading
-            && (logsResult == null || !string.Equals(logsLoadedProjectId, projectId, StringComparison.Ordinal)))
-        {
-            _ = LoadLogsAsync();
-        }
-    }
-
-    void OnLogsProjectChanged()
+    void ResetLogsState()
     {
         logsGeneration++;
         CancelLogsLoad();
@@ -81,6 +71,26 @@ public sealed partial class MainWindow
         logsSelectedIds.Clear();
         logsCopyFeedback = null;
         sideSig = null;
+    }
+
+    void OnLogsOpened()
+    {
+        logsCopyFeedback = null;
+        if ((logsLoadedProjectId != null && !string.Equals(logsLoadedProjectId, projectId, StringComparison.Ordinal))
+            || (logsResult != null && !string.Equals(logsResult.ProjectId, projectId, StringComparison.Ordinal)))
+        {
+            ResetLogsState();
+        }
+        if (api != null && !string.IsNullOrWhiteSpace(projectId) && !logsLoading
+            && (logsResult == null || !string.Equals(logsLoadedProjectId, projectId, StringComparison.Ordinal)))
+        {
+            _ = LoadLogsAsync();
+        }
+    }
+
+    void OnLogsProjectChanged()
+    {
+        ResetLogsState();
         if (sideMode == "logs" && api != null && !string.IsNullOrWhiteSpace(projectId))
             _ = LoadLogsAsync();
     }
@@ -181,6 +191,12 @@ public sealed partial class MainWindow
 
     void LogsSide()
     {
+        if ((logsLoadedProjectId != null && !string.Equals(logsLoadedProjectId, projectId, StringComparison.Ordinal))
+            || (logsResult != null && !string.Equals(logsResult.ProjectId, projectId, StringComparison.Ordinal)))
+        {
+            ResetLogsState();
+        }
+
         if (api != null && !string.IsNullOrWhiteSpace(projectId) && logsResult == null && !logsLoading && logsError == null
             && !string.Equals(logsLoadedProjectId, projectId, StringComparison.Ordinal))
         {

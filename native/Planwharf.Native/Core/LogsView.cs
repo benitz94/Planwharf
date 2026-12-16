@@ -163,7 +163,12 @@ public static class LogsView
     {
         var normalizedRange = NormalizeRange(rangeMinutes);
         var normalizedSource = NormalizeSource(source);
-        var sanitizedError = SanitizeErrorText(error ?? result?.Error);
+        var matchingResult = !string.IsNullOrWhiteSpace(projectId)
+            && result != null
+            && string.Equals(result.ProjectId, projectId, StringComparison.Ordinal)
+            ? result
+            : null;
+        var sanitizedError = SanitizeErrorText(error ?? matchingResult?.Error);
 
         if (string.IsNullOrWhiteSpace(projectId))
         {
@@ -216,38 +221,38 @@ public static class LogsView
                 CanCopy: false);
         }
 
-        var rows = (result?.Entries ?? [])
+        var rows = (matchingResult?.Entries ?? [])
             .Select(entry => ToRow(entry, localZone))
             .ToArray();
 
         var notices = new List<string>();
-        if (result != null)
+        if (matchingResult != null)
         {
-            if (result.MissingSources.Count > 0)
+            if (matchingResult.MissingSources.Count > 0)
             {
-                var missing = string.Join(", ", result.MissingSources.Select(s => SanitizeErrorText(s) ?? "").Where(s => s.Length > 0));
+                var missing = string.Join(", ", matchingResult.MissingSources.Select(s => SanitizeErrorText(s) ?? "").Where(s => s.Length > 0));
                 if (missing.Length > 0)
                     notices.Add(Strings.Format("Unavailable log sources: {0}", missing));
             }
 
-            foreach (var warning in result.Warnings)
+            foreach (var warning in matchingResult.Warnings)
             {
                 var cleanWarning = SanitizeErrorText(warning);
                 if (!string.IsNullOrWhiteSpace(cleanWarning) && !notices.Contains(cleanWarning, StringComparer.Ordinal))
                     notices.Add(cleanWarning);
             }
 
-            if (result.UntimestampedCount > 0 && !notices.Any(n => n.Contains("no timestamp", StringComparison.OrdinalIgnoreCase)))
+            if (matchingResult.UntimestampedCount > 0 && !notices.Any(n => n.Contains("no timestamp", StringComparison.OrdinalIgnoreCase)))
             {
-                var note = result.UntimestampedCount == 1
+                var note = matchingResult.UntimestampedCount == 1
                     ? Strings.T("1 older record had no timestamp and is not shown in this timed range.")
-                    : Strings.Format("{0} older records had no timestamp and are not shown in this timed range.", result.UntimestampedCount);
+                    : Strings.Format("{0} older records had no timestamp and are not shown in this timed range.", matchingResult.UntimestampedCount);
                 notices.Add(note);
             }
         }
 
-        var truncated = result?.Truncated == true;
-        var totalMatched = result?.TotalMatched ?? rows.Length;
+        var truncated = matchingResult?.Truncated == true;
+        var totalMatched = matchingResult?.TotalMatched ?? rows.Length;
         string? truncatedMessage = truncated
             ? Strings.Format("Showing the newest {0} of {1} matching entries.", rows.Length, totalMatched)
             : null;

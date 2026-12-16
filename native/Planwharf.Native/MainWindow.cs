@@ -313,7 +313,15 @@ public sealed partial class MainWindow : Window
     {
         if (snapshot == null) return;
         var projects = ProjectViews.Projects(snapshot);
-        if (projectId == null || projects.All(p => p.Id != projectId)) projectId = projects.FirstOrDefault()?.Id;
+        if (projectId == null || projects.All(p => p.Id != projectId))
+        {
+            var nextProjectId = projects.FirstOrDefault()?.Id;
+            if (!string.Equals(projectId, nextProjectId, StringComparison.Ordinal))
+            {
+                projectId = nextProjectId;
+                ResetLogsState();
+            }
+        }
         RenderProjects(projects);
         var openCount = (snapshot?["decisionsInbox"]?["openCount"] is JsonValue ocVal && ocVal.TryGetValue<int>(out var oc) ? oc : (snapshot?["decisionsInbox"]?["open"] as JsonArray)?.Count)
             ?? (decisionsPayload?["openCount"] is JsonValue dpVal && dpVal.TryGetValue<int>(out var dpc) ? dpc : (decisionsPayload?["open"] as JsonArray)?.Count ?? 0);
@@ -1721,7 +1729,11 @@ public sealed partial class MainWindow : Window
         try
         {
             var id = await api.CreateProjectAsync(created.Name, created.Folder);
-            if (id != null) projectId = id;
+            if (id != null && !string.Equals(projectId, id, StringComparison.Ordinal))
+            {
+                projectId = id;
+                OnLogsProjectChanged();
+            }
             listSig = threadSig = sideSig = null;
             hint.Text = Strings.T("Project created. Choose its team, then tell the lead what to build."); hint.Foreground = Palette.Accent;
         }

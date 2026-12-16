@@ -179,7 +179,7 @@ public static partial class LogsReader
         ct.ThrowIfCancellationRequested();
 
         // 1. Engine-wide diary (native-csharp.log)
-        if (!string.IsNullOrWhiteSpace(context.DataFolder))
+        if (!string.IsNullOrWhiteSpace(context.DataFolder) && !IsUninitializedDirectory(context.DataFolder))
         {
             var diaryPath = ResolveTrustedFile(context.DataFolder, "native-csharp.log");
             if (diaryPath is not null)
@@ -447,7 +447,7 @@ public static partial class LogsReader
         ct.ThrowIfCancellationRequested();
 
         // 1. invocations.jsonl (orchestrator / supervisor rows matching projectId)
-        if (!string.IsNullOrWhiteSpace(context.AttemptsFolder))
+        if (!string.IsNullOrWhiteSpace(context.AttemptsFolder) && !IsUninitializedDirectory(context.AttemptsFolder))
         {
             var invPath = ResolveTrustedFile(context.AttemptsFolder, "invocations.jsonl");
             if (invPath is null)
@@ -878,7 +878,7 @@ public static partial class LogsReader
         }
 
         // Read attempts.json strictly scoped to this project (including its research megaTasks).
-        if (!string.IsNullOrWhiteSpace(context.AttemptsFolder))
+        if (!string.IsNullOrWhiteSpace(context.AttemptsFolder) && !IsUninitializedDirectory(context.AttemptsFolder))
         {
             var attemptsPath = ResolveTrustedFile(context.AttemptsFolder, "attempts.json");
             if (attemptsPath is null)
@@ -1706,6 +1706,26 @@ public static partial class LogsReader
     static readonly Regex WindowsReservedName = new(
         @"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    static bool IsUninitializedDirectory(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path))
+            return false;
+        if (Directory.Exists(path) || File.Exists(path))
+            return false;
+        try
+        {
+            return Directory.ResolveLinkTarget(path, returnFinalTarget: false) is null;
+        }
+        catch (IOException)
+        {
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     internal static string? ResolveTrustedFile(string rootFolder, string relativePath)
     {

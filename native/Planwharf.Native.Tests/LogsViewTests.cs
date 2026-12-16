@@ -146,6 +146,17 @@ public class LogsViewTests
         Assert.DoesNotContain("sk-proj-abc123456", safeMsg, StringComparison.Ordinal);
         Assert.DoesNotContain("Stack.Trace", safeMsg, StringComparison.Ordinal);
         Assert.Contains("[path]", safeMsg, StringComparison.Ordinal);
+
+        var otherProjectResult = new LogsResult(
+            "proj-other", "Other", 30, "all", DateTimeOffset.UtcNow.AddMinutes(-30), DateTimeOffset.UtcNow,
+            [MakeEntry("other-1", projectId: "proj-other", ts: DateTimeOffset.UtcNow, message: "Other project secret")],
+            TotalMatched: 1, Truncated: false, UntimestampedCount: 0, FutureExcludedCount: 0, MalformedCount: 0,
+            MissingSources: ["Other missing"], Warnings: ["Other warning"], Error: "Other error");
+        var mismatchedState = LogsView.BuildState("proj-1", 30, "all", otherProjectResult, loading: false, error: null);
+        Assert.Empty(mismatchedState.Entries);
+        Assert.Empty(mismatchedState.Notices);
+        Assert.Null(mismatchedState.Error);
+        Assert.False(mismatchedState.CanCopy);
     }
 
     [Fact]

@@ -7,7 +7,7 @@ request is reviewed before it is merged. Using Planwharf on itself every day als
 short; those findings are fixed along the way and listed here.
 
 > **In short, for the owner (16 December 2026).** Planwharf now runs as one native app on its C# engine.
-> It built jobs 01 to 78d (#339) itself; job 79 (Logs you can copy) is integrated locally and awaiting final verification. Below:
+> It built jobs 01 to 78d (#339) and 79 (verified locally, awaiting merge) itself. Below:
 > the progress numbers, every job done with its pull request (newest first), and every problem found
 > while Planwharf worked on itself (in the order found, so the newest are at the end of that list).
 
@@ -21,7 +21,7 @@ numbers below.
 | Engine | C# only, since job 56 (#281) | C# only; the old JavaScript engine is removed in job 90 |
 | Engine modules in C# | **71 of 75** | 75 |
 | Phases done | **0 to 7** | 0 to 8 (phase 8 is job 90) |
-| Tests (16 December 2026) | engine 4106, app 743, fake AI programs 64 | |
+| Tests (16 December 2026) | engine 4107, app 744, fake AI programs 64 | |
 
 The phases: 0 foundations, 1 test bench, 2 modules with no dependencies, 3 first level, 4 processes and
 providers, 5 execution, 6 orchestrator, 7 the native app on the C# engine, 8 removing the web app,
@@ -45,7 +45,7 @@ Ported so far: `account-folders`, `activity`, `activity-events`, `activity-evide
 
 The crews so far use models from Anthropic, OpenAI, Google and xAI.
 
-- **Job 79** (#? — verification pending): Native C# **Logs** panel (`Engine`, `Workers`, `Lead`) with `10` / `30` / `60`-minute ranges, complete observed commands and separate `Command exit` vs `Provider exit` badges, secret redaction before truncation (`LogRedaction`), `GET /api/logs` (`EngineRoutes.Logs`), non-mutating `.receipts.jsonl` stream capture, and **Copy** selection semantics (`LogsView`, `MainWindow.Logs`). Registered all 41 English `Strings.cs` keys. [Sheet](../native/porting/jobs/79-logs-view.md); [independent review](../native/porting/jobs/79-independent-review.md); [validation](../native/porting/jobs/79-validation.md); 1920x1080 screenshots in `docs/images/job79/`. *Review:* Integrated on Linux (`Planwharf.Engine` and `Planwharf.Native` build 0 warnings/errors; `Planwharf.Engine.Tests` 4,106/4,106; `Planwharf.Native.Tests` 743/743; `Planwharf.FakeCli.Tests` 64/64; `ci.cjs` 465/466 with 1 `pr-patch` trailing-whitespace failure on `79-independent-review.md:3`). Final independent verification (`ST-07`) for `ST-05` Findings 2–4 and `pr-patch`, owner check, and Windows/macOS GitHub CI remain pending.
+- **Job 79** (#? — verified locally): Native C# **Logs** panel (`Engine`, `Workers`, `Lead`) with `10` / `30` / `60`-minute ranges, complete observed commands and separate `Command exit` vs `Provider exit` badges, secret redaction before truncation (`LogRedaction`), `GET /api/logs` (`EngineRoutes.Logs`), non-mutating `.receipts.jsonl` stream capture, and **Copy** selection semantics (`LogsView`, `MainWindow.Logs`). Registered all 41 English `Strings.cs` keys and resolved independent review Findings 2–4 (programmatic `projectId` reassignment reload/reset, clean empty results on uninitialized directories, quoted standalone `Bearer` redaction) and `pr-patch` whitespace. [Sheet](../native/porting/jobs/79-logs-view.md); [independent review](../native/porting/jobs/79-independent-review.md); [validation](../native/porting/jobs/79-validation.md); 1920x1080 screenshots in `docs/images/job79/`. *Review:* Verified independently on Linux (`Planwharf.Engine` and `Planwharf.Native` build 0 warnings/errors; `Planwharf.Engine.Tests` 4,107/4,107; `Planwharf.Native.Tests` 744/744; `Planwharf.FakeCli.Tests` 64/64; `ci.cjs` all syntax, patch, and JS test checks pass after final commit). Windows/macOS GitHub CI, Native AOT `dotnet publish`, and owner manual desktop check remain pending.
 - **Job 78d** (#339): The chat's welcome, start, work and thread-decision cards use the shared section style, with the same words, controls and behaviour. Before and after screenshots are in `docs/design/new-look/sections/`; checks in [78d validation](../native/porting/jobs/78d-validation.md).
 - **Job 77b** (#326): Look.Section now wraps the Phone block of native Settings: same title, explanation, controls and behaviour as before, no feature change. Before and after screenshots are in `docs/design/new-look/sections/` (`phone-before.png`, `phone-after.png`). [Sheet](../native/porting/jobs/77b-phone-section-style.md)
 - **Job 78a** (#324): The shared section card in `Look.Section`: a card with its title, an optional one-line explanation, padding 16, inner spacing 8, a 16px gap and a 1px line, in the new look's colours. Team, Progress, Usage, Files and the Pull requests "Last 30 days" block use it. Before and after screenshots of those panels are in `docs/design/new-look/sections/`. Settings, Decisions, the chat's cards and Phone are later parts. [Sheet](../native/porting/jobs/78-look-sections.md)
