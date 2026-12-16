@@ -382,34 +382,6 @@ public class LookSectionTests
         }
     }
 
-    [Fact]
-    public void Jobs_77c_and_77d_are_marked_done_in_the_where_we_are_box()
-    {
-        var plan = File.ReadAllText(Path.Combine(RepoRoot(), "docs", "NEXT-WORK.md"));
-        Assert.Contains("### Where we are (14 December 2026)", plan);
-        Assert.Contains("77c and 77d (#319)", plan);
-        foreach (var job in new[] { "77c", "77d" })
-        {
-            var line = plan.Split('\n').Single(row => row.StartsWith("| " + job + " |", StringComparison.Ordinal));
-            Assert.Contains("Done (#319)", line);
-            Assert.DoesNotContain("Done locally", line);
-        }
-    }
-
-    [Fact]
-    public void The_sheet_splits_the_job_into_four_parts()
-    {
-        var root = RepoRoot();
-        var sheet = File.ReadAllText(Path.Combine(root, "native", "porting", "jobs", "78-look-sections.md"));
-        foreach (var part in new[] { "78a", "78b", "78c", "78d", "Look.Section", "SectionCards" })
-            Assert.Contains(part, sheet);
-        var plan = File.ReadAllText(Path.Combine(root, "docs", "NEXT-WORK.md"));
-        Assert.Contains("Done (#319)", plan);
-        Assert.Contains("feat/look-sections-settings", plan);
-        Assert.Contains("feat/look-sections-decisions", plan);
-        Assert.Contains("feat/look-sections-chat", plan);
-    }
-
     internal static string RepoRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

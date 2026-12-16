@@ -256,8 +256,8 @@ test('assessSheet rejects empty text, malformed structures, and premature implem
 
 test('documentation names job 42 as the phase 4 sheet and points to its port, whatever the status now', () => {
   const next = read('docs/NEXT-WORK.md');
-  assert.match(next, /\| 42 \| 4\. Processes and providers \| Write the sheet:.*\| `port\/42-sheet` \| [^|]+ \|/);
-  assert.match(next, /\| 43 \| 4\. \| Port them, as sheet 42 says\..*\| `port\/43-phase4` \| [^|]+ \|/);
+  assert.match(next, /^- \*\*42 — [^*]+\*\* Write the sheet:.*\*\(4\. Processes and providers · branch `port\/42-sheet`\)\*/m);
+  assert.match(next, /^- \*\*43 — [^*]+\*\* Port them, as sheet 42 says\..*\*\(4\. · branch `port\/43-phase4`\)\*/m);
   const built = read('docs/BUILT-WITH-PLANWHARF.md');
   assert.match(built, /Job 42/);
 });

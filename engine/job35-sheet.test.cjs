@@ -218,9 +218,9 @@ test('documentation names job 35 as the sandbox sheet, whatever its status now',
   // The plan and the progress page move on after the review: only the job's place is checked, not a status
   // that is true only on the job's own branch.
   const next = read('docs/NEXT-WORK.md');
-  assert.match(next, /\| 35 \| Safety \| \*\*Sandbox sheet\*\*.*\| `docs\/sandbox-sheet` \| [^|]+ \|/);
+  assert.match(next, /^- \*\*35 — [^*]+\*\* \*\*Sandbox sheet\*\*.*\*\(Safety · branch `docs\/sandbox-sheet`\)\*/m);
   const built = read('docs/BUILT-WITH-PLANWHARF.md');
-  assert.match(built, /\| 35 \| (?:#\?|#\d+) \|/);
+  assert.match(built, /^- \*\*Job 35\*\* \((?:#\?|#\d+)\)/m);
   assert.match(built, /Sheet only: build is a later job/);
 });
 

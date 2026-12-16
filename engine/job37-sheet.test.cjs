@@ -233,9 +233,9 @@ test('assessSheet rejects empty text, malformed structures, and premature implem
 test('documentation names job 37 as the phase 3 sheet and points to its port, whatever the status now', () => {
   // The plan and the progress page move on after the review: only the job's place and its port are checked.
   const next = read('docs/NEXT-WORK.md');
-  assert.match(next, /\| 37 \| 3\. First level \| Write the sheet:.*\| `port\/37-sheet` \| [^|]+ \|/);
-  assert.match(next, /\| \d+ \| 3\. \| Port them, as sheet 37 says \| `port\/\d+-phase3` \| [^|]+ \|/);
+  assert.match(next, /^- \*\*37 — [^*]+\*\* Write the sheet:.*\*\(3\. First level · branch `port\/37-sheet`\)\*/m);
+  assert.match(next, /^- \*\*\d+ — [^*]+\*\* Port them, as sheet 37 says.*\*\(3\. · branch `port\/\d+-phase3`\)\*/m);
   const built = read('docs/BUILT-WITH-PLANWHARF.md');
-  assert.match(built, /\| 37 \| (?:#\?|#\d+) \|/);
+  assert.match(built, /^- \*\*Job 37\*\* \((?:#\?|#\d+)\)/m);
   assert.match(built, /Sheet only: build is Job \d+/);
 });
