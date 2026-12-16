@@ -55,7 +55,7 @@ Jobs are numbered in order; the porting jobs 01 to 04 come first.
 
 - **Done:** jobs 01 to 60, 72, 74 (with 74a to 74d), 75 (with 75a and 75b; 75b part 3 is #311), 76, 77, 77a, 77c and 77d (#319), 78a (#324), 77b (#326), 78b (#327), and 78c (built on `feat/look-sections-decisions`, awaiting merge).
 - **In progress:** 78. Part 78d is still to do.
-- **Next, in this order:** 78d, then 79 to 92.
+- **Next, in this order:** 78d, then 79 to 93.
 - The numbers 61 to 71 and 73 are not used any more: those jobs were renumbered 74 to 86 on 11 December.
 - Keep this box up to date with every merged job, in the same branch as the job.
 
@@ -156,6 +156,7 @@ Jobs are numbered in order; the porting jobs 01 to 04 come first.
 | 90 | After the port | **Benchmarks**, repeated on small, medium and large tasks: reliability, defects, time and quota, Planwharf against each AI tool alone; no saving claimed that the numbers do not show | — | To do |
 | 91 | After the port | **Models chosen by results**: the step outcomes of job 36 and the benchmarks rank the models per kind of work, once there are enough examples; the owner's roles and limits still decide | — | To do |
 | 92 | Fixes | **Logs you can copy** (owner, December 2026): a Logs view that shows what Planwharf did in the last 10 minutes, 30 minutes or 1 hour (engine, workers and lead, with times), and a **Copy** button that copies the chosen part so the owner can paste it to whoever is helping. Nothing secret in it: tokens and keys are masked. Tests for each time range, the masking and the Copy button; a 1920x1080 screenshot in the pull request | `feat/logs-view` | To do |
+| 93 | Fixes | **Say "Nothing to do, limit reached." when the whole team is out of quota** (owner, 14 December 2026). When every model that could build, verify or lead has reached its quota limit, the chat and the work card say so in one plain line, with the time the first limit resets, instead of an empty or confusing state (for example "Approve and start" with nobody to do the work). No extra model calls. Tests for all-at-limit, one model left, and a reset time; a 1920x1080 screenshot in the pull request | `fix/limit-reached` | To do |
 
 
 Every phase ends with the review done, CI green on Windows, macOS and Linux, and the comparison showing
