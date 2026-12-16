@@ -51,11 +51,11 @@ public static class PanelViews
         var labels = (snapshot["models"] as JsonArray ?? []).OfType<JsonObject>().ToDictionary(model => S(model["id"]), model => S(model["label"]));
         string Label(string id) => labels.TryGetValue(id, out var label) && label.Length > 0 ? label : id.Length > 0 ? id : Strings.T("not assigned");
         var steps = (row?["subTasks"] as JsonArray ?? row?["megaTask"]?["subTasks"] as JsonArray ?? []).OfType<JsonObject>()
-            .Select(sub => new ProgressStep(S(sub["status"]) is { Length: > 0 } s ? s.ToLowerInvariant() : Strings.T("planned"), S(sub["title"]) is var t && t.Length > 140 ? t[..140] : t,
+            .Select(sub => new ProgressStep(S(sub["status"]) is { Length: > 0 } s ? s.ToLowerInvariant() : Strings.T("planned"), S(sub["title"]),
                 Label(S(sub["assignedModelId"]) is { Length: > 0 } a ? a : S(sub["modelId"])))).ToList();
         // A pull request fix is followed in the Pull requests panel, not in the project's progress.
         var recent = (snapshot["execution"]?["timeline"] as JsonArray ?? []).OfType<JsonObject>().Where(e => S(e["projectId"]) == projectId && !S(e["type"]).StartsWith("PR_FIX_", StringComparison.Ordinal))
-            .TakeLast(15).Reverse().Select(e => (Clock(S(e["createdAt"]), zone), S(e["summary"]) is var text && text.Length > 200 ? text[..200] : text)).ToList();
+            .TakeLast(15).Reverse().Select(e => (Clock(S(e["createdAt"]), zone), S(e["summary"]))).ToList();
         var folder = S(row?["folder"]);
         var subs = (row?["subTasks"] as JsonArray ?? row?["megaTask"]?["subTasks"] as JsonArray ?? []).OfType<JsonObject>();
         var open = subs.Any(sub => S(sub["status"]).ToUpperInvariant() is "RUNNING" or "PENDING" or "WORKING" or "WAITING" || S(sub["status"]).StartsWith("WAITING", StringComparison.OrdinalIgnoreCase));

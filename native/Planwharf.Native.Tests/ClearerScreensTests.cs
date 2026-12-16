@@ -214,7 +214,7 @@ public class ClearerScreensTests
     }
 
     [Fact]
-    public void Long_event_text_is_cut_and_a_broken_time_still_shows_the_event()
+    public void Long_event_text_is_kept_whole_and_a_broken_time_still_shows_the_event()
     {
         var longSummary = "Add the chart: Finished Add the chart. " + new string('x', 300);
         var snapshot = new JsonObject
@@ -233,8 +233,8 @@ public class ClearerScreensTests
         var ev = Assert.IsType<EventItem>(thread[0]);
         Assert.Equal(2, ev.Count);
         Assert.Equal(DateTimeOffset.MinValue, ev.At);
-        Assert.True(ev.Text.Length <= 260);
-        Assert.EndsWith("…", ev.Text);
+        // The whole text is kept; the chat shows a short line with "more" for the rest.
+        Assert.EndsWith(new string('x', 300), ev.Text);
     }
 
     [Fact]
