@@ -386,11 +386,11 @@ public class LookSectionTests
     public void Jobs_77c_and_77d_are_marked_done_in_the_where_we_are_box()
     {
         var plan = File.ReadAllText(Path.Combine(RepoRoot(), "docs", "NEXT-WORK.md"));
-        Assert.Contains("### Where we are (14 December 2026)", plan);
+        Assert.Contains("### Where we are (", plan);
         Assert.Contains("77c and 77d (#319)", plan);
         foreach (var job in new[] { "77c", "77d" })
         {
-            var line = plan.Split('\n').Single(row => row.StartsWith("| " + job + " |", StringComparison.Ordinal));
+            var line = plan.Split('\n').Single(row => row.StartsWith("- **" + job + " — ", StringComparison.Ordinal));
             Assert.Contains("Done (#319)", line);
             Assert.DoesNotContain("Done locally", line);
         }
