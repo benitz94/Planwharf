@@ -18,9 +18,9 @@ numbers below.
 
 | | Now | At the end |
 |---|---|---|
-| Engine | C# only, since job 56 (#281) | C# only; the old JavaScript engine is removed in job 89 |
+| Engine | C# only, since job 56 (#281) | C# only; the old JavaScript engine is removed in job 90 |
 | Engine modules in C# | **71 of 75** | 75 |
-| Phases done | **0 to 7** | 0 to 8 (phase 8 is job 89) |
+| Phases done | **0 to 7** | 0 to 8 (phase 8 is job 90) |
 | Tests (16 December 2026) | engine 4074, app 683, fake AI programs 64 | |
 
 The phases: 0 foundations, 1 test bench, 2 modules with no dependencies, 3 first level, 4 processes and
@@ -55,7 +55,7 @@ The crews so far use models from Anthropic, OpenAI, Google and xAI.
 - **Job 77a** (#314): The Phone section lost the local model; Telegram questions go to the project's lead.
 - **Job 77** (#315): Telegram setup that works first time: three numbered steps and one Save and check connection button.
 - **Job 72** (#290): Commit works on a new computer with no git name or email set up.
-- **Job 60** (#291): Fix in the background made to work end to end (later replaced by the Repairs section, job 88).
+- **Job 60** (#291): Fix in the background made to work end to end (later replaced by the Repairs section, job 89).
 - **Job 59** (#286): The app adds itself to the system app list; releases build only the three main platforms.
 - **Job 58** (#284): Telegram shows the Build and Verify lines again on the C# engine.
 - **Job 57** (#285): The Files panel keeps the first letter of each path, and Commit is under the Files list too.
