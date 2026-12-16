@@ -71,11 +71,12 @@ public static partial class EngineRoutes
 
     static readonly Dictionary<string, RouteHandler> Routes = Build();
 
-    // Implemented by EngineRoutes.Team.cs, EngineRoutes.Projects.cs, EngineRoutes.PullRequests.cs and EngineRoutes.App.cs.
+    // Implemented by EngineRoutes.Team.cs, EngineRoutes.Projects.cs, EngineRoutes.PullRequests.cs, EngineRoutes.App.cs and EngineRoutes.Logs.cs.
     static partial void AddTeamRoutes(IDictionary<string, RouteHandler> table);
     static partial void AddProjectRoutes(IDictionary<string, RouteHandler> table);
     static partial void AddPullRequestRoutes(IDictionary<string, RouteHandler> table);
     static partial void AddAppRoutes(IDictionary<string, RouteHandler> table);
+    static partial void AddLogsRoutes(IDictionary<string, RouteHandler> table);
 
     static Dictionary<string, RouteHandler> Build()
     {
@@ -117,6 +118,7 @@ public static partial class EngineRoutes
         AddRepositoryRoutes(table);
         AddPullRequestRoutes(table);
         AddAppRoutes(table);
+        AddLogsRoutes(table);
         return table;
     }
 

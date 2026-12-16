@@ -1544,7 +1544,9 @@ public static class Runner
         Action<AskProgress>? onProgress = null,
         Func<string>? talkInstruction = null,
         Func<string>? additionInstruction = null,
-        Func<ProcessStartInfo, Process>? processRunner = null)
+        Func<ProcessStartInfo, Process>? processRunner = null,
+        Action<JsonObject>? onLogEvent = null,
+        Func<DateTimeOffset>? utcNow = null)
     {
         if (info == null || string.IsNullOrWhiteSpace(info["question"]?.ToString()))
         {
@@ -1655,6 +1657,102 @@ public static class Runner
         var tcs = new TaskCompletionSource<AskOrchestratorResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         var settled = 0;
         var stderrBuffer = new StringBuilder();
+        var clock = utcNow ?? (() => DateTimeOffset.UtcNow);
+        var leadModelObj = info["model"] as JsonObject;
+        var leadProjectId = info["projectId"]?.ToString();
+        var leadRole = info["purpose"]?.ToString() == "supervisor" ? "supervisor" : "orchestrator";
+        var leadStreamPending = new StringBuilder();
+
+        void EmitLeadReceipt(string eventKind, string message, string? command = null, int? processExit = null, string? status = null, string? output = null)
+        {
+            if (onLogEvent == null || string.IsNullOrWhiteSpace(leadProjectId)) return;
+            try
+            {
+                var rec = new JsonObject
+                {
+                    ["receivedAt"] = LogWireNames.FormatUtc(clock()),
+                    ["projectId"] = leadProjectId,
+                    ["role"] = leadRole,
+                    ["event"] = eventKind,
+                    ["provider"] = spec.Provider,
+                    ["model"] = spec.Model,
+                    ["modelId"] = leadModelObj?["id"]?.ToString(),
+                    ["status"] = status,
+                    ["processExit"] = processExit,
+                    ["message"] = LogRedaction.RedactAndBound(message, LogsLimits.MaxMessageChars, out _)
+                };
+                if (!string.IsNullOrWhiteSpace(command))
+                    rec["command"] = LogRedaction.RedactAndBound(command, LogsLimits.MaxCommandChars, out _);
+                if (!string.IsNullOrWhiteSpace(output))
+                    rec["output"] = LogRedaction.RedactAndBound(output, LogsLimits.MaxOutputChars, out _);
+                onLogEvent(rec);
+            }
+            catch { }
+        }
+
+        void CaptureLeadStreamChunk(string chunk)
+        {
+            if (onLogEvent == null || string.IsNullOrEmpty(chunk)) return;
+            lock (leadStreamPending)
+            {
+                leadStreamPending.Append(chunk);
+                var lines = leadStreamPending.ToString().Split('\n');
+                leadStreamPending.Clear();
+                leadStreamPending.Append(lines[^1]);
+                for (var i = 0; i < lines.Length - 1; i++)
+                    CaptureLeadStreamLine(lines[i].TrimEnd('\r'));
+            }
+        }
+
+        void CaptureLeadStreamLine(string rawLine)
+        {
+            if (string.IsNullOrWhiteSpace(rawLine)) return;
+            try
+            {
+                if (JsonNode.Parse(rawLine) is not JsonObject obj) return;
+                var type = obj["type"]?.ToString();
+                if (type is "error" or "turn.failed" || (type == "result" && obj["is_error"]?.GetValue<bool>() == true))
+                {
+                    var err = obj["error"]?["message"]?.ToString() ?? obj["message"]?.ToString() ?? obj["result"]?.ToString() ?? "Provider reported an error.";
+                    EmitLeadReceipt("lead-error", err, status: "FAILED");
+                }
+                else if (obj["item"] is JsonObject item && item["type"]?.ToString() == "command_execution"
+                    && type is "item.started" or "item.completed" or "item.updated")
+                {
+                    var cmd = item["command"]?.ToString();
+                    EmitLeadReceipt("lead-tool", $"Lead command call ({type})", command: cmd);
+                }
+                else if (obj["event"]?.ToString() == "step_update" && obj["step_update"] is JsonObject step
+                    && step["step_type"]?.ToString() is "tool" or "tool_call")
+                {
+                    var tn = step["tool_name"]?.ToString() ?? "tool";
+                    var parameters = (step["tool_info"] as JsonObject)?["parameters"] as JsonObject ?? step["parameters"] as JsonObject;
+                    var cmd = parameters?["CommandLine"]?.ToString() ?? parameters?["command"]?.ToString() ?? parameters?["cmd"]?.ToString();
+                    EmitLeadReceipt("lead-tool", $"Lead tool call: {tn}", command: cmd);
+                }
+                else
+                {
+                    var block = obj["content_block"] as JsonObject ?? (obj["event"] as JsonObject)?["content_block"] as JsonObject;
+                    if (block is not null && block["type"]?.ToString() == "tool_use")
+                    {
+                        var tn = block["name"]?.ToString() ?? "tool";
+                        var cmd = tn is "Bash" or "PowerShell" ? (block["input"] as JsonObject)?["command"]?.ToString() : null;
+                        EmitLeadReceipt("lead-tool", $"Lead tool call: {tn}", command: cmd);
+                    }
+                    else if (type == "assistant" && obj["message"]?["content"] is JsonArray contentArr)
+                    {
+                        foreach (var part in contentArr.OfType<JsonObject>())
+                        {
+                            if (part["type"]?.ToString() != "tool_use") continue;
+                            var tn = part["name"]?.ToString() ?? "tool";
+                            var cmd = tn is "Bash" or "PowerShell" ? (part["input"] as JsonObject)?["command"]?.ToString() : null;
+                            EmitLeadReceipt("lead-tool", $"Lead tool call: {tn}", command: cmd);
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
 
         void Tick()
         {
@@ -1751,6 +1849,23 @@ public static class Runner
                 answer = diagMsg + (!string.IsNullOrEmpty(answer) ? "\n\n" + answer : "");
             }
 
+            if (onLogEvent != null)
+            {
+                lock (leadStreamPending)
+                {
+                    if (leadStreamPending.Length > 0)
+                    {
+                        CaptureLeadStreamLine(leadStreamPending.ToString().TrimEnd('\r'));
+                        leadStreamPending.Clear();
+                    }
+                }
+                var status = string.IsNullOrEmpty(failure) ? "COMPLETE" : "FAILED";
+                var doneMsg = string.IsNullOrEmpty(failure)
+                    ? $"{spec.Provider} lead turn completed ({ms} ms)"
+                    : $"{spec.Provider} lead turn failed ({failure}): {diag?["message"]?.ToString() ?? error ?? stderr}";
+                EmitLeadReceipt("lead-result", doneMsg, processExit: exitCode, status: status, output: string.IsNullOrWhiteSpace(stderr) ? null : stderr);
+            }
+
             CleanupPhoneScratch();
             tcs.TrySetResult(new AskOrchestratorResult(
                 answer,
@@ -1775,6 +1890,7 @@ public static class Runner
                     if (read <= 0) break;
                     var text = new string(buffer, 0, read);
                     stream.Push(text);
+                    CaptureLeadStreamChunk(text);
                     Bump();
                     Tick();
                 }
@@ -2208,5 +2324,62 @@ public static class Runner
         });
 
         return exitTcs.Task.GetAwaiter().GetResult();
+    }
+
+    /// <summary>
+    /// Appends a minimal UTC receipt record alongside a worker stream log when an arriving line
+    /// lacks a valid upstream timestamp, without altering the raw worker log file.
+    /// </summary>
+    public static bool TryAppendWorkerLineReceipt(
+        string logPath,
+        int seq,
+        string streamName,
+        string line,
+        Func<DateTimeOffset>? utcNow = null)
+    {
+        if (string.IsNullOrWhiteSpace(logPath) || string.IsNullOrWhiteSpace(line))
+            return false;
+
+        if (HasUpstreamTimestamp(line))
+            return false;
+
+        try
+        {
+            var receiptPath = LogsReader.ReceiptPathForLog(logPath);
+            var dir = Path.GetDirectoryName(receiptPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            var now = (utcNow ?? (() => DateTimeOffset.UtcNow))();
+            var record = new JsonObject
+            {
+                ["seq"] = seq,
+                ["stream"] = streamName,
+                ["receivedAt"] = LogWireNames.FormatUtc(now),
+                ["lineHash"] = LogsReader.ComputeLineHash(line)
+            };
+            File.AppendAllText(receiptPath, record.ToJsonString() + "\n", new UTF8Encoding(false));
+            return true;
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
+
+    static bool HasUpstreamTimestamp(string line)
+    {
+        var trimmed = line.TrimStart();
+        if (!trimmed.StartsWith('{')) return false;
+        try
+        {
+            if (JsonNode.Parse(trimmed) is not JsonObject obj) return false;
+            foreach (var key in new[] { "timestamp", "at", "createdAt" })
+            {
+                if (obj[key] is JsonValue val && val.TryGetValue<string>(out var raw))
+                {
+                    var (ts, _) = Logs.ParseSourceTimestamp(raw);
+                    if (ts.HasValue) return true;
+                }
+            }
+        }
+        catch { }
+        return false;
     }
 }

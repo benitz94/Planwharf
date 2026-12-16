@@ -169,6 +169,7 @@ public sealed partial class Orchestrator
                         GrillKind: route.GrillKind);
                     var spoken = await _options.AskModel.AskModelAsync(invocation, cancellationToken).ConfigureAwait(false);
                     if (!AskCurrent(token)) return await AskFinishCancelledAsync(chatKey).ConfigureAwait(false);
+                    RecordLeadTurnReceipt(contextProjectId, lead, spoken, "chat");
                     // A lead that needs usage credits or is out of quota hands the reply to the next lead.
                     var triedLeads = new HashSet<string>(StringComparer.Ordinal) { Text(lead["id"]) };
                     while (AskLeadRefused(spoken) is { } refusal && triedLeads.Count <= 5)
@@ -184,6 +185,7 @@ public sealed partial class Orchestrator
                         _thinkingByKey[chatKey]["lead"] = Text(next["label"]);
                         spoken = await _options.AskModel.AskModelAsync(invocation with { Model = new OrchestratorLeadQuestions.Model(next) }, cancellationToken).ConfigureAwait(false);
                         if (!AskCurrent(token)) return await AskFinishCancelledAsync(chatKey).ConfigureAwait(false);
+                        RecordLeadTurnReceipt(contextProjectId, next, spoken, "chat-refusal-fallback");
                     }
                     // A lead whose run broke (the process died or the provider failed the turn) gets one retry, then
                     // the next usable lead answers this message. The chosen lead stays as it is.
@@ -193,6 +195,7 @@ public sealed partial class Orchestrator
                             Note(contextProjectId, $"{Text(lead["label"])} failed to answer ({spoken.Failure}). Retrying once.");
                         spoken = await _options.AskModel.AskModelAsync(invocation with { Model = new OrchestratorLeadQuestions.Model(lead) }, cancellationToken).ConfigureAwait(false);
                         if (!AskCurrent(token)) return await AskFinishCancelledAsync(chatKey).ConfigureAwait(false);
+                        RecordLeadTurnReceipt(contextProjectId, lead, spoken, "chat-retry");
                         if (AskLeadDied(spoken) && AskNextLead(triedLeads) is { } other)
                         {
                             if (!string.IsNullOrEmpty(contextProjectId))
@@ -202,6 +205,7 @@ public sealed partial class Orchestrator
                             _thinkingByKey[chatKey]["lead"] = Text(other["label"]);
                             spoken = await _options.AskModel.AskModelAsync(invocation with { Model = new OrchestratorLeadQuestions.Model(other) }, cancellationToken).ConfigureAwait(false);
                             if (!AskCurrent(token)) return await AskFinishCancelledAsync(chatKey).ConfigureAwait(false);
+                            RecordLeadTurnReceipt(contextProjectId, other, spoken, "chat-fallback");
                         }
                     }
 

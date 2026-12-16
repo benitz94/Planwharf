@@ -69,6 +69,9 @@ public interface IEngineServices
     // The clock, injectable so tests are deterministic. Returns the current time as the engine formats it.
     Func<string> Now { get; }
 
+    // The local time zone used to interpret offset-less diary timestamps; tests may inject a fixed zone.
+    TimeZoneInfo LocalZone => TimeZoneInfo.Local;
+
     // The provider/model catalog instance, or null when the engine has none wired.
     ProviderModels.IProviderModelsInstance? ProviderModels { get; }
 
