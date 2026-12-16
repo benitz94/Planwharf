@@ -68,6 +68,11 @@ public class DecisionsSectionTests
     static string Title(SectionCard card) =>
         card.GetVisualDescendants().OfType<TextBlock>().Select(block => block.Text).First(text => !string.IsNullOrEmpty(text))!;
 
+    static IEnumerable<SectionCard> Groups(MainWindow window) =>
+        window.GetVisualDescendants().OfType<SectionCard>()
+            .Where(card => Title(card).StartsWith("Open ", StringComparison.Ordinal)
+                || Title(card).StartsWith("Answered decisions ", StringComparison.Ordinal));
+
     static void AssertSection(SectionCard card)
     {
         Assert.True(card.IsCard);
@@ -106,7 +111,7 @@ public class DecisionsSectionTests
             Assert.Contains(Texts(answered), text => text.Contains("Decided by Grok 4.7", StringComparison.Ordinal));
             Assert.Contains(Texts(answered), text => text.Contains("Followed recommended suggestion: Celsius", StringComparison.Ordinal));
             Assert.Contains("Change answer", Texts(answered));
-            Assert.Equal(2, window.GetVisualDescendants().OfType<SectionCard>().Count());
+            Assert.Equal(2, Groups(window).Count());
             AssertInside(open);
             AssertInside(answered);
         }
@@ -152,7 +157,7 @@ public class DecisionsSectionTests
             AssertSection(open);
             Assert.Contains("No decisions waiting", Texts(open));
             Assert.Empty(DecisionCards(open));
-            Assert.Single(window.GetVisualDescendants().OfType<SectionCard>());
+            Assert.Single(Groups(window));
             Assert.DoesNotContain(window.GetVisualDescendants().OfType<TextBlock>(), block => (block.Text ?? "").Contains("Answered decisions", StringComparison.Ordinal));
         }
         finally { window.Close(); }

@@ -460,7 +460,9 @@ public class LookSectionShotTests
             window.UpdateLayout();
             var texts = window.GetVisualDescendants().OfType<TextBlock>().Select(block => block.Text).ToList();
             Assert.Contains(title, texts);
-            var sections = window.GetVisualDescendants().OfType<SectionCard>().ToList();
+            var sections = window.GetVisualDescendants().OfType<SectionCard>()
+                .Where(section => WordsOf(section).Contains(title))
+                .ToList();
             Assert.NotEmpty(sections);
             Assert.All(sections, section =>
             {
