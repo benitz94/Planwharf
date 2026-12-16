@@ -663,6 +663,18 @@ public sealed class ExecutionTests
     }
 
     [Fact]
+    public void A_failed_step_says_why_in_the_timeline()
+    {
+        var f = new CollectionFixture();
+        var result = f.Result("FAILED");
+        result["summary"] = "Kept the earlier changes and added tests.";
+        result["blockers"] = new JsonArray("The heading overflows at 1920x1080.", "Kept the earlier changes and added tests.");
+        f.Evidence(result); f.Collect();
+        var failed = Assert.Single(f.Bridge.Data.Timeline.OfType<JsonObject>(), e => Text(e["type"]) == "SUBTASK_FAILED");
+        Assert.EndsWith("Kept the earlier changes and added tests. Why: The heading overflows at 1920x1080.", Text(failed["summary"]));
+    }
+
+    [Fact]
     public void NoVerdictRetriesSameThenSwitchesThenStops()
     {
         var f = new CollectionFixture(); f.Next = f.Models[1];

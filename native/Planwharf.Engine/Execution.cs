@@ -164,6 +164,16 @@ public sealed partial class ExecutionBridge
     IReadOnlyList<JsonObject> SubTasks(JsonObject mega) => Data.SubTasks.OfType<JsonObject>()
         .Where(sub => JsonNode.DeepEquals(sub["megaTaskId"], mega["id"])).ToArray();
 
+    // A failed or blocked step says why, so the owner does not see only the worker's own summary.
+    static string FailureWhy(JsonObject result, bool complete)
+    {
+        if (complete) return "";
+        var summary = Execution.Text(result["summary"]);
+        var why = string.Join(" ", (result["blockers"] as JsonArray ?? []).Select(Execution.Text)
+            .Select(text => text.Trim()).Where(text => text.Length > 0 && !summary.Contains(text, StringComparison.Ordinal)).Distinct());
+        return why.Length == 0 ? "" : " Why: " + why;
+    }
+
     public void Event(string projectId, string type, string summary, JsonObject? reference = null, string? key = null)
     {
         if (!string.IsNullOrEmpty(key) && Data.Timeline.OfType<JsonObject>().Any(row => Execution.Text(row["key"]) == key)) return;
@@ -812,7 +822,7 @@ public sealed partial class ExecutionBridge
             ["resultPath"] = part["structuredResultPath"]?.DeepClone(), ["status"] = result["status"]?.DeepClone(), ["exitCode"] = result["exitCode"]?.DeepClone() });
         Options.CloseAttempt(new JsonObject { ["attemptId"] = part["attemptId"]?.DeepClone(), ["reason"] = Execution.Text(result["status"]).ToLowerInvariant() });
         Event(Execution.Text(mega["projectId"]), complete ? "SUBTASK_COMPLETED" : Execution.Truthy(result["modelChange"]) ? "SUBTASK_REASSIGNED" : "SUBTASK_FAILED",
-            $"{Execution.Text(sub["title"])}: {Execution.Text(result["summary"])}", new JsonObject { ["megaTaskId"] = mega["id"]?.DeepClone(),
+            $"{Execution.Text(sub["title"])}: {Execution.Text(result["summary"])}{FailureWhy(result, complete)}", new JsonObject { ["megaTaskId"] = mega["id"]?.DeepClone(),
                 ["subTaskId"] = sub["id"]?.DeepClone(), ["resultId"] = result["resultId"]?.DeepClone() });
         if (complete && Execution.Text(sub["type"]) != "RESEARCH")
         {
