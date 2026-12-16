@@ -16,10 +16,16 @@ numbers below.
 
 ## Progress of the C# engine
 
-- **Engine:** the C# engine is the only engine since job 56 (#281); the old JavaScript engine is kept only as the reference until job 89 removes it.
-- **Engine modules ported to C#:** 71 of 75 (`chat-mode`, `saving-mode` and `pr-panel` ported in job 54).
-- **Phases done:** 0 to 7 (foundations, test bench, modules with no dependencies, first level, processes and providers, execution, orchestrator, the native app on the C# engine). Phase 8, removing the web app, Electron and the JavaScript engine, is job 89.
-- **Tests (16 December 2026):** C# engine 4074 passed; native app 683 (one known test fails only on the review machine); fake AI programs 64 passed.
+| | Now | At the end |
+|---|---|---|
+| Engine | C# only, since job 56 (#281) | C# only; the old JavaScript engine is removed in job 89 |
+| Engine modules in C# | **71 of 75** | 75 |
+| Phases done | **0 to 7** | 0 to 8 (phase 8 is job 89) |
+| Tests (16 December 2026) | engine 4074, app 683, fake AI programs 64 | |
+
+The phases: 0 foundations, 1 test bench, 2 modules with no dependencies, 3 first level, 4 processes and
+providers, 5 execution, 6 orchestrator, 7 the native app on the C# engine, 8 removing the web app,
+Electron and the JavaScript engine.
 
 Ported so far: `account-folders`, `activity`, `activity-events`, `activity-evidence`, `activity-sessions`,
 `antigravity`, `api-agent`, `atomic-rename`, `attempts`, `autonomy`, `briefing`, `browser-settings`,
