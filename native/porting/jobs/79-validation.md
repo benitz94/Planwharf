@@ -53,7 +53,7 @@ Status: **Done, verified on Linux** (`ST-07` independent verification complete);
 | `dotnet test native/Planwharf.Engine.Tests` | 0 | Passed: 4,107, Failed: 0, Skipped: 0 (1 m 5 s). |
 | `dotnet test native/Planwharf.Native.Tests` | 0 | Passed: 744, Failed: 0, Skipped: 0 (1 m 15 s). Restored 4 historical `docs/design/new-look/sections/chat-*-after.png` files touched by `ChatSectionScreenshotTests`. |
 | `dotnet test native/Planwharf.FakeCli.Tests` | 0 | Passed: 64, Failed: 0, Skipped: 0 (228 ms). |
-| `PLANWHARF_CI_LOGS=engineering-logs/job79 node scripts/engineering/ci.cjs` | pending post-commit | Pre-commit run passed 465/466 (`working-patch`, `staged-patch`, all syntax & JS test checks), with `pr-patch` flagging committed `9c4eba3` until this verification commit lands; re-run post-commit. |
+| `PLANWHARF_CI_LOGS=engineering-logs/job79-verify node scripts/engineering/ci.cjs` | 0 | Passed: 466, Failed: 0 (`working-patch`, `staged-patch`, `pr-patch`, all syntax checks, `engine/*.test.cjs`, and `scripts/engineering/*.test.cjs`). |
 
 ## Fresh 1920x1080 screenshot verification (`ST-07`)
 
