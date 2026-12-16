@@ -1764,8 +1764,8 @@ public class ScenarioParityTests
             catch (InvalidOperationException ex) { error = ex.Message; }
             Assert.Equal(sc["error"]?.ToString(), error);
             AssertJsonAt(sc["fileEffects"], Normalize(files.Effects, root), "fileEffects");
-            if (error is null) AssertJsonAt(sc["result"], Normalize(result, root), "result");
-            AssertOutcome(sc, Normalize(result, root), error, GetEffects(root), exchange);
+            if (error is null) AssertJsonAt(sc["result"], WithoutUsageDay(Normalize(result, root)), "result");
+            AssertOutcome(sc, WithoutUsageDay(Normalize(result, root)), error, GetEffects(root), exchange);
         }
         finally { Directory.Delete(root, true); }
     }
@@ -2227,6 +2227,14 @@ public class ScenarioParityTests
             if (info.Exists && info.LinkTarget is not null && info.ResolveLinkTarget(true) is { } target) current = target.FullName;
         }
         return current;
+    }
+
+    // Native only: the C# engine counts each model's steps per day (StepUsage), the JavaScript reference for ever.
+    static JsonNode? WithoutUsageDay(JsonNode? result)
+    {
+        if (result?["store"]?["usage"] is JsonObject usage)
+            foreach (var row in usage.Select(pair => pair.Value).OfType<JsonObject>()) row.Remove("day");
+        return result;
     }
 
     public static JsonNode? Normalize(JsonNode? value, string root)

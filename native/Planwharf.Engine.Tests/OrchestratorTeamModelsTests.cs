@@ -110,6 +110,21 @@ public class OrchestratorTeamModelsTests
         PlansLive = new JsonArray(), Now = () => "2026-01-02T12:00:00Z"
     };
 
+    // A model that started 60 steps on earlier days is not "out of quota" today (owner, 16 December 2026).
+    [Fact]
+    public void The_step_count_starts_again_every_day()
+    {
+        var context = Context(Arr("""[{"id":"m","enabled":true},{"id":"n","enabled":true}]"""),
+            Obj("""{"usage":{"m":{"used":60},"n":{"used":60,"day":"2026-01-01"}}}"""));
+        var roster = OrchestratorTeamModels.BuildRoster(context);
+        foreach (var model in roster) Assert.Equal(50, model!["remaining"]!.GetValue<double>());
+        StepUsage.Add(context.Store, "m", 1, "2026-01-02T12:00:00Z");
+        StepUsage.Add(context.Store, "m", 1, "2026-01-02T13:00:00Z");
+        Assert.Equal(48, OrchestratorTeamModels.BuildRoster(context)[0]!["remaining"]!.GetValue<double>());
+        StepUsage.Add(context.Store, "m", 1, "2026-01-03T00:00:01Z");
+        Assert.Equal(1, context.Store["usage"]!["m"]!["used"]!.GetValue<double>());
+    }
+
     [Fact]
     public void CreditLockExpiresAfterTwentyFourHours()
     {
@@ -740,7 +755,7 @@ public class OrchestratorTeamModelsTests
             ["savingModes"] = new JsonObject { ["p1"] = "safe" },
             ["usage"] = new JsonObject
             {
-                ["exhausted"] = new JsonObject { ["used"] = 50 }
+                ["exhausted"] = new JsonObject { ["used"] = 50, ["day"] = "2026-01-02" }
             }
         };
         var context = Context(models, store) with { CurrentProjectId = () => "p1" };

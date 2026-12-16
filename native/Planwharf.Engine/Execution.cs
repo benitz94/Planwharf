@@ -1514,14 +1514,9 @@ public sealed partial class ExecutionBridge
             part["pid"] = pid; part["alive"] = true; part["observedAlive"] = true;
             part["logPath"] = Execution.Truthy(launched["logPath"]) ? launched["logPath"]?.DeepClone() : part["logPath"]?.DeepClone();
             row["workerPid"] = pid; row["workerLog"] = part["logPath"]?.DeepClone();
-            Options.Store["usage"] ??= new JsonObject();
-            var usage = (JsonObject)Options.Store["usage"]!;
-            usage[assigned] ??= new JsonObject { ["used"] = 0 };
-            var current = double.TryParse(usage[assigned]!["used"]?.ToJsonString(), System.Globalization.NumberStyles.Float,
-                System.Globalization.CultureInfo.InvariantCulture, out var used) ? used : 0;
             var cost = double.TryParse(worker["cost"]?.ToJsonString(), System.Globalization.NumberStyles.Float,
                 System.Globalization.CultureInfo.InvariantCulture, out var rate) ? rate : 1;
-            usage[assigned]!["used"] = current + cost;
+            StepUsage.Add(Options.Store, assigned, cost, Options.Now());
             Event(projectId, "SUBTASK_STARTED", $"{Execution.Text(worker["label"] ?? worker["id"])} started {Execution.Text(sub["title"])}.",
                 new JsonObject { ["megaTaskId"] = megaId, ["subTaskId"] = sub["id"]?.DeepClone(), ["attemptId"] = attemptId,
                     ["provider"] = worker["provider"]?.DeepClone(), ["cli"] = worker["cli"]?.DeepClone() });

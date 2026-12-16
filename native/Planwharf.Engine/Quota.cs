@@ -82,3 +82,37 @@ public static class Quota
 
     static double Number(JsonValue value) => double.Parse(value.ToJsonString(), NumberStyles.Float, CultureInfo.InvariantCulture);
 }
+
+// Planwharf's own count of the steps each model started. It used to count for ever against a limit of
+// 50 per model, so a model that had run 50 steps could never be chosen again, whatever its real quota
+// (owner, 16 December 2026: every Codex model "unavailable or has insufficient remaining quota" at 28%
+// left). The count is now per day (UTC); the real provider quota is checked separately.
+public static class StepUsage
+{
+    public static string Day(string? now) =>
+        DateTimeOffset.TryParse(now, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at)
+            ? at.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : "";
+
+    public static void Add(JsonObject store, string modelId, double cost, string? now)
+    {
+        if (string.IsNullOrEmpty(modelId)) return;
+        var usage = store["usage"] as JsonObject;
+        if (usage is null) { usage = new JsonObject(); store["usage"] = usage; }
+        var day = Day(now);
+        var row = usage[modelId] as JsonObject;
+        var used = row is not null && row["day"]?.GetValueKind() == JsonValueKind.String && row["day"]!.GetValue<string>() == day
+            && double.TryParse(row["used"]?.ToJsonString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var before) ? before : 0;
+        usage[modelId] = new JsonObject { ["used"] = used + cost, ["day"] = day };
+    }
+
+    /// <summary>The counts of today only; an older count, or one without a day, is gone.</summary>
+    public static void KeepToday(JsonObject store, string? now)
+    {
+        if (store["usage"] is not JsonObject usage) return;
+        var day = Day(now);
+        foreach (var id in usage.Select(pair => pair.Key).ToList())
+            if (usage[id] is not JsonObject row || row["day"]?.GetValueKind() != JsonValueKind.String || row["day"]!.GetValue<string>() != day)
+                usage.Remove(id);
+    }
+}
+

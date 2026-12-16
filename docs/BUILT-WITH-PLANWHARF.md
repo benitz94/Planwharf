@@ -248,6 +248,7 @@ The crews so far use models from Anthropic, OpenAI, Google and xAI.
 - Team showed one quota bar instead of one for the 5-hour window and one for the week (#330)
 - The Grok lead stopped with "Provider reported a failed turn" because of a turn limit; no lead has a turn limit now (#329)
 - Long texts were cut, even after pressing "more" (#334)
+- Every Codex model was refused as "unavailable or has insufficient remaining quota" at 28% left: Planwharf's own step count never reset, so a model that had started 50 steps could never be chosen again. The count is now per day (#?)
 - A failed step showed only the worker's summary, without the reason (#333)
 ## Details of earlier jobs
 

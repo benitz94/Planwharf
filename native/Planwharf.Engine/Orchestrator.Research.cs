@@ -179,9 +179,7 @@ public sealed partial class Orchestrator
         var pid = launch?["pid"]?.GetValue<int>() ?? 0;
         if (pid <= 0) throw new InvalidOperationException(Strings.T("Research worker did not return a process ID."));
         record["pid"] = pid; record["alive"] = true; record["reportAvailable"] = false;
-        var usage = (JsonObject)(Store["usage"] ??= new JsonObject());
-        var usageRow = (JsonObject)(usage[modelId] ??= new JsonObject { ["used"] = 0 });
-        usageRow["used"] = ResearchNumber(usageRow["used"]) + ResearchNumber(worker["cost"], 1);
+        StepUsage.Add(Store, modelId, ResearchNumber(worker["cost"], 1), Now());
     }
 
     private static double ResearchNumber(JsonNode? value, double fallback = 0)

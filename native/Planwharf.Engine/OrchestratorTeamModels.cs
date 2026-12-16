@@ -345,6 +345,7 @@ public static class OrchestratorTeamModels
         var store = context.Store;
         var team = Team(context);
         var now = Now(context);
+        StepUsage.KeepToday(store, now.ToString("O", CultureInfo.InvariantCulture));
         var accountRoles = Object(store, "accountModelRoles");
         var bindings = Object(store, "accountBindings");
         var normalized = NormalizeModels(context.Models);
