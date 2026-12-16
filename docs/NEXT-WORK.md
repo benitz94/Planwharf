@@ -1,7 +1,7 @@
 # The whole plan, in order
 
 > **In short, for the owner.** Planwharf is now one native app with its engine in C#. The crew is on job
-> **78d** (the chat's cards get the new section style); after it come jobs 79 to 93. Every job is in one
+> **78d** (the chat's cards get the new section style); after it come jobs 79 to 94. Every job is in one
 > line in the table [The jobs at a glance](#the-jobs-at-a-glance), with what it does and its status.
 
 The owner only says: **"Read docs/NEXT-WORK.md and continue."** This file holds the whole plan:
@@ -60,7 +60,7 @@ status, what it does, and in brackets its phase and branch.
 
 - **Done:** jobs 01 to 60, 72, 74 (with 74a to 74d), 75 (with 75a and 75b; 75b part 3 is #311), 76, 77, 77a, 77c and 77d (#319), 78a (#324), 77b (#326), 78b (#327), and 78c (#331).
 - **In progress:** 78. Part 78d is still to do.
-- **Next, in this order:** 78d, then 79 to 93.
+- **Next, in this order:** 78d, then 79 to 94.
 - The numbers 61 to 71 and 73 are not used any more: those jobs were renumbered 74 to 86 on 11 December.
 - Keep this box up to date with every merged job, in the same branch as the job.
 
@@ -87,6 +87,7 @@ Still to do, in this order:
 | 91 | Models chosen by results | To do |
 | 92 | Logs you can copy | To do |
 | 93 | "Nothing to do, limit reached." when all the quota is used | To do |
+| 94 | Unrun checks said in one short line | To do |
 
 <details>
 <summary>The jobs already done</summary>
@@ -196,6 +197,7 @@ The full description of each job, with its branch, is in the two lists below.
 - **91 — To do.** **Models chosen by results**: the step outcomes of job 36 and the benchmarks rank the models per kind of work, once there are enough examples; the owner's roles and limits still decide *(After the port)*
 - **92 — To do.** **Logs you can copy** (owner, December 2026): a Logs view that shows what Planwharf did in the last 10 minutes, 30 minutes or 1 hour (engine, workers and lead, with times), and a **Copy** button that copies the chosen part so the owner can paste it to whoever is helping. Nothing secret in it: tokens and keys are masked. Tests for each time range, the masking and the Copy button; a 1920x1080 screenshot in the pull request *(Fixes · branch `feat/logs-view`)*
 - **93 — To do.** **Say "Nothing to do, limit reached." when the whole team is out of quota** (owner, 14 December 2026). When every model that could build, verify or lead has reached its quota limit, the chat and the work card say so in one plain line, with the time the first limit resets, instead of an empty or confusing state (for example "Approve and start" with nobody to do the work). No extra model calls. Tests for all-at-limit, one model left, and a reset time; a 1920x1080 screenshot in the pull request *(Fixes · branch `fix/limit-reached`)*
+- **94 — To do.** **Unrun checks said in one short line** (owner, 16 December 2026: the work card listed three whole `dotnet test --filter ...` commands in yellow after "Tests did not run", a wall of text he could not read). The work card and its notes say one plain line, for example "3 required checks did not run, so their result is not known.", and the exact commands are under "more", whole. The same for "reported but not observed" and "could not be confirmed". No change to how checks are classified. Tests for one and several checks; a 1920x1080 screenshot in the pull request *(Fixes · branch `fix/short-check-line`)*
 
 ### Done
 
