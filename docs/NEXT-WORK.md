@@ -1,10 +1,8 @@
 # The whole plan, in order
 
-> **In short, for the owner.** Planwharf is now one native app with its engine in C#.
-> The crew is on job **78d** (the chat's cards get the new section style). After it come jobs 79 to 93:
-> the rest of the new look, the Mac app, the Repairs section, the logs you can copy, the "limit reached"
-> line, then removing the old web app. The jobs already done are in a list you can open at the end of
-> the list below.
+> **In short, for the owner.** Planwharf is now one native app with its engine in C#. The crew is on job
+> **78d** (the chat's cards get the new section style); after it come jobs 79 to 93. Every job is in one
+> line in the table [The jobs at a glance](#the-jobs-at-a-glance), with what it does and its status.
 
 The owner only says: **"Read docs/NEXT-WORK.md and continue."** This file holds the whole plan:
 Planwharf moves to one native app with its engine in C# (the plan drawn up with the owner on 12 and
@@ -66,7 +64,120 @@ status, what it does, and in brackets its phase and branch.
 - The numbers 61 to 71 and 73 are not used any more: those jobs were renumbered 74 to 86 on 11 December.
 - Keep this box up to date with every merged job, in the same branch as the job.
 
-### Still to do, in this order
+### The jobs at a glance
+
+Still to do, in this order:
+
+| # | What | Status |
+|---|---|---|
+| 78 | Clear sections everywhere (split into 78a to 78d) | In progress |
+| 78d | The chat's cards use the same section style | To do |
+| 79 | Chat mode: you talk only with the lead | To do |
+| 80 | The factory view | To do |
+| 81 | Home: one tile per project | To do |
+| 82 | The mascot, a separate desktop app | To do |
+| 83 | The whole-work summary (#282) has no length limit | To do |
+| 84 | Three things the owner met on Windows | To do |
+| 85 | macOS: the app in the Mac app list | To do |
+| 86 | Linux finds every AI tool | To do |
+| 87 | Parallel workers not stopped for files they must create | To do |
+| 88 | The Repairs section for broken pull requests | To do |
+| 89 | Remove the web app, Electron and the JavaScript engine, after a check | To do |
+| 90 | Benchmarks | To do |
+| 91 | Models chosen by results | To do |
+| 92 | Logs you can copy | To do |
+| 93 | "Nothing to do, limit reached." when all the quota is used | To do |
+
+<details>
+<summary>The jobs already done</summary>
+
+| # | What | Status |
+|---|---|---|
+| — | Foundations: .NET 10, projects, porting rules | Done (#61, #79) |
+| — | Fake AI programs (job 03) | Done (#86) |
+| — | Module-by-module comparison with the JavaScript | Done (#81) |
+| — | Modules with no dependencies (jobs 01, 02, 04) | Done (#64, #74, #90) |
+| — | Windows and Linux ARM | Done (#80) |
+| 05 | The work plan file, and checks before the crew starts | Done (#97) |
+| 06 | The Push button pushes the branch where it belongs | Done (#101) |
+| 07 | Remove the Review role | Done (#104) |
+| 08 | An estimate of the time left for the work | Done (#110) |
+| 09 | The native app updates itself | Done (#114) |
+| 10 | Tools chosen per model | Done (#118) |
+| 11 | An alert on the computer when work ends | Done (#118) |
+| 12 | Alerts and commands on the phone | Done (#118) |
+| 13 | The logo follows the main colour | Done (#121) |
+| 14 | Review the commit "16 failing test files" | Done (#122) |
+| 15 | Each parallel worker in its own copy of the folder | Done (#124) |
+| 16 | Several accounts per company; expired plans | Done (#133) |
+| 17 | The app in English and Italian | Done (#132) |
+| 18 | Planwharf's own MCP tools for workers | Sheet done (#138) |
+| 19 | Acceptance tests and the gate | Sheet done (#140) |
+| 20 | Pipeline, part 1 | Sheet done (#142) |
+| 21 | Pipeline, part 2 | Sheet done (#144) |
+| 22 | Pipeline, part 3 | Sheet done (#146) |
+| 23 | Sheet for the rest of phase 2 | Done (#147) |
+| 24 | Port the rest of phase 2 | Done (#158) |
+| 25 | Planwharf's own MCP tools for workers | Done (#172) |
+| 26 | Acceptance tests and the gate | Done (#179) |
+| 27 | Three chat modes, one click apart | Done (#186) |
+| 28 | Pull requests | Done (#193) |
+| 29 | Saving modes | Done (#196) |
+| 30 | Add to this work | Done (#200) |
+| 31 | Clearer screens | Done (#202) |
+| 32 | Build pipeline part 1 | Done (#203) |
+| 33 | Build pipeline part 2 | Done (#204) |
+| 34 | Build pipeline part 3 | Done (#206) |
+| 35 | Sandbox sheet | Done (#207) |
+| 36 | Step outcomes | Done (#208) |
+| 37 | Sheet for phase 3, first level | Done (#209) |
+| 38 | The pipeline you can see | Done (#211) |
+| 39 | One inbox for decisions | Done (#212) |
+| 40 | Port phase 3, first level | Done (#213) |
+| 41 | Comparison with the JavaScript for jobs 24 and 40 | Done (#217) |
+| 42 | Sheet for phase 4, processes and providers | Sheet done (#219) |
+| 43 | Port phase 4, processes and providers | Done (#233) |
+| 44 | Sheet for phase 5, execution | Sheet done (#236) |
+| 45 | Port phase 5, execution | Done (#241) |
+| 46 | Sheets for the orchestrator | Sheet done (#244) |
+| 47 | Port order parsing | Done (#245) |
+| 48 | Port team models | Done (#246) |
+| 49 | Port job building | Done (#247) |
+| 50 | Port lead questions | Done (#248) |
+| 51 | Port orchestrator state | Done (#250) |
+| 52 | Port the composition root | Done (#251) |
+| 53 | Sheet for phase 7, the native app on the C# engine | Sheet done (#256) |
+| 54 | The native app runs the C# engine (phase 7) | Done (#257, #258, #260) |
+| 55 | Stop: the owner's test | Done (#266–#279) |
+| 56 | The C# engine becomes the only engine | Done (#281) |
+| 57 | Files panel paths and the Commit button | Done (#285) |
+| 58 | Telegram shows the Build and Verify lines again | Done (#284) |
+| 59 | The app adds itself to the system app list | Done (#286) |
+| 60 | Fix in the background works end to end | Done (#291) |
+| 72 | Commit works on a new computer with no setup | Done (#290) |
+| 74 | Planwharf splits a goal that is too big, in every project | Done (#295, #298, #299, #300) |
+| 74a | Advisory size assessment before approval | Done (#295) |
+| 74b | Start the first bounded part through Build and Verify | Done (#298) |
+| 74c | Show the split card and owner override | Done (#299) |
+| 74d | Continue after confirmed merge and announce progress | Done (#300) |
+| 75 | Project tools checked; "Tests passed" only for tests that ran | Done (#303–#311) |
+| 75a | Check project tools before any work starts | Done (#303) |
+| 75b | Make build/test outcomes truthful | Done (#305, #308, #311) |
+| 76 | A test that failed once on Linux | Done (#312) |
+| 77 | Telegram setup that works first time | Done (#315) |
+| 77a | Phone: no local model; Telegram asks the lead | Done (#314) |
+| 77b | Phone settings use the section card | Done (#326) |
+| 77c | Distinguish a step handover from a model switch | Done (#319) |
+| 77d | Telegram uses Team's display names | Done (#319) |
+| 78a | The shared section card | Done (#324) |
+| 78b | Settings sections use the card | Done (#327) |
+| 78c | Decisions groups use the card | Done (#331) |
+
+</details>
+
+The full description of each job, with its branch, is in the two lists below.
+
+### Still to do, in this order: the details
 
 - **78 — Split into 78a–78d.** **Clear sections everywhere** (owner, 10 December 2026: "you can't tell where each section starts and ends", across the whole app, not only Settings). One section style in `Look.cs`: a card with its title, an optional one-line explanation, the same padding and spacing, and a clear gap or line between sections, in the new look's colours ([the new look](design/new-look/NEW-LOOK.md)). Use it in every side panel (Team, Progress, Usage, Files, Decisions, Pull requests, Settings) and in the chat's cards, so they all look the same. No feature changes. Screenshot tests of each panel, before and after, in the pull request *Note:* [Sheet](../native/porting/jobs/78-look-sections.md). 78a is on this branch *(New look · branch `feat/look-sections`)*
 - **78d — To do.** **The chat's cards use the same section style** (welcome, start, the work card, a decision in the thread): title, optional one-line explanation, the same padding and gap. Before and after screenshots. No feature changes *(New look · branch `feat/look-sections-chat`)*
@@ -89,7 +200,7 @@ status, what it does, and in brackets its phase and branch.
 ### Done
 
 <details>
-<summary>Open the list of the jobs already done</summary>
+<summary>Open the details of the jobs already done</summary>
 
 - **0. Foundations — Done (#61, #79).** .NET 10, engine and test projects, porting rules, README
 - **1a. Test bench — Done (#86).** Fake AI programs (job 03)
