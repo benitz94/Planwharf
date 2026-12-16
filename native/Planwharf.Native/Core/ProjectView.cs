@@ -384,7 +384,7 @@ public static class ProjectViews
                     Label(S(sub["assignedModelId"])),
                     S(sub["status"]).ToUpperInvariant() switch { "PENDING" => S(sub["waitingFor"]).Length > 0 ? "waiting for quota" : "waiting", "RUNNING" => "working", "COMPLETE" => "done", var other => other.ToLowerInvariant() },
                     S(sub["assignedModelId"]),
-                    rawTitle.StartsWith(VerifyPrefix) ? Strings.T("Check the work and fix what fails") : rawTitle is { Length: > 120 } long_ ? long_[..120] : rawTitle,
+                    rawTitle.StartsWith(VerifyPrefix) ? Strings.T("Check the work and fix what fails") : rawTitle,
                     line,
                     instruction);
             }).ToList();

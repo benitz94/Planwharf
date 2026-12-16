@@ -138,6 +138,13 @@ public class ChatViewsTests
     }
 
     [Fact]
+    public void A_long_event_keeps_all_its_words()
+    {
+        var summary = "Build: " + string.Join(" ", Enumerable.Repeat("The heading overflows the card at 1920x1080.", 12)) + " Why: the last words.";
+        Assert.Equal(("bad", summary), ChatViews.Event("SUBTASK_FAILED", summary));
+    }
+
+    [Fact]
     public void The_thread_mixes_messages_and_events_in_time_order()
     {
         var snapshot = JsonNode.Parse("""

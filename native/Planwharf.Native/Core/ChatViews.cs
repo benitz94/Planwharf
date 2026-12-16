@@ -104,7 +104,6 @@ public static class ChatViews
         text = Regex.Replace(text, @": (\d+) proposed slice\(s\)\.?$", match => Strings.Format(": proposed in {0} step{1}.", match.Groups[1].Value, Strings.CurrentLanguage == "en" && match.Groups[1].Value != "1" ? "s" : ""));
         text = Regex.Replace(text, "^Completed (.+)$", Strings.T("Finished: $1"));
         text = Regex.Replace(text, "^Approved (.+)$", Strings.T("You approved: $1"));
-        if (text.Length > 260) text = text[..257] + "…";
         if (Regex.IsMatch(type, "COMPLETED|REACHED|APPROVED")) return ("good", text);
         if (Regex.IsMatch(type, "FAILED|BLOCKED|STOPPED|REFUS")) return ("bad", text);
         if (type.Contains("STARTED")) return ("start", text);
