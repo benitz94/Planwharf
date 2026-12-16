@@ -354,7 +354,11 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
             RunCommand = RunCommandAsync,
             InspectFolder = OrchestratorState.DefaultInspectJson,
             ReadRepository = ReadRepositoryAsync,
-            AskModel = AskModelOverride ?? new PromptedLead(),
+            AskModel = AskModelOverride ?? new PromptedLead(AttemptsFolder, () =>
+            {
+                var (ts, _) = Logs.ParseSourceTimestamp(Now());
+                return ts ?? DateTimeOffset.UtcNow;
+            }),
             AbortAsk = key => { Runner.AbortAsk(key); },
             AbortSupervisor = () => { Runner.AbortSupervisor(); },
             Providers = ToJsonArray(providers),
@@ -498,7 +502,8 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
         => LaunchWorker(info, start => Process.Start(start)!);
 
     internal static JsonObject LaunchWorker(JsonObject info,
-        Func<ProcessStartInfo, Process> startProcess)
+        Func<ProcessStartInfo, Process> startProcess,
+        Func<DateTimeOffset>? utcNow = null)
     {
         var launched = Runner.SpawnWorker(info, (command, args, start) =>
         {
@@ -516,13 +521,21 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
             var pid = process.Id;
             var logPath = Text(info["logPath"]);
             var logGate = new object();
-            async Task Drain(StreamReader stream)
+            var lineSeq = 0;
+            async Task Drain(StreamReader stream, string streamName)
             {
                 while (await stream.ReadLineAsync().ConfigureAwait(false) is { } line)
                 {
                     if (logPath.Length == 0) continue;
                     // Keep draining even if a log cannot be written; a full pipe must not stop the worker.
-                    try { lock (logGate) File.AppendAllText(logPath, line + Environment.NewLine, Utf8); }
+                    try
+                    {
+                        lock (logGate)
+                        {
+                            File.AppendAllText(logPath, line + Environment.NewLine, Utf8);
+                            Runner.TryAppendWorkerLineReceipt(logPath, ++lineSeq, streamName, line, utcNow);
+                        }
+                    }
                     catch (IOException) { }
                     catch (UnauthorizedAccessException) { }
                 }
@@ -531,7 +544,7 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
             {
                 try
                 {
-                    await Task.WhenAll(Drain(process.StandardOutput), Drain(process.StandardError),
+                    await Task.WhenAll(Drain(process.StandardOutput, "stdout"), Drain(process.StandardError, "stderr"),
                         process.WaitForExitAsync()).ConfigureAwait(false);
                 }
                 finally { process.Dispose(); }
@@ -1835,8 +1848,11 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
     // SavingMode.LeadInstruction has no parameter there: Runner.AskPrompt writes the same sentences
     // from the focus saving mode. BlockedReason, LeadFallbackNote, VerifyLightNote and ChangedSentence
     // are produced inside the engine, not injected through OrchestratorOptions.
-    sealed class PromptedLead : OrchestratorLeadQuestions.ILeadModelAdapter
+    sealed class PromptedLead(string? attemptsFolder = null, Func<DateTimeOffset>? utcNow = null)
+        : OrchestratorLeadQuestions.ILeadModelAdapter
     {
+        readonly object _receiptGate = new();
+
         public async ValueTask<OrchestratorLeadQuestions.LeadSpokenResponse> AskModelAsync(
             OrchestratorLeadQuestions.LeadAskInvocation invocation, CancellationToken cancellationToken = default)
         {
@@ -1863,7 +1879,15 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
             // SavingMode.LeadInstruction has no parameter on AskPrompt: that method already writes the
             // same Safe and Ultra safe sentences from state.focus.savingMode. BlockedReason,
             // LeadFallbackNote, VerifyLightNote and ChangedSentence are engine notes, not this call.
-            var spoken = await Runner.AskOrchestratorAsync(info, talkInstruction: ChatMode.TalkInstruction, additionInstruction: ChatMode.AdditionInstruction).ConfigureAwait(false);
+            Action<JsonObject>? onLogEvent = string.IsNullOrWhiteSpace(attemptsFolder)
+                ? null
+                : record => Orchestrator.AppendLeadReceiptRecord(attemptsFolder, record, _receiptGate);
+            var spoken = await Runner.AskOrchestratorAsync(
+                info,
+                talkInstruction: ChatMode.TalkInstruction,
+                additionInstruction: ChatMode.AdditionInstruction,
+                onLogEvent: onLogEvent,
+                utcNow: utcNow).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             return new OrchestratorLeadQuestions.LeadSpokenResponse(
                 spoken.Answer, spoken.Thinking, spoken.Ms, Failure: spoken.Failure, Diagnostic: spoken.Diagnostic,

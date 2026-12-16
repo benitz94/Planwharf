@@ -42,7 +42,7 @@ public sealed partial class MainWindow : Window
     readonly TextBlock now = new() { FontSize = 12, Foreground = Palette.Muted, Margin = new Thickness(0, 0, 0, 8) };
     readonly TextBlock sideTitle = new() { FontSize = 17, FontWeight = FontWeight.Bold, Foreground = Palette.Text, VerticalAlignment = VerticalAlignment.Center };
     // The panels on the right, as in the chat page.
-    static (string Mode, string Label, string Icon)[] Panels => [("team", Strings.T("Team"), "team"), ("progress", Strings.T("Progress"), "progress"), ("usage", Strings.T("Usage"), "usage"), ("files", Strings.T("Files"), "file"), ("decisions", Strings.T("Decisions"), "check"), ("settings", Strings.T("Settings"), "settings")];
+    static (string Mode, string Label, string Icon)[] Panels => [("team", Strings.T("Team"), "team"), ("progress", Strings.T("Progress"), "progress"), ("usage", Strings.T("Usage"), "usage"), ("files", Strings.T("Files"), "file"), ("decisions", Strings.T("Decisions"), "check"), ("logs", Strings.T("Logs"), "clock"), ("settings", Strings.T("Settings"), "settings")];
     readonly Dictionary<string, ToggleButton> sideButtons = Panels.ToDictionary(panel => panel.Mode, panel => { var tab = Look.Tab(panel.Label, panel.Icon); tab.Margin = new Thickness(6, 0, 0, 0); return tab; });
     readonly Dictionary<string, (JsonNode? Json, string? Error)> repoRaw = new();
     readonly StackPanel side = new() { Spacing = 10, Margin = new Thickness(16) };
@@ -77,7 +77,7 @@ public sealed partial class MainWindow : Window
     public MainWindow(string version)
     {
         this.version = version;
-        Closed += (_, _) => closed = true;
+        Closed += (_, _) => { closed = true; CancelLogsLoad(); };
         Title = Strings.T("Planwharf"); Width = 1360; Height = 860; MinWidth = 960; MinHeight = 560; Background = Palette.Background;
         threadScroll = new ScrollViewer { Content = thread, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
 
@@ -88,7 +88,7 @@ public sealed partial class MainWindow : Window
         var newProject = Look.Button(Strings.T("New project"), "plus", Look.Kind.Primary);
         newProject.HorizontalAlignment = HorizontalAlignment.Stretch; newProject.HorizontalContentAlignment = HorizontalAlignment.Center; newProject.Margin = new Thickness(0, 0, 0, 12);
         newProject.Click += async (_, _) => await NewProjectAsync();
-        projectList.SelectionChanged += (_, _) => { if (projectList.SelectedItem is ListBoxItem { Tag: string id } && id != projectId) { projectId = id; threadSig = sideSig = null; pullPayload = null; pullNotice = null; pullOffset = 0; _ = RefreshAsync(readOnly: true); if (sideMode == "pulls") _ = LoadPullsAsync(false); } };
+        projectList.SelectionChanged += (_, _) => { if (projectList.SelectedItem is ListBoxItem { Tag: string id } && id != projectId) { projectId = id; threadSig = sideSig = null; pullPayload = null; pullNotice = null; pullOffset = 0; OnLogsProjectChanged(); _ = RefreshAsync(readOnly: true); if (sideMode == "pulls") _ = LoadPullsAsync(false); } };
         // The open project as in the chat page: a soft green row with round corners.
         foreach (var (key, value) in new (string, IBrush)[] { ("ListBoxItemBackgroundPointerOver", Palette.Surface2), ("ListBoxItemBackgroundPressed", Palette.Surface2),
             ("ListBoxItemBackgroundSelected", Palette.AccentSoft), ("ListBoxItemBackgroundSelectedPointerOver", Palette.AccentSoft), ("ListBoxItemBackgroundSelectedPressed", Palette.AccentSoft),
@@ -269,12 +269,14 @@ public sealed partial class MainWindow : Window
     {
         if (mode == "settings" && api != null) _ = LoadSettingsAsync();
         sideMode = mode; sideSig = null;
+        sidePanel.Width = mode == "logs" ? 440 : 380;
         sideTitle.Text = mode != null && sideTitles.TryGetValue(mode, out var named) ? named : "";
         foreach (var (name, button) in sideButtons) button.IsChecked = name == mode;
         if (mode == "files" && projectId != null && !repoRaw.ContainsKey(projectId)) _ = LoadRepoAsync(projectId, CurrentWorkId(), false);
         if (mode == "usage") _ = LoadProviderStatusAsync();
         if (mode == "pulls" && pullPayload == null) _ = LoadPullsAsync(false);
         if (mode == "decisions" && decisionsPayload == null) _ = LoadDecisionsAsync(false);
+        if (mode == "logs") OnLogsOpened();
         sidePanel.IsVisible = mode != null;
         Render();
     }
@@ -311,7 +313,15 @@ public sealed partial class MainWindow : Window
     {
         if (snapshot == null) return;
         var projects = ProjectViews.Projects(snapshot);
-        if (projectId == null || projects.All(p => p.Id != projectId)) projectId = projects.FirstOrDefault()?.Id;
+        if (projectId == null || projects.All(p => p.Id != projectId))
+        {
+            var nextProjectId = projects.FirstOrDefault()?.Id;
+            if (!string.Equals(projectId, nextProjectId, StringComparison.Ordinal))
+            {
+                projectId = nextProjectId;
+                ResetLogsState();
+            }
+        }
         RenderProjects(projects);
         var openCount = (snapshot?["decisionsInbox"]?["openCount"] is JsonValue ocVal && ocVal.TryGetValue<int>(out var oc) ? oc : (snapshot?["decisionsInbox"]?["open"] as JsonArray)?.Count)
             ?? (decisionsPayload?["openCount"] is JsonValue dpVal && dpVal.TryGetValue<int>(out var dpc) ? dpc : (decisionsPayload?["open"] as JsonArray)?.Count ?? 0);
@@ -1293,6 +1303,7 @@ public sealed partial class MainWindow : Window
         if (sideMode == "files") sig += gitBusy.GetValueOrDefault(projectId ?? "") + gitSaid.GetValueOrDefault(projectId ?? "").ToString() + repo.Ahead + repo.Uncommitted + (view?.Work?.Id ?? "");
         sig += pulls is { } pr ? pullNotice + pullState + pullAuthor + pr.Message + pr.More + pr.Summary.Merged + pr.Summary.Median + pr.Summary.NeededFix + string.Join(",", pr.Summary.FailedChecks.Select(item => item.Name + item.Count)) + string.Join(",", pr.Items.Select(item => item.Number + item.State + item.FixStatus + item.FixText + item.CanFix + item.Conflicts + string.Join("/", item.Checks.Select(check => check.Name + check.State)))) : "";
         sig += sideMode == "decisions" ? (decisionsPayload?.ToJsonString() ?? snapshot?["decisionsInbox"]?.ToJsonString() ?? "") : "";
+        if (sideMode == "logs") sig += LogsSignature();
         if (sig == sideSig) return;
         sideSig = sig;
         side.Children.Clear();
@@ -1304,6 +1315,7 @@ public sealed partial class MainWindow : Window
             case "files" when files != null: FilesSide(files, folder, view?.Work, repo); break;
             case "pulls" when pulls != null: PullsSide(pulls); break;
             case "decisions": DecisionsSide(); break;
+            case "logs": LogsSide(); break;
             default: SettingsPanel(folder, view?.Name ?? ""); break;
         }
     }
@@ -1717,7 +1729,11 @@ public sealed partial class MainWindow : Window
         try
         {
             var id = await api.CreateProjectAsync(created.Name, created.Folder);
-            if (id != null) projectId = id;
+            if (id != null && !string.Equals(projectId, id, StringComparison.Ordinal))
+            {
+                projectId = id;
+                OnLogsProjectChanged();
+            }
             listSig = threadSig = sideSig = null;
             hint.Text = Strings.T("Project created. Choose its team, then tell the lead what to build."); hint.Foreground = Palette.Accent;
         }
