@@ -37,14 +37,18 @@ public class DecisionsSectionEdgeTests
     static string Title(SectionCard card) =>
         card.GetVisualDescendants().OfType<TextBlock>().Select(block => block.Text).First(text => !string.IsNullOrEmpty(text))!;
 
+    static IEnumerable<SectionCard> Groups(MainWindow window) =>
+        window.GetVisualDescendants().OfType<SectionCard>()
+            .Where(card => Title(card).StartsWith("Open ", StringComparison.Ordinal)
+                || Title(card).StartsWith("Answered decisions ", StringComparison.Ordinal));
+
     static IEnumerable<string> Texts(Control control) =>
         control.GetVisualDescendants().OfType<TextBlock>().Select(block => block.Text).Where(text => !string.IsNullOrEmpty(text))!;
 
     static Border HeadingTile(SectionCard card)
     {
-        var body = Assert.IsType<StackPanel>(card.Child);
-        var head = Assert.IsType<StackPanel>(body.Children[0]);
-        return Assert.IsType<Border>(head.Children[0]);
+        return Assert.Single(card.GetVisualDescendants().OfType<Border>(), border =>
+            border.Width == 28 && border.Height == 28);
     }
 
     static void AssertTile(SectionCard card, IBrush color, IBrush soft)
@@ -86,7 +90,7 @@ public class DecisionsSectionEdgeTests
         {
             var open = Group(window, "Open (1)");
             AssertTile(open, Palette.Warn, Palette.WarnSoft);
-            Assert.Single(window.GetVisualDescendants().OfType<SectionCard>());
+            Assert.Single(Groups(window));
             var card = Assert.Single(DecisionCards(open));
             Assert.Same(Palette.Danger, card.BorderBrush);
             Assert.Contains("Cache weather data for 15 minutes?", Texts(open));
@@ -166,7 +170,7 @@ public class DecisionsSectionEdgeTests
             Assert.Contains("Keep the cache?", Texts(open));
             Assert.Contains(Texts(open), text => text.Contains("weather", StringComparison.Ordinal));
             Assert.Single(DecisionCards(open));
-            Assert.Single(window.GetVisualDescendants().OfType<SectionCard>());
+            Assert.Single(Groups(window));
             Assert.DoesNotContain("No decisions waiting", Texts(open));
         }
         finally { window.Close(); }
@@ -185,7 +189,7 @@ public class DecisionsSectionEdgeTests
             window.UpdateLayout();
             var open = Group(window, "Open (0)");
             Assert.Contains("No decisions waiting", Texts(open));
-            Assert.Single(window.GetVisualDescendants().OfType<SectionCard>());
+            Assert.Single(Groups(window));
         }
         finally { window.Close(); }
     }
@@ -225,7 +229,7 @@ public class DecisionsSectionEdgeTests
             }
             window.UpdateLayout();
             Assert.Contains("Cache weather data for 15 minutes?", Texts(Group(window, "Open (1)")));
-            Assert.Single(window.GetVisualDescendants().OfType<SectionCard>());
+            Assert.Single(Groups(window));
         }
         finally { window.Close(); }
     }

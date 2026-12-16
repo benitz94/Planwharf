@@ -15,7 +15,7 @@ The work touches separate screens that are built in different ways:
 |---|---|---|
 | 78a | `feat/look-sections` | The shared section card in `Look.cs`, used by every screen that already calls `Look.Section`: Team, Progress, Usage, Files, and the "Last 30 days" block of Pull requests. Before and after screenshots of each of those panels. |
 | 78b | `feat/look-sections-settings` | Settings. Each block becomes the same card. Phone stays job 77b. |
-| 78c | `feat/look-sections-decisions` | The Decisions panel. The open group and the answered group become the same card. A decision stays its own card inside the group. |
+| 78c | `feat/look-sections-decisions` | The Decisions panel. The open group and the answered group become the same card. A decision stays its own card inside the group. Merged as #331. |
 | 78d | `feat/look-sections-chat` | The chat's cards (welcome, start, the work card, a decision in the thread) use the same title, one-line explanation, padding and gap. |
 
 Build only the part in hand. Later parts start from `origin/main` after the
@@ -95,4 +95,41 @@ The Decisions panel. The open group and the answered group are each one
 
 ```
 dotnet test native/Planwharf.Native.Tests --filter Decisions
+```
+
+## 78d
+
+The four cards in the chat use the shared `Look.Section` appearance from 78a:
+the existing title treatment, optional muted wrapping explanation, 16px padding,
+8px inner spacing, 14px corners, a one-pixel line, and a 16px gap below the
+card. The card is the section edge; callers keep adding the existing contents.
+
+- The welcome card keeps its onboarding wording, lead selector and **New
+  project** action.
+- The start card keeps the project goal or conversation text, folder display,
+  Talk/Plan distinction, and every missing-prerequisite shortcut.
+- The work card keeps proposed, running, stopped, finished and checking states,
+  status cues, summaries, steps, details, approvals, reassignment and repository
+  actions. A decision shown inside the work card keeps its wording and controls.
+- A decision in the thread keeps its suggestion, Yes/No/custom answer/delegate
+  actions, disabled and error states, refresh behavior, and placement in both
+  direct and nested work-card cases.
+- Existing words, actions, keyboard access, narrow-width wrapping and
+  state-dependent behavior do not change. The Decisions side panel from 78c is
+  outside this part.
+- Before and after captures are saved at
+  `docs/design/new-look/sections/chat-welcome-before.png` / `chat-welcome-after.png`,
+  `chat-start-before.png` / `chat-start-after.png`,
+  `chat-work-before.png` / `chat-work-after.png`, and
+  `chat-decision-before.png` / `chat-decision-after.png`. Tests render fresh
+  pairs and assert observable layout and words rather than comparing PNG bytes.
+
+The genuine pre-change captures and reproducible synthetic states are recorded
+in [78d-validation.md](78d-validation.md). The before capture intentionally
+uses the current chat controls with `Look.SectionCards` enabled: these four
+pre-78d controls do not call `Look.Section`, so disabling that flag would not
+reproduce their old renderers.
+
+```
+dotnet test native/Planwharf.Native.Tests --filter FullyQualifiedName~ChatSectionScreenshotTests
 ```

@@ -491,11 +491,11 @@ public sealed partial class MainWindow
     {
         var team = TeamViews.Team(snapshot!);
         var hasProject = (snapshot?["projects"] as JsonArray)?.Count > 0;
-        Control Step(int n, bool done, string text) => new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = {
+        Control Step(int n, bool done, string text) => new Grid { ColumnDefinitions = new ColumnDefinitions("24,*"), Children = {
             new Border { Width = 24, Height = 24, CornerRadius = new CornerRadius(12), Background = done ? Palette.GoodSoft : Palette.Surface2,
                 Child = done ? Look.Icon("check", 13, Palette.Good).With(i => i.HorizontalAlignment = HorizontalAlignment.Center)
                     : new TextBlock { Text = n.ToString(), Foreground = Palette.Muted, FontSize = 14, FontWeight = FontWeight.Bold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } },
-            new TextBlock { Text = text, Foreground = done ? Palette.Muted : Palette.Text, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center } } };
+            new TextBlock { Text = text, Foreground = done ? Palette.Muted : Palette.Text, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) }.With(t => Grid.SetColumn(t, 1)) } };
         var leads = TeamViews.Leads(team);
         var leadMenu = new ComboBox { ItemsSource = leads.Select(model => model.Label).ToList(), SelectedIndex = leads.FindIndex(model => model.Id == team.LeadId), PlaceholderText = Strings.T("Choose your lead\u2026"), MinWidth = 220 };
         leadMenu.SelectionChanged += async (_, _) =>
@@ -504,35 +504,36 @@ public sealed partial class MainWindow
             var chosen = leads[leadMenu.SelectedIndex];
             await DoAsync(() => api!.SetLeadAsync(projectId, chosen.Id, chosen.Lead), Strings.Format("{0} is now the lead.", chosen.Label));
         };
-        var row = Row(leadMenu);
+        var row = new WrapPanel { Children = { leadMenu } };
         if (!hasProject)
         {
             var create = Look.Button(Strings.T("New project"), "plus", Look.Kind.Primary);
             create.Click += async (_, _) => await NewProjectAsync();
+            leadMenu.Margin = new Thickness(0, 0, 8, 0);
             row.Children.Add(create);
         }
-        return new Border { BorderBrush = Palette.Line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(14), Padding = new Thickness(18),
-            Background = new LinearGradientBrush { StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative), EndPoint = new RelativePoint(1, 1, RelativeUnit.Relative),
-                GradientStops = { new GradientStop(Palette.ColorOf(Palette.AccentSoft), 0), new GradientStop(Palette.ColorOf(Palette.Card), 0.55), new GradientStop(Palette.ColorOf(Palette.BuildSoft), 1) } },
-            Child = new StackPanel { Spacing = 10, Children = {
-            Look.Head("rocket", Palette.Accent, Palette.AccentSoft, Strings.T("Welcome aboard, captain"), 19),
-            Line(Strings.T("Planwharf runs a team of AI models for you. You give the goal; a lead plans it, a builder writes the code and a verifier checks and fixes it."), Palette.Text, 14),
-            Step(1, team.LeadId != null, Strings.T("Choose your lead.")),
-            Step(2, hasProject, Strings.T("Create a project: a name and a folder.")),
-            Step(3, false, Strings.T("Talk with the lead about what to build. When the plan is right, press Let the crew do it.")),
-            row } } };
+        var section = Look.Section("rocket", Palette.Accent, Palette.AccentSoft, Strings.T("Welcome aboard, captain"),
+            Strings.T("Planwharf runs a team of AI models for you. You give the goal; a lead plans it, a builder writes the code and a verifier checks and fixes it."));
+        section.Margin = new Thickness(0, 0, 0, (section.IsCard ? Look.SectionGap : Look.PlainSectionGap) - thread.Spacing);
+        section.Children.Add(Step(1, team.LeadId != null, Strings.T("Choose your lead.")));
+        section.Children.Add(Step(2, hasProject, Strings.T("Create a project: a name and a folder.")));
+        section.Children.Add(Step(3, false, Strings.T("Talk with the lead about what to build. When the plan is right, press Let the crew do it.")));
+        section.Children.Add(row);
+        return section;
     }
 
     Control StartCard(ProjectView view, JsonObject? row, bool goalReady)
     {
         var missing = TeamViews.Missing(snapshot!, view.Id, goalReady);
-        var panel = new StackPanel { Spacing = 8, Children = {
-            Look.Head("folder", Palette.Accent, Palette.AccentSoft, view.Name, 17),
-            Line(TeamViews.HasGoal(row) ? Str(row?["goal"]) : view.ChatMode == "talk" ? Strings.T("Write below. This is a conversation with the lead. Nothing starts.") : Strings.T("Write below what you want built. When the lead suggests a goal, press Let the crew do it."), Palette.Text, 14),
-            Explain(Strings.T("Folder: ") + (Str(row?["folder"]) is { Length: > 0 } folder ? folder : Strings.T("not set"))) } };
+        var explanation = TeamViews.HasGoal(row) ? Str(row?["goal"])
+            : view.ChatMode == "talk" ? Strings.T("Write below. This is a conversation with the lead. Nothing starts.")
+            : Strings.T("Write below what you want built. When the lead suggests a goal, press Let the crew do it.");
+        var section = Look.Section("folder", Palette.Accent, Palette.AccentSoft, view.Name, explanation);
+        section.Margin = new Thickness(0, 0, 0, (section.IsCard ? Look.SectionGap : Look.PlainSectionGap) - thread.Spacing);
+        section.Children.Add(Explain(Strings.T("Folder: ") + (Str(row?["folder"]) is { Length: > 0 } folder ? folder : Strings.T("not set"))));
         if (missing.Count > 0)
         {
-            panel.Children.Add(Line(Strings.T("Before the crew can start:"), Palette.Text, 13, FontWeight.SemiBold));
+            section.Children.Add(Line(Strings.T("Before the crew can start:"), Palette.Text, 13, FontWeight.SemiBold));
             var fixes = new WrapPanel();
             foreach (var item in missing)
             {
@@ -543,9 +544,9 @@ public sealed partial class MainWindow
                 fix.Click += (_, _) => { if (open.Length > 0) OpenSide(open); else input.Focus(); };
                 fixes.Children.Add(fix);
             }
-            panel.Children.Add(fixes);
+            section.Children.Add(fixes);
         }
-        else panel.Children.Add(Line(view.ChatMode == "talk" ? Strings.T("A conversation with the lead. Nothing starts.") : Strings.T("Everything is ready. Press Let the crew do it below, or tell the lead more first."), Palette.Muted, 13));
-        return Look.Card(panel);
+        else section.Children.Add(Line(view.ChatMode == "talk" ? Strings.T("A conversation with the lead. Nothing starts.") : Strings.T("Everything is ready. Press Let the crew do it below, or tell the lead more first."), Palette.Muted, 13));
+        return section;
     }
 }

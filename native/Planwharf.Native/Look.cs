@@ -122,9 +122,9 @@ static class Look
 
     // A section heading with its tile, as h3.head in the side panels.
     public static Control Head(string icon, IBrush color, IBrush soft, string text, double size = 15) =>
-        new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = {
+        new Grid { ColumnDefinitions = new ColumnDefinitions("28,10,*"), Children = {
             Tile(icon, color, soft, 28, 16, 8),
-            new TextBlock { Text = text, FontSize = size, FontWeight = FontWeight.Bold, Foreground = Palette.Text, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap } } };
+            new TextBlock { Text = text, FontSize = size, FontWeight = FontWeight.Bold, Foreground = Palette.Text, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap }.With(t => Grid.SetColumn(t, 2)) } };
 
     public enum Kind { Normal, Primary, Danger, Quiet, Link, Small }
 
