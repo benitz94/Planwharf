@@ -556,11 +556,7 @@ public sealed partial class Orchestrator
                     var usageModelId = Text(effect.Payload["modelId"]);
                     var cost = AutonomyNum(effect.Payload["cost"]) ?? 0;
                     if (!string.IsNullOrEmpty(usageModelId) && cost > 0)
-                    {
-                        if (Store["usage"] is not JsonObject usageStore) { usageStore = new JsonObject(); Store["usage"] = usageStore; }
-                        var prev = AutonomyNum(usageStore[usageModelId]?["used"]) ?? 0;
-                        usageStore[usageModelId] = new JsonObject { ["used"] = prev + cost };
-                    }
+                        StepUsage.Add(Store, usageModelId, cost, Now());
                     break;
             }
         }
