@@ -194,6 +194,9 @@ Rules for every job:
 - Tests that do not depend on the computer (porting rule 11), and the full engine CI green:
   `node scripts/engineering/ci.cjs`.
 - English in code, comments, tests and commit messages.
+- A test that checks a document (this plan, a sheet, the progress page) is a JavaScript test in `engine/`,
+  not a native app test: a change that touches only documents then runs the quick offline check and does
+  not start the builds on Windows, macOS and Linux.
 - A new engine module gets its phase in [native/porting/PLAN.md](../native/porting/PLAN.md) in the same branch,
   so the port does not leave it behind.
 - Update [BUILT-WITH-PLANWHARF.md](BUILT-WITH-PLANWHARF.md) in the same branch: the job's entry (pull
