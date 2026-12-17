@@ -408,7 +408,7 @@ public sealed partial class MainWindow
         }
         var addition = ProjectViews.AdditionText(ask.Answer);
         var row = RowOf(id);
-        var running = row != null && (Str(row["megaTask"]?["status"]) is "RUNNING" or "PAUSED" || Flag(row["canStop"]) || (row["dispatch"] as JsonArray)?.Any(part => Flag(part?["alive"])) == true) && Str(row["chatMode"]).ToLowerInvariant() != "talk";
+        var running = row != null && (Str(row["megaTask"]?["status"]) is "RUNNING" or "PAUSED" || (Str(row["megaTask"]?["status"]) == "FAILED" && Str(row["status"]) == "checkpointed") || Flag(row["canStop"]) || (row["dispatch"] as JsonArray)?.Any(part => Flag(part?["alive"])) == true) && Str(row["chatMode"]).ToLowerInvariant() != "talk";
         if (addition != null && running)
         {
             var addBtn = Look.Button(Strings.T("Add to this work"), "plus", Look.Kind.Small);

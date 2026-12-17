@@ -411,7 +411,8 @@ public sealed partial class Orchestrator
             var mega = Bridge.Target(projectId, megaId);
             var status = Text(mega["status"]);
             if (status == "COMPLETE") return new(false, "work is already complete");
-            if (status is not ("RUNNING" or "PAUSED")) return new(false, "no running work");
+            var stoppedAtCheckpoint = status == "FAILED" && Text(mega["currentCheckpointId"]).Length > 0;
+            if (status is not ("RUNNING" or "PAUSED") && !stoppedAtCheckpoint) return new(false, "no running work");
             var spec = request?.DeepClone() as JsonObject ?? new JsonObject();
             spec["addition"] = addition.Trim();
             var added = Bridge.AppendAddition(CoreItemJson(item), CoreTaskJson(job), megaId, spec);
@@ -425,6 +426,7 @@ public sealed partial class Orchestrator
             row["authorizedSessionId"] = SessionId; row["approved"] = true; row["holdApproval"] = false;
             row["addition"] = null;
             if (Text(row["status"]) == "checkpointed") { row["status"] = "watching"; row["checkpoint"] = null; }
+            if (status is "PAUSED" or "FAILED") GoalSplitUnpause(projectId);
             Persist();
             return new(true, Snapshot: await TickAsync(projectId, cancellationToken).ConfigureAwait(false),
                 SubTask: sub?.DeepClone() as JsonObject);

@@ -2043,7 +2043,9 @@ public sealed partial class ExecutionBridge
             Data.SubTasks.Add((JsonNode)newSub);
         }
 
-        if (Execution.Text(mega["status"]) == "PAUSED")
+        // A failed step stops the work as FAILED at a checkpoint; an addition (the repair) resumes it like a pause
+        // (owner, 17 December 2026: Resume alone only reran the same failed check).
+        if (Execution.Text(mega["status"]) is "PAUSED" or "FAILED")
         {
             var latestCp = Data.Checkpoints.OfType<JsonObject>().Where(cp => JsonNode.DeepEquals(cp["megaTaskId"], mega["id"])).LastOrDefault();
             if (latestCp is not null) mega["currentCheckpointId"] = latestCp["id"]?.DeepClone();

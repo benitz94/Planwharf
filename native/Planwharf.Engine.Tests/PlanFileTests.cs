@@ -76,6 +76,20 @@ public class PlanFileTests
     }
 
     [Fact]
+    public void Git_keeps_the_users_credential_helpers_and_nothing_else_of_their_global_config()
+    {
+        // Owner, 18 December 2026: a private repository "could not be read" because git ran without the sign-in.
+        var settings = ProcessPlanGit.ParseCredentialSettings(
+            "credential.helper \ncredential.https://github.com.helper !/usr/bin/gh auth git-credential\r\nuser.name Someone\ncredential.helper store\n");
+        Assert.Equal(new[]
+        {
+            ("credential.helper", ""),
+            ("credential.https://github.com.helper", "!/usr/bin/gh auth git-credential"),
+            ("credential.helper", "store")
+        }, settings);
+    }
+
+    [Fact]
     public void First_part_starts_after_uncommitted_changes_are_set_aside_in_real_git()
     {
         // Owner, 17 December 2026: "Part 1 could not start: The first part requires a branch from the refreshed

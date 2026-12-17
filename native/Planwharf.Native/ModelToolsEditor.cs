@@ -14,7 +14,7 @@ public static class ModelToolsEditor
         var same = new CheckBox { Content = Strings.T("Same as the project"), IsChecked = view.SameAsProject };
         form.Children.Add(same);
         // Owner, 17 December 2026: the greyed boxes looked fake. They follow the project until this is unticked.
-        var hint = new TextBlock { Text = Strings.T("Untick \u201CSame as the project\u201D to choose this model's own tools."), Foreground = Palette.Muted,
+        var hint = new TextBlock { Text = Strings.T("Every model follows the project's tools: turn them on once in Settings \u203A Advanced settings \u203A Tools. Untick \u201CSame as the project\u201D only to choose different tools for this model."), Foreground = Palette.Muted,
             FontSize = 12, TextWrapping = Avalonia.Media.TextWrapping.Wrap, IsVisible = view.SameAsProject };
         form.Children.Add(hint);
         var boxes = new Dictionary<string, CheckBox>();

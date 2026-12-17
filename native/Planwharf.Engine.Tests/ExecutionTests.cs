@@ -2068,6 +2068,25 @@ public sealed class ExecutionTests
     }
 
     [Fact]
+    public void An_addition_resumes_work_stopped_by_a_failed_step()
+    {
+        // Owner, 17 December 2026: Verify failed on old tests the step could not touch; Resume reran the same
+        // check and failed again. The lead's repair, added to the stopped work, must run and then Verify again.
+        var f = new CollectionFixture();
+        f.Mega["status"] = "FAILED";
+        var added = f.Bridge.AppendAddition(ProposalItem(), ProposalJob(), Text(f.Mega["id"]), new JsonObject
+        {
+            ["addition"] = "Update the stale assertions in `tests/WindowTests.cs`.",
+            ["modelId"] = "b"
+        });
+
+        Assert.True(added["ok"]!.GetValue<bool>());
+        Assert.Equal("RUNNING", Text(f.Mega["status"]));
+        var repair = f.Bridge.Data.SubTasks.OfType<JsonObject>().Single(s => Text(s["title"]).Contains("stale assertions", StringComparison.Ordinal));
+        Assert.Equal(new[] { "tests/WindowTests.cs" }, repair["scope"]!.AsArray().Select(Text));
+    }
+
+    [Fact]
     public void RetryRecoveryAcrossNewSubTaskAttemptSupersedesEarlierCommandFailure()
     {
         var f = new CollectionFixture();
