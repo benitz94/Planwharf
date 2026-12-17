@@ -663,6 +663,20 @@ public sealed class ExecutionTests
     }
 
     [Fact]
+    public void A_step_may_write_the_evidence_folder_its_instructions_name()
+    {
+        string[] Scope(string detail, params string[] files) =>
+            ExecutionBridge.WithEvidence(new JsonArray(files.Select(f => (JsonNode?)JsonValue.Create(f)).ToArray()), detail).Select(n => Text(n)).ToArray();
+        Assert.Equal(new[] { "src/a.cs", "src/b.cs", "src/c.cs", "docs/images/job80a" },
+            Scope("Capture the screenshots at 1920x1080 and save them in docs/images/job80a.", "src/a.cs", "src/b.cs", "src/c.cs"));
+        Assert.Equal(new[] { "src/a.cs", "docs/design/new-look/sections/chat-after.png" },
+            Scope("Save `docs/design/new-look/sections/chat-after.png` (before and after).", "src/a.cs"));
+        // Already covered, outside the project, or a plain mention of code: nothing is added.
+        Assert.Equal(new[] { "docs/images" }, Scope("Save shots in docs/images/job80a/", "docs/images"));
+        Assert.Equal(new[] { "src/a.cs" }, Scope("Read ../other/shot.png and /tmp/x.png; change src/b.cs.", "src/a.cs"));
+    }
+
+    [Fact]
     public void A_failed_step_says_why_in_the_timeline()
     {
         var f = new CollectionFixture();
