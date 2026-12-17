@@ -657,6 +657,7 @@ public static class Strings
         "{0} follows the general limit.",
         "Team updated.",
         "Same as the project",
+        "Untick \u201CSame as the project\u201D to choose this model's own tools.",
         "White",
         "Silver",
         "Cream",

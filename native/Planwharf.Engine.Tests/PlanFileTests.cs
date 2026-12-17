@@ -76,6 +76,45 @@ public class PlanFileTests
     }
 
     [Fact]
+    public void First_part_starts_after_uncommitted_changes_are_set_aside_in_real_git()
+    {
+        // Owner, 17 December 2026: "Part 1 could not start: The first part requires a branch from the refreshed
+        // remote base." Setting changes aside left a chat line, and that line was read as "offline".
+        var root = ScenarioParityTests.RealRootForTests(Folder());
+        var folder = Path.Combine(root, "work");
+        var remote = Path.Combine(root, "remote.git");
+        try
+        {
+            Directory.CreateDirectory(folder);
+            Directory.CreateDirectory(remote);
+            Git(remote, "init", "--bare", "-q");
+            Git(folder, "init", "-q", "-b", "main");
+            File.WriteAllText(Path.Combine(folder, "notes.md"), "first\n");
+            Git(folder, "add", "notes.md");
+            Git(folder, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "initial");
+            Git(folder, "remote", "add", "origin", remote);
+            Git(folder, "push", "-q", "-u", "origin", "main");
+            Git(remote, "symbolic-ref", "HEAD", "refs/heads/main");
+            File.WriteAllText(Path.Combine(folder, "notes.md"), "changed and not committed\n");
+
+            const string parent = "Ship goal";
+            var assessment = Suggested(parent);
+            var file = new PlanFile();
+            file.EnsureExclude(folder);
+            file.WritePlan(folder, new(parent, "origin/main", "main"));
+            Assert.True(file.WriteParts(folder, parent, assessment));
+            var started = file.PrepareFirstPart(folder, parent, assessment.Parts[0].Id);
+
+            Assert.True(started.Ok, started.Reason);
+            Assert.False(started.Offline);
+            Assert.Contains("Set aside uncommitted changes", started.Chat);
+            Assert.Equal(assessment.Parts[0].Branch, Git(folder, "branch", "--show-current"));
+            Assert.Contains("Planwharf set these aside", Git(folder, "stash", "list"));
+        }
+        finally { Remove(root); }
+    }
+
+    [Fact]
     public void Next_part_creates_branch_from_refreshed_origin_main_in_real_git()
     {
         var root = ScenarioParityTests.RealRootForTests(Folder());
