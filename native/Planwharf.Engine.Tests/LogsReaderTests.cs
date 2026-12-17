@@ -125,6 +125,37 @@ public sealed class LogsReaderTests : IDisposable
     }
 
     [Fact]
+    public void A_result_or_error_written_as_plain_text_is_read_and_does_not_break_the_logs()
+    {
+        // Owner, 17 December 2026: "Could not load logs". Claude ends its stream with "result" as text, and other
+        // tools write "error" as text; reading a field inside them stopped the whole page.
+        var log = Path.Combine(_attemptsDir, "logs", "attempt-1.log");
+        File.WriteAllText(log, string.Join("\n",
+            new JsonObject { ["type"] = "result", ["timestamp"] = "2026-12-16T18:25:00.000Z", ["result"] = "All done, tests pass." }.ToJsonString(),
+            new JsonObject { ["type"] = "error", ["timestamp"] = "2026-12-16T18:26:00.000Z", ["error"] = "Rate limit reached." }.ToJsonString()) + "\n", Utf8);
+        File.WriteAllText(Path.Combine(_attemptsDir, "attempts.json"), new JsonObject
+        {
+            ["attempts"] = new JsonArray(new JsonObject { ["id"] = "attempt-1", ["projectId"] = "alpha", ["megaTaskId"] = "MT-1", ["subTaskId"] = "MT-1-ST-01", ["modelId"] = "opus" })
+        }.ToJsonString(), Utf8);
+        var store = new JsonObject
+        {
+            ["execution"] = new JsonObject
+            {
+                ["megaTasks"] = new JsonArray(new JsonObject { ["id"] = "MT-1", ["projectId"] = "alpha" }),
+                ["subTasks"] = new JsonArray(new JsonObject { ["id"] = "MT-1-ST-01", ["megaTaskId"] = "MT-1", ["attemptIds"] = new JsonArray("attempt-1") })
+            },
+            ["asks"] = new JsonArray(new JsonObject { ["projectId"] = "alpha", ["createdAt"] = "2026-12-16T18:27:00.000Z", ["question"] = "Go on?", ["diagnostic"] = "plain text" })
+        };
+
+        var result = LogsReader.Read(new LogsQuery("alpha", 30, null, BaseNowUtc), new LogsSourceContext(_dataDir, _attemptsDir, CreatePlan(), store));
+
+        Assert.Null(result.Error);
+        Assert.DoesNotContain(result.Warnings, w => w.StartsWith("Could not read", StringComparison.Ordinal));
+        Assert.Contains(result.Entries, e => e.Message.Contains("All done, tests pass.", StringComparison.Ordinal));
+        Assert.Contains(result.Entries, e => e.Message.Contains("Rate limit reached.", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Reads_worker_attempts_streams_exits_retries_and_check_outcomes_preserving_provenance()
     {
         var attempt1Log = Path.Combine(_attemptsDir, "logs", "attempt-1.log");
