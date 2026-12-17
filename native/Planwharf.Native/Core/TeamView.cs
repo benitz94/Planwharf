@@ -7,8 +7,10 @@ public sealed record TeamModel(string Id, string Label, string Provider, int? Qu
     bool Lead, bool Build, bool Verify, bool Review, bool CanLead)
 {
     public bool Enabled { get; init; } = true;
-    // On the bench: no role at all in this project.
+    // On the bench: no role at all in this project. A model that may only lead is on the team (owner, 17 December 2026).
     public bool Bench { get; init; }
+    // The lead role is on for this model in this project; with LeadAllowed it is in the lead menu and may take over.
+    public bool LeadRole { get; init; }
     // Whether the owner lets this model lead the project (the Lead button); on unless switched off.
     public bool LeadAllowed { get; init; } = true;
     public bool CanBuild { get; init; } = true;
@@ -84,8 +86,11 @@ public static class TeamViews
             {
                 Enabled = model["enabled"] is not JsonValue enabled || !enabled.TryGetValue<bool>(out var on) || on,
                 LeadAllowed = model["leadAllowed"] is not JsonValue leadAllowed || !leadAllowed.TryGetValue<bool>(out var mayLead) || mayLead,
-                // On the bench with none of lead, Build and Verify. Review is not a role.
-                Bench = !new[] { "orchestrator", "worker", "verifier" }.Any(role => B(roles?[role])),
+                LeadRole = B(roles?["orchestrator"]),
+                // On the bench with none of lead, Build and Verify. Review is not a role. Lead counts only while the
+                // model is allowed to lead: the Lead button switches both.
+                Bench = S(model["id"]) != lead && !B(roles?["worker"]) && !B(roles?["verifier"])
+                    && !(B(roles?["orchestrator"]) && (model["leadAllowed"] is not JsonValue la || !la.TryGetValue<bool>(out var allowedLead) || allowedLead)),
                 CanBuild = Eligible(model, "worker"), CanVerify = Eligible(model, "verifier"), CanReview = false,
                 RetrySoon = model["unavailableAt"] != null,
                 ProviderId = S(model["providerId"]) is { Length: > 0 } providerId ? providerId : S(model["provider"]),
