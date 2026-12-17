@@ -288,7 +288,7 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
                 var prepared = Prepare(folder, new(Goal: GoalSplitting.PartGoal(part), Branch: part.Branch, WriteWorkPlan: false));
                 if (!prepared.Ok) return prepared;
                 if (!prepared.Git || prepared.Offline || prepared.Branch != part.Branch)
-                    return new(false, Reason: "The first part requires a branch from the refreshed remote base.");
+                    return new(false, Reason: "The first part requires a branch from the refreshed remote base." + (prepared.Chat is { Length: > 0 } said ? " " + said : ""));
                 var updated = ReplaceSection(original, "Goal", partGoal);
                 updated = ReplaceSection(updated, "Base", prepared.Base ?? "");
                 updated = ReplaceSection(updated, "Branch", part.Branch);
@@ -654,6 +654,8 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
         if (current.Length == 0) current = name;
         if (options.WriteWorkPlan) WritePlan(folder, new(goalText, baseText, current, options.Steps ?? []));
         if (setAside.Length > 0) chat = chat is null ? setAside : setAside + " " + chat;
-        return new(true, true, current, baseText, chat is not null, chat);
+        // Offline only when the remote could not be read: changes set aside alone also leave a chat line
+        // (owner, 17 December 2026: a split part refused to start after Planwharf set changes aside).
+        return new(true, true, current, baseText, !fetched.Ok, chat);
     }
 }
