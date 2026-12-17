@@ -1776,7 +1776,7 @@ public static partial class LogsReader
             if (string.IsNullOrWhiteSpace(rawRoot)) continue;
             var rootCanonical = ProjectWorkspace.LinkedWorkspace(rawRoot);
             if (rootCanonical is null) continue;
-            var fullCandidate = Path.GetFullPath(candidatePath);
+            var fullCandidate = ThroughRealFolder(Path.GetFullPath(candidatePath));
             if (!ProjectWorkspace.Within(rootCanonical, fullCandidate))
                 continue;
             var verified = VerifyContainedAndSafe(rootCanonical, fullCandidate);
@@ -1784,6 +1784,22 @@ public static partial class LogsReader
                 return verified;
         }
         return null;
+    }
+
+    // The root is compared in resolved form (on macOS /var is a link to /private/var), so the candidate is too:
+    // its nearest existing folder is resolved and the rest of the path is kept as written.
+    static string ThroughRealFolder(string fullPath)
+    {
+        var rest = new List<string>();
+        var probe = fullPath;
+        while (!string.IsNullOrEmpty(probe) && !Directory.Exists(probe))
+        {
+            rest.Insert(0, Path.GetFileName(probe));
+            probe = Path.GetDirectoryName(probe);
+        }
+        if (string.IsNullOrEmpty(probe)) return fullPath;
+        var real = ProjectWorkspace.LinkedWorkspace(probe);
+        return real is null ? fullPath : Path.Combine([real, .. rest]);
     }
 
     static string? VerifyContainedAndSafe(string rootCanonical, string fullCandidate)
