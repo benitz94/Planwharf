@@ -1040,6 +1040,15 @@ public static class Strings
         "Unable to load logs.",
         "Could not load logs: {0}",
         "Could not read logs response.",
+        // Job 80a: lead composer and collapsible crew activity groups.
+        "Write to the lead\u2026",
+        "{0} exchange in the crew",
+        "{0} exchanges in the crew",
+        "open",
+        "close",
+        "Crew member",
+        "expanded",
+        "collapsed",
     };
     // The catalog of keys, for the check that every text on screen is listed here.
     static readonly Dictionary<string, string> English = Keys.ToDictionary(key => key, key => key, StringComparer.Ordinal);
@@ -1137,17 +1146,35 @@ public static class Strings
         ["All {0} finished, but no observed checks were recorded: check the result before you rely on it."] = "Tutti i {0} sono terminati, ma non sono stati registrati controlli osservati: controlla il risultato prima di farvi affidamento.",
         ["Run the required checks so observed results are recorded, or tell the lead to fix it."] = "Esegui i controlli richiesti per registrare i risultati osservati oppure di’ al lead di sistemare.",
         ["Tests passed and verification confirmed the goal."] = "I test sono stati superati e la verifica ha confermato l’obiettivo.",
+        ["Write to the lead\u2026"] = "Scrivi al lead\u2026",
+        ["{0} exchange in the crew"] = "{0} scambio nella squadra",
+        ["{0} exchanges in the crew"] = "{0} scambi nella squadra",
+        ["open"] = "apri",
+        ["close"] = "chiudi",
+        ["Crew member"] = "Membro della squadra",
+        ["expanded"] = "espanso",
+        ["collapsed"] = "compresso",
     };
 
+    static string language = "en";
+
     public static string T(string key, string language)
-        => language == "it" && Italian.TryGetValue(key, out var translated) ? translated : T(key);
+        => language == "it" && Italian.TryGetValue(key, out var translated) ? translated : (English.TryGetValue(key, out var text) ? text : key);
 
-    // The app speaks English only.
-    public static string CurrentLanguage => "en";
+    // Defaults to English ("en"); tests may switch to "it" and restore afterwards.
+    public static string CurrentLanguage
+    {
+        get => language;
+        set => language = string.Equals(value?.Trim(), "it", StringComparison.OrdinalIgnoreCase) ? "it" : "en";
+    }
 
-    public static CultureInfo Culture => CultureInfo.GetCultureInfo("en-US");
+    public static CultureInfo Culture => CultureInfo.GetCultureInfo(CurrentLanguage == "it" ? "it-IT" : "en-US");
 
-    public static string T(string key) => English.TryGetValue(key, out var text) ? text : key;
+    public static string T(string key) => T(key, CurrentLanguage);
 
-    public static string Format(string key, params object?[] args) => string.Format(Culture, T(key), args);
+    public static string Format(string key, params object?[] args)
+    {
+        var lang = CurrentLanguage;
+        return string.Format(CultureInfo.GetCultureInfo(lang == "it" ? "it-IT" : "en-US"), T(key, lang), args);
+    }
 }

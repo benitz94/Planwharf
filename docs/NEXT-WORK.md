@@ -56,11 +56,11 @@ jobs itself, one at a time, in the order below; each one is reviewed before it i
 Jobs are numbered in order; the porting jobs 01 to 04 come first. Each entry says its number, its
 status, what it does, and in brackets its phase and branch.
 
-### Where we are (16 December 2026)
+### Where we are (17 December 2026)
 
-- **Done:** jobs 01 to 60, 72, 74 (with 74a to 74d), 75 (with 75a and 75b; 75b part 3 is #311), 76, 77, 77a, 77c and 77d (#319), 78a (#324), 77b (#326), 78b (#327), 78c (#331), 78d (#339; with it job 78 is done), and 79 (verified, awaiting merge).
-- **In progress:** none.
-- **Next, in this order:** 80 to 94. Job 79 (logs you can copy) was moved up on 16 December 2026, at the owner's request; the jobs after it moved down by one.
+- **Done:** jobs 01 to 60, 72, 74 (with 74a to 74d), 75 (with 75a and 75b; 75b part 3 is #311), 76, 77, 77a, 77c and 77d (#319), 78a (#324), 77b (#326), 78b (#327), 78c (#331), 78d (#339; with it job 78 is done), and 79 (#341).
+- **In progress:** job 80, split into 80a–80d. The 80a implementation is awaiting independent verification; 80b–80d remain to do.
+- **Next, in this order:** complete 80a verification, then 80b–80d, then 81 to 94. Job 79 (logs you can copy) was moved up on 16 December 2026, at the owner's request; the jobs after it moved down by one.
 - The numbers 61 to 71 and 73 are not used any more: those jobs were renumbered 74 to 86 on 11 December.
 - Keep this box up to date with every merged job, in the same branch as the job.
 
@@ -70,7 +70,11 @@ Still to do, in this order:
 
 | # | What | Status |
 |---|---|---|
-| 80 | Chat mode: you talk only with the lead | To do |
+| 80 | Chat mode: you talk only with the lead | In progress (80a–80d) |
+| 80a | Lead composer and recorded collapsible crew activity | Built locally; independent verification pending |
+| 80b | Inline decision controls | To do |
+| 80c | Goal sidebar | To do |
+| 80d | Talk/Factory navigation and explicit start | To do |
 | 81 | The factory view | To do |
 | 82 | Home: one tile per project | To do |
 | 83 | The mascot, a separate desktop app | To do |
@@ -172,7 +176,7 @@ Still to do, in this order:
 | 78c | Decisions groups use the card | Done (#331) |
 | 78 | Clear sections everywhere (split into 78a to 78d) | Done (#324, #327, #331, #339) |
 | 78d | The chat's cards use the same section style | Done (#339) |
-| 79 | Logs you can copy | Done, verified |
+| 79 | Logs you can copy | Done (#341) |
 
 </details>
 
@@ -180,7 +184,11 @@ The full description of each job, with its branch, is in the two lists below.
 
 ### Still to do, in this order: the details
 
-- **80 — To do.** **Chat mode: you talk only with the lead**, section 2 of [the new look](design/new-look/NEW-LOOK.md) with `prototype.html` as reference: input "Write to the lead…", the crew's exchanges small, indented and collapsible with names and company colours, decisions in an orange box with buttons, the goal sheet on the right (goal ✓/✗/?, team, progress, "Put it in the factory"), the "Talk · Factory" switch. Screenshot tests with `SampleState` *(New look · branch `feat/look-chat`)*
+- **80 — In progress.** **Chat mode: you talk only with the lead**, section 2 of [the new look](design/new-look/NEW-LOOK.md) and [job 80 sheet](../native/porting/jobs/80-look-chat.md). The four parts below are independently reviewable; the parent remains incomplete until 80a–80d finish. *(New look)*
+- **80a — Built locally; independent verification pending.** Change the composer to "Write to the lead…" / "Scrivi al lead…" and show recorded crew activity as compact, indented, collapsible groups between lead messages, with historically linked speaker names, provider colours and localized counts. [Validation](../native/porting/jobs/80a-validation.md); synthetic screenshots in `docs/images/job80a/`. Local integration checks and known regression failures are recorded in the validation file. *(New look · branch `planwharf/prepare-job-80-s-specification-from-the-part-1`)*
+- **80b — To do.** Present inline orange decision controls backed by recorded choices and the existing answer route. *(New look · part 2)*
+- **80c — To do.** Show the goal, condition outcomes, team and progress in the right sidebar. *(New look · part 3)*
+- **80d — To do.** Add Talk/Factory navigation and the explicit "Put it in the factory" action with a minimal Factory destination. The assembly-line redesign stays in job 81. *(New look · part 4)*
 - **81 — To do.** **The factory view**, section 3: the assembly line Requests → Questions → Specification → Builds ⇄ Tests → reviews by risk → Approve → Pull request / You decide, jobs as chips (orange waits for you, purple in progress, green done), the grill questions on the right *(New look · branch `feat/look-factory`)*
 - **82 — To do.** **Home**, section 4: a tile per project, the one waiting for the owner first with an orange border, "New project" last, the companies' quotas at the bottom *(New look · branch `feat/look-home`)*
 - **83 — To do.** **The mascot, a separate desktop app**, section 5. Write the sheet first (`native/porting/jobs/83-mascot.md`): the app (Avalonia, transparent always-on-top window, tray), the event folder or port every source writes to, the `planwharf-pet` command, the "Connect" button that writes Claude Code hooks and Codex `notify` after asking, the states and their priority, the walk, the character folders, the build in the release. Sheet only; the owner has it reviewed *(New look · branch `feat/mascot-sheet`)*
@@ -282,7 +290,7 @@ The full description of each job, with its branch, is in the two lists below.
 - **78c — Done (#331).** **Decisions groups use the card** from 78a: the open group and the answered group. Each decision stays its own card inside the group. Before and after screenshot. No feature changes *(New look · branch `feat/look-sections-decisions`)*
 - **78 — Done (#324, #327, #331, #339) (78a to 78d).** **Clear sections everywhere** (owner, 10 December 2026: "you can't tell where each section starts and ends", across the whole app, not only Settings). One section style in `Look.cs`: a card with its title, an optional one-line explanation, the same padding and spacing, and a clear gap or line between sections, in the new look's colours ([the new look](design/new-look/NEW-LOOK.md)). Use it in every side panel (Team, Progress, Usage, Files, Decisions, Pull requests, Settings) and in the chat's cards, so they all look the same. No feature changes. Screenshot tests of each panel, before and after, in the pull request *Note:* [Sheet](../native/porting/jobs/78-look-sections.md). 78a is on this branch *(New look · branch `feat/look-sections`)*
 - **78d — Done (#339).** **The chat's cards use the same section style** (welcome, start, the work card, a decision in the thread): title, optional one-line explanation, the same padding and gap. Before and after screenshots. No feature changes [Validation](../native/porting/jobs/78d-validation.md). *(New look · branch `feat/look-sections-chat`)*
-- **79 — Done, verified.** **Logs you can copy** (owner, 16 December 2026: moved up so a doubt about a work can be settled with the logs, not screenshots): a Logs view that shows what Planwharf did in the last 10 minutes, 30 minutes or 1 hour (engine, workers and lead, with times, including each check a worker ran, its command and its exit code, so "Tests did not run" can be explained), and a **Copy** button that copies the chosen part so the owner can paste it to whoever is helping. Nothing secret in it: tokens and keys are masked. Tests for each time range, the masking and the Copy button; 1920x1080 screenshots in `docs/images/job79/`. [Sheet](../native/porting/jobs/79-logs-view.md); [independent review](../native/porting/jobs/79-independent-review.md); [validation](../native/porting/jobs/79-validation.md) *Note:* verified on Linux on managed branch `planwharf/realizzare-il-job-79-su-feat-logs-view-d` (delivery mapping `feat/logs-view`, PR `#?`); Windows/macOS CI, Native AOT publish, and manual desktop check remain for the owner *(Fixes · branch `feat/logs-view`)*
+- **79 — Done (#341).** **Logs you can copy** (owner, 16 December 2026: moved up so a doubt about a work can be settled with the logs, not screenshots): a Logs view that shows what Planwharf did in the last 10 minutes, 30 minutes or 1 hour (engine, workers and lead, with times, including each check a worker ran, its command and its exit code, so "Tests did not run" can be explained), and a **Copy** button that copies the chosen part so the owner can paste it to whoever is helping. Nothing secret in it: tokens and keys are masked. Tests for each time range, the masking and the Copy button; 1920x1080 screenshots in `docs/images/job79/`. [Sheet](../native/porting/jobs/79-logs-view.md); [independent review](../native/porting/jobs/79-independent-review.md); [validation](../native/porting/jobs/79-validation.md) *Note:* merged as #341; Windows/macOS CI, Native AOT publish, and manual desktop check were not run in the earlier local validation *(Fixes · branch `feat/logs-view`)*
 
 </details>
 

@@ -8,6 +8,7 @@ using Avalonia.Controls.Shapes;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Planwharf.Native.Core;
 
 namespace Planwharf.Native;
@@ -25,6 +26,7 @@ public sealed partial class MainWindow
     DispatcherTimer? liveTimer;
 
     // The lead's live notes stay open or closed as the user left them; the chat follows a new message once.
+    readonly Dictionary<string, bool> crewGroupExpanded = new(StringComparer.Ordinal);
     bool thinkingOpen = true;
     (string Text, DateTimeOffset Since)? followedPending;
     (string Text, DateTimeOffset Since)? Pending => projectId != null && pendingByProject.TryGetValue(projectId, out var waiting) ? waiting : null;
@@ -111,6 +113,8 @@ public sealed partial class MainWindow
     {
         timedRow.Children.Clear();
         timedRow.IsVisible = false;
+        // The owner talks only with the lead in every work state.
+        input.Watermark = Strings.T("Write to the lead\u2026");
         if (view == null) return;
         var row = RowOf(view.Id);
         var goalReady = TeamViews.GoalReady(row, view.NextGoal, AskAt(view.Id), view.Work?.StartedAt);
@@ -124,8 +128,6 @@ public sealed partial class MainWindow
         actionButton.Content = Look.Label(view.ActionText, stopping ? "stop" : view.Action switch { CrewAction.Approve => "check", CrewAction.Resume => "play", _ => "rocket" });
         Look.Paint(actionButton, stopping ? Look.Kind.Danger : Look.Kind.Primary);
         actionButton.IsEnabled = !busy && missing.Count == 0 && !checking;
-        // After finished work the box asks for what comes next.
-        input.Watermark = TeamViews.GoalStarted(row) ? Strings.T("Tell the lead what you want built next\u2026") : Strings.T("Tell the lead what you want built\u2026");
         dropButton.IsVisible = view.Action == CrewAction.Resume;
         dropButton.IsEnabled = !busy;
         send.IsEnabled = !busy && Pending == null;
@@ -254,7 +256,8 @@ public sealed partial class MainWindow
         var live = snapshot?["thinkingByProject"]?[view.Id];
         var row = RowOf(view.Id);
         var goalReady = TeamViews.GoalReady(row, view.NextGoal, AskAt(view.Id), view.Work?.StartedAt);
-        var sig = string.Join("|", items.Select(item => item is AskItem ask ? ask.At.ToUnixTimeMilliseconds() + ":" + ask.Answer.Length + ask.Elapsed : item.At.ToUnixTimeMilliseconds() + ((EventItem)item).Text))
+        var sig = string.Join("|", items.Select(ThreadItemSig))
+            + ":" + Strings.CurrentLanguage
             + Pending + Str(live?["draft"]).Length + ":" + Str(live?["thinking"]).Length + view.NextGoal + view.Action + view.ChatMode + view.SavingMode + Str(row?["folder"]) + Str(row?["goal"]) + TeamViews.GoalStarted(row)
             + string.Join(",", TeamViews.Missing(snapshot!, view.Id, goalReady))
             + (view.Work is { } w ? w.Title + w.Status + w.NextAction + w.Waiting + w.PlainSummary + w.PlainSummaryFrom + "|" + w.CheckOutcomes + "|" + string.Join(",", w.Steps.Select(s => s.ModelId + s.Status)) + w.Results.Count : "")
@@ -267,6 +270,7 @@ public sealed partial class MainWindow
         var justSent = Pending != null && Pending != followedPending;
         followedPending = Pending;
         threadSig = sig;
+        var focusedGroupKey = (FocusManager?.GetFocusedElement() as Button)?.Tag as string;
         thread.Children.Clear();
 
         var asked = items.OfType<AskItem>().Any();
@@ -282,7 +286,13 @@ public sealed partial class MainWindow
         foreach (var item in items)
         {
             if (finished != null && !placed && item.At > finishedAt) { thread.Children.Add(WorkCard(view.Id, finished, team, card, view.SavingMode, checking: view.Action == CrewAction.StopTheCrew)); placed = true; }
-            thread.Children.Add(item switch { AskItem ask => AskControls(view.Id, ask), EventItem e => EventLine(e), _ => new Panel() });
+            thread.Children.Add(item switch
+            {
+                AskItem ask => AskControls(view.Id, ask),
+                EventItem e => EventLine(e),
+                CrewGroupItem group => CrewGroupCard(group),
+                _ => new Panel()
+            });
         }
         if (finished != null && !placed) thread.Children.Add(WorkCard(view.Id, finished, team, card, view.SavingMode, checking: view.Action == CrewAction.StopTheCrew));
 
@@ -325,7 +335,175 @@ public sealed partial class MainWindow
             }
             thread.Children.Add(answer);
         }
+        if (focusedGroupKey != null)
+        {
+            var restore = thread.GetVisualDescendants().OfType<Button>().FirstOrDefault(b => Equals(b.Tag, focusedGroupKey));
+            restore?.Focus();
+        }
         if (atBottom || justSent) Dispatcher.UIThread.Post(() => threadScroll.ScrollToEnd(), DispatcherPriority.Background);
+    }
+
+    static string ThreadItemSig(ThreadItem item) => item switch
+    {
+        AskItem ask => $"A:{ask.At.ToUnixTimeMilliseconds()}:{ask.Who}:{ask.Question}:{ask.Answer}:{ask.Elapsed}:{ask.Failed}:{ask.Thinking.Length}:{ask.ToolRequest}",
+        EventItem ev => $"E:{ev.At.ToUnixTimeMilliseconds()}:{ev.Kind}:{ev.Text}:{ev.Count}",
+        CrewGroupItem group => $"G:{group.At.ToUnixTimeMilliseconds()}:{group.GroupKey}:{group.Entries.Count}:"
+            + string.Join(";", group.Entries.Select(e => $"{e.At.ToUnixTimeMilliseconds()},{e.EventId},{e.EventType},{e.Kind},{e.Speaker},{e.Provider},{e.Text},{e.Count}")),
+        _ => item.At.ToUnixTimeMilliseconds().ToString()
+    };
+
+    static bool IsKnownProvider(string provider) => provider.Trim().ToLowerInvariant() is
+        "codex" or "openai" or "chatgpt" or
+        "claude" or "anthropic" or "claude code" or
+        "grok" or "xai" or
+        "antigravity" or "gemini" or "google" or
+        "api";
+
+    static IBrush CrewSpeakerColour(string provider) =>
+        IsKnownProvider(provider) ? Look.ProviderColour(provider) : Palette.Muted;
+
+    Control CrewGroupCard(CrewGroupItem group)
+    {
+        var expanded = crewGroupExpanded.GetValueOrDefault(group.GroupKey, false);
+        var headerText = Strings.Format(
+            group.Entries.Count == 1 ? "{0} exchange in the crew" : "{0} exchanges in the crew",
+            group.Entries.Count);
+
+        static string ToggleLabel(bool isExpanded) => Strings.T(isExpanded ? "close" : "open") + " " + (isExpanded ? "\u25b4" : "\u25be");
+        string AccessibleName(bool isExpanded) => $"{headerText}, {(isExpanded ? Strings.T("expanded") : Strings.T("collapsed"))}";
+
+        var headerLabel = new TextBlock
+        {
+            Text = headerText,
+            FontSize = 11.5,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = Palette.Muted,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 8, 0),
+        };
+        var toggleText = new TextBlock
+        {
+            Text = ToggleLabel(expanded),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var toggle = new Button
+        {
+            Content = toggleText,
+            Focusable = true,
+            MinWidth = 44,
+            MinHeight = 24,
+            Padding = new Thickness(8, 2),
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(1),
+            BorderBrush = Brushes.Transparent,
+            CornerRadius = new CornerRadius(6),
+            Foreground = Palette.Muted,
+            FontSize = 11.5,
+            Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand),
+            VerticalAlignment = VerticalAlignment.Center,
+            Tag = group.GroupKey,
+        };
+        toggle.Resources["ButtonBackgroundPointerOver"] = Palette.Surface2;
+        toggle.Resources["ButtonBackgroundPressed"] = Palette.Surface2;
+        toggle.Resources["ButtonForegroundPointerOver"] = Palette.Text;
+        toggle.Resources["ButtonForegroundPressed"] = Palette.Text;
+        toggle.Resources["ButtonBorderBrushPointerOver"] = Palette.Line;
+        toggle.Resources["ButtonBorderBrushPressed"] = Palette.Line;
+        Avalonia.Automation.AutomationProperties.SetName(toggle, AccessibleName(expanded));
+        DockPanel.SetDock(toggle, Dock.Right);
+
+        var entriesPanel = new StackPanel
+        {
+            Spacing = 6,
+            IsVisible = expanded,
+        };
+        foreach (var entry in group.Entries)
+            entriesPanel.Children.Add(CrewEntryRow(entry));
+
+        toggle.Click += (_, _) =>
+        {
+            var next = !crewGroupExpanded.GetValueOrDefault(group.GroupKey, false);
+            crewGroupExpanded[group.GroupKey] = next;
+            entriesPanel.IsVisible = next;
+            toggleText.Text = ToggleLabel(next);
+            Avalonia.Automation.AutomationProperties.SetName(toggle, AccessibleName(next));
+            toggle.Focus();
+        };
+
+        var headerRow = new DockPanel
+        {
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Children = { toggle, headerLabel },
+        };
+
+        return new Border
+        {
+            Margin = new Thickness(40, 0, 0, 0),
+            BorderBrush = Palette.Line,
+            BorderThickness = new Thickness(2, 0, 0, 0),
+            Padding = new Thickness(12, 2, 0, 2),
+            Tag = group.GroupKey,
+            Child = new StackPanel { Spacing = 6, Children = { headerRow, entriesPanel } },
+        };
+    }
+
+    static Control CrewEntryRow(CrewActivityEntry entry)
+    {
+        var knownProvider = IsKnownProvider(entry.Provider);
+        var dot = Look.Dot(CrewSpeakerColour(entry.Provider)).With(d =>
+        {
+            d.Width = 8;
+            d.Height = 8;
+            d.VerticalAlignment = VerticalAlignment.Top;
+            d.Margin = new Thickness(0, 5, 8, 0);
+        });
+        DockPanel.SetDock(dot, Dock.Left);
+
+        var speaker = entry.Speaker.Trim().Length > 0 ? entry.Speaker : Strings.T("Crew member");
+        var summaryText = entry.Count > 1 ? $"{entry.Text} (\u00d7{entry.Count})" : entry.Text;
+
+        var speakerBlock = new TextBlock
+        {
+            Text = speaker,
+            FontSize = 12.5,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = knownProvider ? Palette.Text : Palette.Muted,
+            VerticalAlignment = VerticalAlignment.Top,
+            MaxWidth = 240,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 8, 0),
+        };
+        DockPanel.SetDock(speakerBlock, Dock.Left);
+
+        var summaryBlock = new TextBlock
+        {
+            Text = summaryText,
+            FontSize = 12.5,
+            Foreground = Palette.Muted,
+            TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Top,
+        };
+
+        var row = new DockPanel();
+        var timeText = entry.At == DateTimeOffset.MinValue ? "" : entry.At.ToLocalTime().ToString("HH:mm", Strings.Culture);
+        if (timeText.Length > 0)
+        {
+            var time = new TextBlock
+            {
+                Text = timeText,
+                Foreground = Palette.Muted,
+                FontSize = 12,
+                Margin = new Thickness(8, 1, 0, 0),
+                VerticalAlignment = VerticalAlignment.Top,
+            };
+            DockPanel.SetDock(time, Dock.Right);
+            row.Children.Add(time);
+        }
+        row.Children.Add(dot);
+        row.Children.Add(speakerBlock);
+        row.Children.Add(summaryBlock);
+        return row;
     }
 
     static SelectableTextBlock Mono(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap, FontFamily = new FontFamily("Consolas, Menlo, monospace"), FontSize = 12, Foreground = Palette.Muted };

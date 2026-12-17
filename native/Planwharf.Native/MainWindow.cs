@@ -37,7 +37,7 @@ public sealed partial class MainWindow : Window
     }
 
     readonly TextBlock hint = new() { Foreground = Palette.Muted, FontSize = 14, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
-    readonly TextBox input = Look.Field(new TextBox { Watermark = Strings.T("Tell the lead what you want built\u2026"), AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 46, MaxHeight = 220, FontSize = 15, VerticalContentAlignment = VerticalAlignment.Center });
+    readonly TextBox input = Look.Field(new TextBox { Watermark = Strings.T("Write to the lead\u2026"), AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 46, MaxHeight = 220, FontSize = 15, VerticalContentAlignment = VerticalAlignment.Center });
     readonly Button send = Look.Button(Strings.T("Send"), "send", Look.Kind.Primary);
     readonly TextBlock now = new() { FontSize = 12, Foreground = Palette.Muted, Margin = new Thickness(0, 0, 0, 8) };
     readonly TextBlock sideTitle = new() { FontSize = 17, FontWeight = FontWeight.Bold, Foreground = Palette.Text, VerticalAlignment = VerticalAlignment.Center };
@@ -234,6 +234,7 @@ public sealed partial class MainWindow : Window
         var fresh = new MainWindow(version) { Width = Width, Height = Height, Position = Position, WindowState = WindowState };
         fresh.projectId = projectId;
         fresh.projectsRoot = projectsRoot;
+        foreach (var (groupKey, expanded) in crewGroupExpanded) fresh.crewGroupExpanded[groupKey] = expanded;
         if (api != null) fresh.Connect(api);
         if (snapshot != null) fresh.Show(snapshot);
         fresh.OpenSide(sideMode);

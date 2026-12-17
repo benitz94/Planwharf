@@ -164,6 +164,401 @@ public class ChatViewsTests
         Assert.Equal(DateTimeOffset.Parse("2026-11-12T10:10:00Z"), ChatViews.LastNews(snapshot, "p"));
     }
 
+    static JsonObject CrewSnapshot() => JsonNode.Parse("""
+        {"models":[{"id":"opus","providerId":"claude"},{"id":"grok","provider":"grok"}],
+         "projects":[{"id":"p","dispatch":[]}],"asks":[],
+         "execution":{"megaTasks":[{"id":"m","projectId":"p"}],"subTasks":[],"results":[],"timeline":[]}}
+        """)!.AsObject();
+
+    static JsonObject CrewEvent(string id, string type = "SUBTASK_COMPLETED", string summary = "Recorded work", string at = "2026-11-12T10:00:00Z", string reference = "{}", string project = "p") => new()
+    {
+        ["id"] = id, ["projectId"] = project, ["type"] = type, ["summary"] = summary, ["createdAt"] = at,
+        ["reference"] = JsonNode.Parse(reference)
+    };
+
+    static void AddEvent(JsonObject snapshot, JsonObject e) => snapshot["execution"]!["timeline"]!.AsArray().Add(e);
+    static void AddResult(JsonObject snapshot, string result) => snapshot["execution"]!["results"]!.AsArray().Add(JsonNode.Parse(result));
+    static CrewActivityEntry SingleCrew(JsonObject snapshot) => Assert.Single(Assert.IsType<CrewGroupItem>(Assert.Single(ChatViews.Thread(snapshot, "p", Label))).Entries);
+
+    [Fact]
+    public void Historical_results_keep_the_actor_after_reassignment_and_do_not_mutate_the_snapshot()
+    {
+        var snapshot = CrewSnapshot();
+        snapshot["orchestratorId"] = "grok";
+        snapshot["execution"]!["subTasks"]!.AsArray().Add(JsonNode.Parse("""{"id":"s","megaTaskId":"m","assignedModelId":"grok"}"""));
+        AddResult(snapshot, """{"resultId":"r","attemptId":"a","megaTaskId":"m","subTaskId":"s","assignedModelId":"opus","provider":"claude"}""");
+        AddEvent(snapshot, CrewEvent("e", reference: """{"resultId":"r","megaTaskId":"m","subTaskId":"s"}"""));
+        var before = snapshot.ToJsonString();
+
+        var entry = SingleCrew(snapshot);
+
+        Assert.Equal(("Opus 5.5", "claude", "Recorded work", "good", 1), (entry.Speaker, entry.Provider, entry.Text, entry.Kind, entry.Count));
+        Assert.Equal(("e", "SUBTASK_COMPLETED"), (entry.EventId, entry.EventType));
+        Assert.Equal(before, snapshot.ToJsonString());
+        var again = SingleCrew(snapshot);
+        Assert.Equal(entry, again);
+        snapshot["execution"]!["results"]![0]!["assignedModelId"] = "grok";
+        Assert.Equal("Opus 5.5", entry.Speaker);
+    }
+
+    [Theory]
+    [InlineData("{}", "Crew member", "")]
+    [InlineData("{\"resultId\":\"missing\",\"attemptId\":\"missing\"}", "Crew member", "")]
+    [InlineData("{\"provider\":\" CoDeX \"}", "ChatGPT", "codex")]
+    [InlineData("{\"provider\":\"openai\"}", "ChatGPT", "openai")]
+    [InlineData("{\"provider\":\"anthropic\"}", "Claude", "anthropic")]
+    [InlineData("{\"provider\":\"google\"}", "Gemini", "google")]
+    [InlineData("{\"provider\":\"xai\"}", "Grok", "xai")]
+    [InlineData("{\"provider\":\"unrecognized\"}", "Crew member", "")]
+    public void Starts_use_only_recorded_provider_evidence_when_no_attempt_actor_is_available(string reference, string speaker, string provider)
+    {
+        var snapshot = CrewSnapshot();
+        AddEvent(snapshot, CrewEvent("e", type: "SUBTASK_STARTED", summary: "Opus started a step; Grok is now assigned.", reference: reference));
+        var entry = SingleCrew(snapshot);
+        Assert.Equal((speaker, provider), (entry.Speaker, entry.Provider));
+        Assert.Equal("Opus started a step; Grok is now assigned.", entry.Text);
+    }
+
+    [Theory]
+    [InlineData("opus", "", "Opus 5.5", "claude")]
+    [InlineData("grok", "", "Grok 4.7", "grok")]
+    [InlineData("retired-model", "claude", "retired-model", "claude")]
+    [InlineData("retired-model", "", "retired-model", "")]
+    [InlineData("opus", "unknown-provider", "Opus 5.5", "")]
+    public void Result_identity_survives_absent_roster_entries_without_guessing_a_provider(string model, string provider, string speaker, string expectedProvider)
+    {
+        var snapshot = CrewSnapshot();
+        snapshot["execution"]!["results"]!.AsArray().Add(new JsonObject { ["resultId"] = "r", ["assignedModelId"] = model, ["provider"] = provider });
+        AddEvent(snapshot, CrewEvent("e", reference: """{"resultId":"r"}"""));
+        var entry = SingleCrew(snapshot);
+        Assert.Equal((speaker, expectedProvider), (entry.Speaker, entry.Provider));
+    }
+
+    [Fact]
+    public void Starts_link_to_the_saved_attempt_result_before_dispatch_and_retry_with_the_new_attempt()
+    {
+        var snapshot = CrewSnapshot();
+        AddResult(snapshot, """{"resultId":"old","attemptId":"a1","megaTaskId":"m","assignedModelId":"opus","provider":"claude"}""");
+        snapshot["projects"]![0]!["dispatch"]!.AsArray().Add(JsonNode.Parse("""{"attemptId":"a1","modelId":"grok","provider":"grok"}"""));
+        snapshot["projects"]![0]!["dispatch"]!.AsArray().Add(JsonNode.Parse("""{"attemptId":"a2","modelId":"grok","provider":"grok"}"""));
+        AddEvent(snapshot, CrewEvent("start1", "SUBTASK_STARTED", "First attempt", reference: """{"attemptId":"a1","megaTaskId":"m"}"""));
+        AddEvent(snapshot, CrewEvent("reassign", "SUBTASK_REASSIGNED", "Retrying with a new model", reference: """{"resultId":"old","megaTaskId":"m"}"""));
+        AddEvent(snapshot, CrewEvent("start2", "SUBTASK_STARTED", "Second attempt", reference: """{"attemptId":"a2","megaTaskId":"m"}"""));
+
+        var group = Assert.IsType<CrewGroupItem>(Assert.Single(ChatViews.Thread(snapshot, "p", Label)));
+        Assert.Equal(new[] { "Opus 5.5", "Opus 5.5", "Grok 4.7" }, group.Entries.Select(e => e.Speaker));
+        Assert.Equal(new[] { "claude", "claude", "grok" }, group.Entries.Select(e => e.Provider));
+    }
+
+    [Theory]
+    [InlineData("retired", "Saved label", "retired")]
+    [InlineData("", "Saved label", "Saved label")]
+    [InlineData("", "", "Gemini")]
+    public void Dispatch_requires_the_exact_attempt_and_supports_recorded_labels(string model, string label, string expectedSpeaker)
+    {
+        var snapshot = CrewSnapshot();
+        snapshot["projects"]![0]!["dispatch"]!.AsArray().Add(new JsonObject { ["attemptId"] = "a", ["modelId"] = model, ["label"] = label, ["provider"] = "antigravity" });
+        AddEvent(snapshot, CrewEvent("e", "SUBTASK_STARTED", reference: """{"resultId":"missing","attemptId":"a"}"""));
+        var entry = SingleCrew(snapshot);
+        Assert.Equal((expectedSpeaker, "antigravity"), (entry.Speaker, entry.Provider));
+    }
+
+    [Theory]
+    [InlineData("{\"megaTaskId\":\"other\"}")]
+    [InlineData("{\"projectId\":\"q\"}")]
+    [InlineData("{\"megaTaskId\":\"m\",\"subTaskId\":\"other-step\"}")]
+    public void Result_links_cannot_borrow_actors_from_another_project_or_job(string mismatch)
+    {
+        var snapshot = CrewSnapshot();
+        snapshot["execution"]!["megaTasks"]!.AsArray().Add(JsonNode.Parse("""{"id":"other","projectId":"q"}"""));
+        var result = JsonNode.Parse("""{"resultId":"r","attemptId":"a","assignedModelId":"opus","provider":"claude"}""")!.AsObject();
+        foreach (var field in JsonNode.Parse(mismatch)!.AsObject()) result[field.Key] = field.Value?.DeepClone();
+        snapshot["execution"]!["results"]!.AsArray().Add(result);
+        AddEvent(snapshot, CrewEvent("e", reference: """{"resultId":"r","attemptId":"a","megaTaskId":"m","subTaskId":"s"}"""));
+        Assert.Equal(("Crew member", ""), (SingleCrew(snapshot).Speaker, SingleCrew(snapshot).Provider));
+    }
+
+    [Fact]
+    public void Matching_ids_resolve_the_scoped_record_even_when_another_project_uses_the_same_ids()
+    {
+        var snapshot = CrewSnapshot();
+        snapshot["execution"]!["megaTasks"]!.AsArray().Add(JsonNode.Parse("""{"id":"other","projectId":"q"}"""));
+        AddResult(snapshot, """{"resultId":"r","megaTaskId":"other","assignedModelId":"grok","provider":"grok"}""");
+        AddResult(snapshot, """{"resultId":"r","megaTaskId":"m","assignedModelId":"opus","provider":"claude"}""");
+        AddEvent(snapshot, CrewEvent("e", reference: """{"resultId":"r","megaTaskId":"m"}"""));
+        Assert.Equal("Opus 5.5", SingleCrew(snapshot).Speaker);
+    }
+
+    [Theory]
+    [InlineData(false, "Opus 5.5", "claude")]
+    [InlineData(true, "Crew member", "")]
+    public void Duplicate_result_records_are_safe_but_conflicting_actors_are_neutral(bool conflict, string speaker, string provider)
+    {
+        var snapshot = CrewSnapshot();
+        AddResult(snapshot, """{"resultId":"r","assignedModelId":"opus","provider":"claude"}""");
+        AddResult(snapshot, conflict ? """{"resultId":"r","assignedModelId":"grok","provider":"grok"}""" : """{"resultId":"r","assignedModelId":"opus","provider":" CLAUDE "}""");
+        AddEvent(snapshot, CrewEvent("e", reference: """{"resultId":"r"}"""));
+        var entry = SingleCrew(snapshot);
+        Assert.Equal((speaker, provider), (entry.Speaker, entry.Provider));
+    }
+
+    [Fact]
+    public void Crew_counts_collapse_only_consecutive_equal_presentations_and_preserve_recorded_occurrences()
+    {
+        var snapshot = CrewSnapshot();
+        var duplicate = CrewEvent("first", summary: "Same summary", reference: """{"provider":"codex"}""");
+        AddEvent(snapshot, duplicate);
+        AddEvent(snapshot, duplicate.DeepClone().AsObject());
+        AddEvent(snapshot, CrewEvent("second", summary: "Same summary", at: "2026-11-12T10:01:00Z", reference: """{"provider":"codex"}"""));
+        AddEvent(snapshot, CrewEvent("third", summary: "Same summary", reference: """{"provider":"claude"}""", at: "2026-11-12T10:02:00Z"));
+        AddEvent(snapshot, CrewEvent("fourth", "SUBTASK_FAILED", "Same summary", "2026-11-12T10:03:00Z", """{"provider":"codex"}"""));
+        AddEvent(snapshot, CrewEvent("fifth", summary: "Same summary", at: "2026-11-12T10:04:00Z", reference: """{"provider":"codex"}"""));
+
+        var group = Assert.IsType<CrewGroupItem>(Assert.Single(ChatViews.Thread(snapshot, "p", Label)));
+
+        Assert.Equal(4, group.Entries.Count);
+        Assert.Equal(6, group.Entries.Sum(e => e.Count));
+        Assert.Equal(new[] { 3, 1, 1, 1 }, group.Entries.Select(e => e.Count));
+        Assert.Equal("first", group.Entries[0].EventId);
+        Assert.Equal(DateTimeOffset.Parse("2026-11-12T10:01:00Z"), group.Entries[0].At);
+        Assert.Equal(group.Entries[0].At, group.At);
+        Assert.Equal("crew:p:first", group.GroupKey);
+    }
+
+    [Fact]
+    public void Lead_asks_and_operational_notices_break_groups_even_when_summaries_repeat()
+    {
+        var snapshot = CrewSnapshot();
+        AddEvent(snapshot, CrewEvent("before", at: "2026-11-12T10:00:00Z"));
+        snapshot["asks"]!.AsArray().Add(JsonNode.Parse("""
+            {"projectId":"p","at":"2026-11-12T10:01:00Z","question":"Can you explain?","answer":"Recorded answer",
+             "orchestratorId":"opus","diagnostic":{"code":"AUTH"},"thinking":"Read the result","toolRequest":"browser","ms":3200}
+            """));
+        AddEvent(snapshot, CrewEvent("between", at: "2026-11-12T10:02:00Z"));
+        AddEvent(snapshot, CrewEvent("notice", "QUOTA_STOPPED", "Quota notice", "2026-11-12T10:03:00Z"));
+        AddEvent(snapshot, CrewEvent("after", at: "2026-11-12T10:04:00Z"));
+
+        var thread = ChatViews.Thread(snapshot, "p", Label);
+        Assert.Equal(new[] { typeof(CrewGroupItem), typeof(AskItem), typeof(CrewGroupItem), typeof(EventItem), typeof(CrewGroupItem) }, thread.Select(i => i.GetType()));
+        Assert.All(thread.OfType<CrewGroupItem>(), g => Assert.Equal(1, Assert.Single(g.Entries).Count));
+        var ask = Assert.IsType<AskItem>(thread[1]);
+        Assert.Equal(("Can you explain?", "Recorded answer", "Opus 5.5", "opus", true, "Read the result", "browser", "3 s"),
+            (ask.Question, ask.Answer, ask.Who, ask.ModelId, ask.Failed, ask.Thinking, ask.ToolRequest, ask.Elapsed));
+        Assert.Equal("Quota notice", Assert.IsType<EventItem>(thread[3]).Text);
+    }
+
+    [Theory]
+    [InlineData("LEAD_SWITCHED")]
+    [InlineData("PLAN_REVISION")]
+    [InlineData("MEGATASK_COMPLETED")]
+    [InlineData("CHECKPOINT_WAITING")]
+    [InlineData("GOAL_REACHED")]
+    [InlineData("AUTONOMY_STOPPED")]
+    [InlineData("PREFIX_SUBTASK_STARTED")]
+    public void Every_visible_unsupported_event_stays_a_notice_and_separates_crew_activity(string type)
+    {
+        var snapshot = CrewSnapshot();
+        AddEvent(snapshot, CrewEvent("before", summary: "Before"));
+        AddEvent(snapshot, CrewEvent("notice", type, "Operational notice"));
+        AddEvent(snapshot, CrewEvent("after", summary: "After"));
+        var thread = ChatViews.Thread(snapshot, "p", Label);
+        Assert.Equal(3, thread.Count);
+        Assert.IsType<CrewGroupItem>(thread[0]);
+        Assert.IsType<EventItem>(thread[1]);
+        Assert.IsType<CrewGroupItem>(thread[2]);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Groups_do_not_cross_the_finished_work_boundary_from_either_snapshot_location(bool onRow)
+    {
+        var snapshot = CrewSnapshot();
+        var mega = JsonNode.Parse("""{"id":"m","projectId":"p","status":"COMPLETE","completedAt":"2026-11-12T10:01:00Z"}""")!;
+        if (onRow) snapshot["projects"]![0]!["megaTask"] = mega;
+        else snapshot["execution"]!["megaTasks"]![0] = mega;
+        AddEvent(snapshot, CrewEvent("before", summary: "Before", at: "2026-11-12T10:00:00Z"));
+        AddEvent(snapshot, CrewEvent("equal", summary: "At completion", at: "2026-11-12T10:01:00Z"));
+        AddEvent(snapshot, CrewEvent("after", summary: "After", at: "2026-11-12T10:02:00Z"));
+        var groups = ChatViews.Thread(snapshot, "p", Label).Cast<CrewGroupItem>().ToArray();
+        Assert.Equal(2, groups.Length);
+        Assert.Equal(new[] { "before", "equal" }, groups[0].Entries.Select(e => e.EventId));
+        Assert.Equal("after", Assert.Single(groups[1].Entries).EventId);
+    }
+
+    [Theory]
+    [InlineData("COMPLETE", "not a date")]
+    [InlineData("RUNNING", "2026-11-12T10:01:00Z")]
+    public void Invalid_or_unfinished_completion_dates_do_not_add_a_finished_work_boundary(string status, string completedAt)
+    {
+        var snapshot = CrewSnapshot();
+        snapshot["projects"]![0]!["megaTask"] = new JsonObject { ["status"] = status, ["completedAt"] = completedAt };
+        AddEvent(snapshot, CrewEvent("before", summary: "Before"));
+        AddEvent(snapshot, CrewEvent("after", summary: "After", at: "2026-11-12T10:02:00Z"));
+        Assert.Equal(2, Assert.IsType<CrewGroupItem>(Assert.Single(ChatViews.Thread(snapshot, "p", Label))).Entries.Count);
+    }
+
+    [Fact]
+    public void Ordering_is_chronological_with_stable_ask_and_timeline_ties_and_invalid_dates_first()
+    {
+        var snapshot = CrewSnapshot();
+        snapshot["asks"]!.AsArray().Add(JsonNode.Parse("""{"projectId":"p","question":"Invalid ask","at":"invalid"}"""));
+        snapshot["asks"]!.AsArray().Add(JsonNode.Parse("""{"projectId":"p","question":"Tie one","at":"2026-11-12T10:00:00Z"}"""));
+        snapshot["asks"]!.AsArray().Add(JsonNode.Parse("""{"projectId":"p","question":"Tie two","at":"2026-11-12T10:00:00Z"}"""));
+        AddEvent(snapshot, CrewEvent("late", summary: "Last", at: "2026-11-12T10:03:00Z"));
+        AddEvent(snapshot, CrewEvent("tie1", summary: "Tie one"));
+        AddEvent(snapshot, CrewEvent("invalid1", summary: "Invalid one", at: "invalid"));
+        AddEvent(snapshot, CrewEvent("tie2", summary: "Tie two"));
+        AddEvent(snapshot, CrewEvent("invalid2", summary: "Invalid two", at: ""));
+        var thread = ChatViews.Thread(snapshot, "p", Label);
+        Assert.Equal("Invalid ask", Assert.IsType<AskItem>(thread[0]).Question);
+        var invalid = Assert.IsType<CrewGroupItem>(thread[1]);
+        Assert.Equal(DateTimeOffset.MinValue, invalid.At);
+        Assert.Equal(new[] { "invalid1", "invalid2" }, invalid.Entries.Select(e => e.EventId));
+        Assert.Equal("Tie one", Assert.IsType<AskItem>(thread[2]).Question);
+        Assert.Equal("Tie two", Assert.IsType<AskItem>(thread[3]).Question);
+        var valid = Assert.IsType<CrewGroupItem>(thread[4]);
+        Assert.Equal(new[] { "tie1", "tie2", "late" }, valid.Entries.Select(e => e.EventId));
+        Assert.Equal(thread.Select(i => i.At).OrderBy(at => at), thread.Select(i => i.At));
+    }
+
+    [Theory]
+    [InlineData("anchor")]
+    [InlineData("")]
+    public void Group_keys_are_project_scoped_and_stay_anchored_when_repeated_activity_is_appended(string eventId)
+    {
+        var snapshot = CrewSnapshot();
+        AddEvent(snapshot, CrewEvent(eventId));
+        AddEvent(snapshot, CrewEvent(eventId, project: "q"));
+        var first = Assert.IsType<CrewGroupItem>(Assert.Single(ChatViews.Thread(snapshot, "p", Label)));
+        var other = Assert.IsType<CrewGroupItem>(Assert.Single(ChatViews.Thread(snapshot, "q", Label)));
+        Assert.NotEqual(first.GroupKey, other.GroupKey);
+        var expected = eventId.Length > 0 ? "crew:p:anchor" : $"crew:p:{first.At.ToUnixTimeMilliseconds()}:SUBTASK_COMPLETED:0";
+        Assert.Equal(expected, first.GroupKey);
+        AddEvent(snapshot, CrewEvent("append", at: "2026-11-12T10:02:00Z"));
+        var appended = Assert.IsType<CrewGroupItem>(Assert.Single(ChatViews.Thread(snapshot, "p", Label)));
+        Assert.Equal(first.GroupKey, appended.GroupKey);
+        Assert.Equal(2, Assert.Single(appended.Entries).Count);
+        Assert.Equal(1, Assert.Single(first.Entries).Count);
+    }
+
+    [Fact]
+    public void The_last_sixty_visible_project_events_are_selected_before_sorting_or_collapsing()
+    {
+        var snapshot = CrewSnapshot();
+        for (var index = 0; index < 65; index++)
+            AddEvent(snapshot, CrewEvent(index.ToString(), summary: "Repeated work"));
+        // Neither another project's events nor hidden heartbeat events consume this project's window.
+        for (var index = 0; index < 65; index++)
+        {
+            AddEvent(snapshot, CrewEvent("other", project: "q"));
+            AddEvent(snapshot, CrewEvent("heartbeat", "WORKER_HEARTBEAT"));
+        }
+        snapshot["asks"]!.AsArray().Add(JsonNode.Parse("""{"projectId":"p","question":"Older ask","at":"2026-01-01T00:00:00Z"}"""));
+        var thread = ChatViews.Thread(snapshot, "p", Label);
+        Assert.IsType<AskItem>(thread[0]);
+        var group = Assert.IsType<CrewGroupItem>(thread[1]);
+        Assert.Equal(60, Assert.Single(group.Entries).Count);
+        Assert.Equal("5", group.Entries[0].EventId);
+        Assert.Equal("crew:p:5", group.GroupKey);
+    }
+
+    [Fact]
+    public void Idless_keys_use_the_original_timeline_index_including_hidden_foreign_and_malformed_records()
+    {
+        var snapshot = CrewSnapshot();
+        snapshot["execution"]!["timeline"]!.AsArray().Add(null);
+        AddEvent(snapshot, CrewEvent("hidden", "WORKER_HEARTBEAT"));
+        AddEvent(snapshot, CrewEvent("foreign", project: "q"));
+        AddEvent(snapshot, CrewEvent("", at: "invalid"));
+        var group = Assert.IsType<CrewGroupItem>(Assert.Single(ChatViews.Thread(snapshot, "p", Label)));
+        Assert.Equal($"crew:p:{DateTimeOffset.MinValue.ToUnixTimeMilliseconds()}:SUBTASK_COMPLETED:3", group.GroupKey);
+    }
+
+    [Fact]
+    public void Attempt_dispatch_cannot_borrow_a_matching_id_from_another_project_or_another_job()
+    {
+        var snapshot = CrewSnapshot();
+        snapshot["projects"]!.AsArray().Add(JsonNode.Parse("""{"id":"q","dispatch":[{"attemptId":"a","modelId":"opus","provider":"claude"}]}"""));
+        snapshot["projects"]![0]!["dispatch"]!.AsArray().Add(JsonNode.Parse("""{"attemptId":"a","megaTaskId":"wrong-job","modelId":"grok","provider":"grok"}"""));
+        AddEvent(snapshot, CrewEvent("e", "SUBTASK_STARTED", reference: """{"attemptId":"a","megaTaskId":"m"}"""));
+        var entry = SingleCrew(snapshot);
+        Assert.Equal(("Crew member", ""), (entry.Speaker, entry.Provider));
+    }
+
+    [Fact]
+    public void A_reference_to_another_projects_job_cannot_authorize_an_unscoped_result()
+    {
+        var snapshot = CrewSnapshot();
+        snapshot["execution"]!["megaTasks"]!.AsArray().Add(JsonNode.Parse("""{"id":"other","projectId":"q"}"""));
+        AddResult(snapshot, """{"resultId":"r","assignedModelId":"opus","provider":"claude"}""");
+        AddEvent(snapshot, CrewEvent("e", reference: """{"resultId":"r","megaTaskId":"other"}"""));
+        var entry = SingleCrew(snapshot);
+        Assert.Equal(("Crew member", ""), (entry.Speaker, entry.Provider));
+    }
+
+    [Fact]
+    public void A_known_foreign_job_is_rejected_even_without_any_jobs_for_the_requested_project()
+    {
+        var snapshot = CrewSnapshot();
+        snapshot["execution"]!["megaTasks"]![0]!["projectId"] = "q";
+        AddResult(snapshot, """{"resultId":"r","megaTaskId":"m","assignedModelId":"opus","provider":"claude"}""");
+        AddEvent(snapshot, CrewEvent("e", reference: """{"resultId":"r"}"""));
+        Assert.Equal("Crew member", SingleCrew(snapshot).Speaker);
+    }
+
+    [Fact]
+    public void Catalog_provider_labels_are_supported_without_inventing_a_model()
+    {
+        var snapshot = CrewSnapshot();
+        snapshot["providers"] = JsonNode.Parse("""[{"id":"custom","label":"Recorded provider"}]""");
+        AddEvent(snapshot, CrewEvent("e", "SUBTASK_STARTED", reference: """{"provider":" CUSTOM "}"""));
+        var entry = SingleCrew(snapshot);
+        Assert.Equal(("Recorded provider", "custom"), (entry.Speaker, entry.Provider));
+    }
+
+    [Fact]
+    public void Conflicting_dispatch_actor_records_are_neutral_in_either_record_order()
+    {
+        var snapshot = CrewSnapshot();
+        var dispatch = snapshot["projects"]![0]!["dispatch"]!.AsArray();
+        dispatch.Add(JsonNode.Parse("""{"attemptId":"a","modelId":"opus","provider":"claude"}"""));
+        dispatch.Add(JsonNode.Parse("""{"attemptId":"a","modelId":"grok","provider":"grok"}"""));
+        AddEvent(snapshot, CrewEvent("e", "SUBTASK_STARTED", reference: """{"attemptId":"a","provider":"codex"}"""));
+        Assert.Equal(("Crew member", ""), (SingleCrew(snapshot).Speaker, SingleCrew(snapshot).Provider));
+        var first = dispatch[0];
+        dispatch.RemoveAt(0);
+        dispatch.Add(first);
+        Assert.Equal(("Crew member", ""), (SingleCrew(snapshot).Speaker, SingleCrew(snapshot).Provider));
+    }
+
+    [Fact]
+    public void Empty_recorded_summaries_add_no_dialogue_but_operational_boundaries_still_separate_activity()
+    {
+        var snapshot = CrewSnapshot();
+        AddEvent(snapshot, CrewEvent("empty", summary: "  "));
+        Assert.Empty(ChatViews.Thread(snapshot, "p", Label));
+        AddEvent(snapshot, CrewEvent("before", summary: "Before"));
+        AddEvent(snapshot, CrewEvent("notice", "MEGATASK_COMPLETED", ""));
+        AddEvent(snapshot, CrewEvent("after", summary: "After"));
+        var groups = ChatViews.Thread(snapshot, "p", Label).Cast<CrewGroupItem>().ToArray();
+        Assert.Equal(2, groups.Length);
+        Assert.Equal("Before", Assert.Single(groups[0].Entries).Text);
+        Assert.Equal("After", Assert.Single(groups[1].Entries).Text);
+    }
+
+    [Fact]
+    public void Existing_operational_notice_collapsing_and_latest_news_stay_unchanged()
+    {
+        var snapshot = CrewSnapshot();
+        AddEvent(snapshot, CrewEvent("first", "GOAL_REACHED", "Goal reached", "2026-11-12T10:00:00Z"));
+        AddEvent(snapshot, CrewEvent("second", "GOAL_REACHED", "Goal reached", "2026-11-12T10:01:00Z"));
+        var notice = Assert.IsType<EventItem>(Assert.Single(ChatViews.Thread(snapshot, "p", Label)));
+        Assert.Equal(("good", "Goal reached", 2), (notice.Kind, notice.Text, notice.Count));
+        Assert.Equal(DateTimeOffset.Parse("2026-11-12T10:01:00Z"), notice.At);
+        Assert.Equal(notice.At, ChatViews.LastNews(snapshot, "p"));
+    }
+
     [Theory]
     [InlineData("stop", CommandKind.StopNow, 0, "")]
     [InlineData("Fermati adesso!", CommandKind.StopNow, 0, "")]

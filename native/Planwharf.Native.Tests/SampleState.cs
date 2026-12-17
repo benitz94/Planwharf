@@ -6,6 +6,26 @@ namespace Planwharf.Native.Tests;
 // A sample of the server's state: one project with a chat and finished work, one idle project.
 static class SampleState
 {
+    // Recorded identities belong to these results, independently of current assignments.
+    public static JsonNode CrewConversation()
+    {
+        var state = Finished();
+        state["execution"] = JsonNode.Parse("""
+        { "megaTasks": [{ "id": "MT-1", "projectId": "weather" }],
+          "results": [
+            { "resultId": "r1", "megaTaskId": "MT-1", "assignedModelId": "opus", "provider": "claude" },
+            { "resultId": "r2", "megaTaskId": "MT-1", "assignedModelId": "astra", "provider": "codex" } ],
+          "timeline": [
+            { "id": "e1", "projectId": "weather", "type": "SUBTASK_COMPLETED", "createdAt": "2026-11-11T15:45:00Z", "summary": "Built forecast", "reference": { "megaTaskId": "MT-1", "resultId": "r1" } },
+            { "id": "e2", "projectId": "weather", "type": "SUBTASK_COMPLETED", "createdAt": "2026-11-11T15:46:00Z", "summary": "Checked forecast", "reference": { "megaTaskId": "MT-1", "resultId": "r2" } },
+            { "id": "e3", "projectId": "weather", "type": "SUBTASK_FAILED", "createdAt": "2026-11-11T15:52:00Z", "summary": "Unattributed activity" } ] }
+        """);
+        state["asks"]!.AsArray().Add(JsonNode.Parse("""
+        { "at": "2026-11-11T15:50:00Z", "projectId": "weather", "orchestratorId": "grok", "question": "How is it going?", "answer": "The forecast is ready." }
+        """));
+        return state;
+    }
+
     public static JsonNode Finished(string? stopReason = "GOAL_REACHED", bool enabled = true, bool includeCheckOutcomes = true)
     {
         var state = JsonNode.Parse($$"""
