@@ -177,6 +177,11 @@ public class ChatModeTests
             ["megaTask"] = new JsonObject { ["status"] = "RUNNING" }
         }));
         Assert.True(ChatMode.WorkInFlight(new JsonObject { ["status"] = "watching" }));
+        Assert.True(ChatMode.WorkInFlight(new JsonObject
+        {
+            ["status"] = "checkpointed",
+            ["megaTask"] = new JsonObject { ["status"] = "PAUSED" }
+        }), "stopped work still takes additions");
         Assert.False(ChatMode.WorkInFlight(new JsonObject { ["canStop"] = 1 }));
         Assert.True(ChatMode.WorkInFlight(new JsonObject
         {

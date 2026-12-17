@@ -81,6 +81,9 @@ public static class ChatMode
         if (row is null) return false;
         var mega = MegaStatus(row).ToUpperInvariant();
         if (mega is "RUNNING" or "READY_FOR_APPROVAL") return true;
+        // Stopped work (a failed step, Resume from checkpoint) still takes additions: the lead offers "Addition to
+        // this work" instead of a new goal that cannot start beside it (owner, 17 December 2026).
+        if (mega == "PAUSED") return true;
         if (IsJsonTrue(row["canStop"])) return true;
         var status = StrictString(row["status"]);
         if (status is "watching" or "needs_approval") return true;
