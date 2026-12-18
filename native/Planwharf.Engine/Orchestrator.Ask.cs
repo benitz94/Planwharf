@@ -165,7 +165,7 @@ public sealed partial class Orchestrator
                         State: new JsonObject(),
                         AllowActions: !string.IsNullOrEmpty(route.GrillKind) ? false : null,
                         ChatMode: ChatModeOf(contextProjectId),
-                        WorkRunning: false,
+                        WorkRunning: AskWorkInFlight(contextProjectId),
                         GrillKind: route.GrillKind);
                     var spoken = await _options.AskModel.AskModelAsync(invocation, cancellationToken).ConfigureAwait(false);
                     if (!AskCurrent(token)) return await AskFinishCancelledAsync(chatKey).ConfigureAwait(false);
@@ -458,6 +458,26 @@ public sealed partial class Orchestrator
         var mode = (value ?? string.Empty).Trim().ToLowerInvariant();
         return AskVisibleChatModes.Contains(mode) ? mode : null;
     }
+    // Work the lead can add to: running, waiting for approval, or stopped at a checkpoint (paused, or a failed
+    // step). Without it the lead always suggested a new goal, which cannot start beside stopped work, and the
+    // Add to this work button never showed (owner, 18 December 2026).
+    public bool AskWorkInFlight(string? projectId)
+    {
+        if (string.IsNullOrEmpty(projectId)) return false;
+        var row = EntryRow(projectId);
+        if ((row["dispatch"] as JsonArray ?? []).OfType<JsonObject>().Any(part => Truthy(part["alive"]))) return true;
+        var megaId = Text(row["megaTaskId"]);
+        if (megaId.Length == 0) return false;
+        var mega = (Store["execution"]?["megaTasks"] as JsonArray ?? []).OfType<JsonObject>()
+            .FirstOrDefault(item => Text(item["id"]) == megaId && Text(item["projectId"]) == projectId);
+        return Text(mega?["status"]) switch
+        {
+            "RUNNING" or "READY_FOR_APPROVAL" or "PAUSED" => true,
+            "FAILED" => Text(mega!["currentCheckpointId"]).Length > 0,
+            _ => false
+        };
+    }
+
     static string AskChatModeLabel(string mode) => mode switch { "talk" => "Talk", _ => "Plan" };
 
     static readonly Regex AskSuggestedGoalRegex = new(@"^\s*\**Suggested next goal:\**\s*(.+)$",

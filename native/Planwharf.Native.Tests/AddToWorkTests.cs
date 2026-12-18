@@ -47,6 +47,29 @@ public class AddToWorkTests
     }
 
     [AvaloniaFact]
+    public void Work_stopped_by_a_failed_step_offers_the_leads_latest_goal_as_an_addition()
+    {
+        // Owner, 18 December 2026: on 80a, stopped by a failed Verify, the lead answered "Suggested next goal" and
+        // there was no way to give the crew the repair.
+        var stopped = SampleState.Working();
+        stopped["projects"]![0]!["status"] = "checkpointed";
+        stopped["projects"]![0]!["canStop"] = false;
+        stopped["projects"]![0]!["dispatch"] = new JsonArray();
+        stopped["projects"]![0]!["megaTask"]!["status"] = "FAILED";
+        stopped["asks"]![0]!["answer"] = "Proposed repair step.\nSuggested next goal: Update the seven stale assertions.";
+        var window = new MainWindow("test");
+        window.Show();
+        try
+        {
+            window.Show(stopped);
+            window.UpdateLayout();
+            Assert.Contains(window.GetVisualDescendants().OfType<Button>(),
+                b => b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Add to this work"));
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
     public async Task Button_shows_only_under_addition_while_work_runs_and_one_click_calls_engine_once()
     {
         using var server = new AddToWorkServer();
