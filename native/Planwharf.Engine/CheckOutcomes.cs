@@ -21,7 +21,11 @@ public static class CheckOutcomes
     static readonly Regex NotRunSignal = new(
         @"\b(not[_ -]run|not[_ -]executed|did[_ -]not[_ -]run|command[_ -]not[_ -]found|enoent|launch[- ]fail(?:ure|ed)|spawn[- ](?:error|failed)|failed to (?:start|launch|spawn)|is not recognized as (?:an internal|the name|a name))\b|\bexit(?:ed)?(?:\s+with)?(?:[ _-]*(?:code|status))?\s*[""']?\s*[:=]?\s*127\b|:\s*not found\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-    static readonly Regex TimeoutSignal = new(@"\b(timed[ _-]out|timeout)\b",
+    // Words that report a timeout. A bare "timeout" is not one: `timeout 600s node …` is the command that
+    // limits a run, and tests set `timeout: 5000`. Read as a signal, it turned passing checks into "Tests timed
+    // out" (AI_COMPANION_3D, 18 December 2026).
+    static readonly Regex TimeoutSignal = new(
+        @"\b(?:timed[ _-]?out|etimedout)\b|\btimeouts?\b[^.\n]{0,40}?\b(?:exceeded|expired|reached|elapsed)\b|\b(?:exceeded|reached|hit)\s+(?:the\s+|its\s+|a\s+)?(?:\w+\s+)?timeout\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     public static string CanonicalState(string? state) => state?.Trim().ToLowerInvariant() switch
@@ -40,7 +44,8 @@ public static class CheckOutcomes
     public static string? NegativeControl(string? text)
     {
         if (NotRunSignal.IsMatch(text ?? "")) return DidNotRun;
-        return TimeoutSignal.IsMatch(text ?? "") ? TimedOut : null;
+        // A status that is only the word ("timeout", "TIMEOUT") still reports one.
+        return TimeoutSignal.IsMatch(text ?? "") || CanonicalState(text) == TimedOut ? TimedOut : null;
     }
 
     /// <summary>
