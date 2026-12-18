@@ -55,10 +55,12 @@ public class SettingsSectionTests
 
     static void AssertCard(SectionCard card)
     {
+        // Updates stand out with the accent border (owner, 19 December 2026); every other card has the plain line.
+        var updates = Describe(card.Children[0]).First() == "Updates";
         Assert.True(card.IsCard);
         Assert.Same(Palette.Card, card.Background);
-        Assert.Same(Palette.Line, card.BorderBrush);
-        Assert.Equal(new Thickness(1), card.BorderThickness);
+        Assert.Same(updates ? Palette.Accent : Palette.Line, card.BorderBrush);
+        Assert.Equal(new Thickness(updates ? 2 : 1), card.BorderThickness);
         Assert.Equal(new Thickness(16), card.Padding);
         Assert.Equal(new Thickness(0, 0, 0, 16), card.Margin);
         Assert.Equal(new CornerRadius(Look.SectionRadius), card.CornerRadius);

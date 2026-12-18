@@ -413,7 +413,9 @@ public sealed partial class MainWindow
         var addition = ProjectViews.AdditionText(ask.Answer) ?? (running && latest ? ProjectViews.SuggestedGoal(ask.Answer) : null);
         if (addition != null && running)
         {
-            var addBtn = Look.Button(Strings.T("Add to this work"), "plus", Look.Kind.Small);
+            // The main action of this reply: it stands out as the composer's Let the crew do it (owner, 19 December 2026).
+            var addBtn = Look.Button(Strings.T("Add to this work"), "plus", Look.Kind.Primary);
+            ToolTip.SetTip(addBtn, Strings.T("Give this to the crew that is working now, without starting new work"));
             addBtn.Click += async (_, _) =>
             {
                 if (!addBtn.IsEnabled) return;
