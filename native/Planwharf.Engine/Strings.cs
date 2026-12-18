@@ -267,6 +267,7 @@ public static class Strings
         "{0} model hidden: {1} is not signed in. Sign in, then look for models again.",
         "{0} models hidden: {1} is not signed in. Sign in, then look for models again.",
         "Add to this work",
+        "Give this to the crew that is working now, without starting new work",
         "Added to this work: {0}",
         "Added to this work: ",
         "Addition to this work: ",

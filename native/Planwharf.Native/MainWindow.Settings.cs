@@ -117,6 +117,8 @@ public sealed partial class MainWindow
 
     void SettingsPanel(string folder, string name)
     {
+        // Updates come first and stand out: the owner looks for them often (owner, 19 December 2026).
+        UpdatesSection();
         var row = CurrentRow();
         if (row != null)
         {
@@ -234,7 +236,6 @@ public sealed partial class MainWindow
         }
 
         PhoneSection();
-        UpdatesSection();
 
         // Advanced ones in a section closed by default: MCP, hooks, memory, browser, permissions, model switch
         var adv = new StackPanel { Spacing = 8 };
@@ -384,7 +385,8 @@ public sealed partial class MainWindow
     {
         // The status line changes with the check, so it stays with the buttons rather than as one intro.
         var section = Look.Section("refresh", Palette.Accent, Palette.AccentSoft, Strings.T("Updates"));
-        var check = Small(Strings.T("Check again"));
+        if (section.IsCard) { section.BorderBrush = Palette.Accent; section.BorderThickness = new Thickness(2); }
+        var check = Look.Button(Strings.T("Check again"), "refresh");
         check.Click += async (_, _) => { updates = new JsonObject { ["state"] = "checking" }; sideSig = null; Render(); await LoadSettingsAsync(checkUpdates: true); };
         var state = Str(updates?["state"]);
         var busy = state is "downloading" or "checkpointing" or "restarting" or "checking";
@@ -396,12 +398,15 @@ public sealed partial class MainWindow
             : Str(updates["currentVersion"]) is { Length: > 0 } now && state != "unchecked" ? Strings.Format("Planwharf {0} is up to date.", now) : "";
         if (line.Length > 0) section.Children.Add(Explain(line));
         check.IsEnabled = !busy;
-        if (updates == null || state == "unchecked") check.Content = Strings.T("Check for updates");
-        var buttons = Row(check);
+        if (updates == null || state == "unchecked") check.Content = Look.Label(Strings.T("Check for updates"), "refresh");
+        Avalonia.Automation.AutomationProperties.SetName(check, updates == null || state == "unchecked" ? Strings.T("Check for updates") : Strings.T("Check again"));
+        // The buttons wrap instead of running past the card (no cut texts).
+        var buttons = new WrapPanel { Orientation = Orientation.Horizontal };
+        buttons.Children.Add(check);
         // A newer release is installed from its checked zip. The release page stays as a way to download it by hand.
         if (Flag(updates?["available"]))
         {
-            var update = Small(Strings.T("Update now"), primary: true);
+            var update = Look.Button(Strings.T("Update now"), "download", Look.Kind.Primary);
             update.IsEnabled = api != null && !busy;
             update.Click += async (_, _) => await UpdateNowAsync();
             buttons.Children.Insert(0, update);
@@ -413,6 +418,7 @@ public sealed partial class MainWindow
                 buttons.Children.Add(page);
             }
         }
+        foreach (var button in buttons.Children.OfType<Control>()) button.Margin = new Thickness(0, 0, 8, 8);
         section.Children.Add(buttons);
         side.Children.Add(section);
     }
