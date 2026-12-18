@@ -838,9 +838,12 @@ public class OrchestratorLeadQuestionsTests
         var effects = new List<OrchestratorLeadQuestions.LeadEffect>();
         var prepared = 0;
         var finished = new HashSet<string> { "m1", "m2" };
+        // Longer than the old 400-character cut, which ended the request mid-word (owner, 18 December 2026).
+        var next = "Close the acceptance-evidence gap. " + string.Concat(Enumerable.Repeat("Rerun npm test from packages/brain and record its exit code. ", 7)) + "Check Ollama and qwen3 first.";
+        var reply = new JsonObject { ["done"] = false, ["next"] = next }.ToJsonString();
         var adapter = new FakeLeadAdapter
         {
-            Handler = (_, _) => ValueTask.FromResult(new OrchestratorLeadQuestions.LeadSpokenResponse("""{"done":false,"next":"Close the acceptance-evidence gap."}"""))
+            Handler = (_, _) => ValueTask.FromResult(new OrchestratorLeadQuestions.LeadSpokenResponse(reply))
         };
         var services = new OrchestratorLeadQuestions.LeadServices
         {
@@ -872,7 +875,8 @@ public class OrchestratorLeadQuestionsTests
         Assert.Equal(3, prepared);
         var decision = Assert.Single(effects, e => e.Kind == "review_loop");
         Assert.Equal("m2", decision.Payload["megaTaskId"]!.GetValue<string>());
-        Assert.Contains("sent each back as not done. It now asks: Close the acceptance-evidence gap.", decision.Payload["text"]!.GetValue<string>());
+        Assert.True(next.Length > 400);
+        Assert.Contains("sent each back as not done. It now asks: " + next + " Accept the work as it is", decision.Payload["text"]!.GetValue<string>());
         Assert.Equal("Accept the work as it is", decision.Payload["suggestion"]!.GetValue<string>());
     }
 
