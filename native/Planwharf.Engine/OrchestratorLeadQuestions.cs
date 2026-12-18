@@ -627,10 +627,17 @@ public static partial class OrchestratorLeadQuestions
     static JsonObject AttachWorkPlan(LeadServices services, string? folder, JsonObject state)
     {
         if (services.AttachWorkPlan is not null) return services.AttachWorkPlan(folder, state);
+        return AttachWorkPlanFile(folder, state, services.FileSystem);
+    }
+
+    // The work plan file of a linked folder, added to a copy of the lead's state.
+    public static JsonObject AttachWorkPlanFile(string? folder, JsonObject state, IFileSystem? fs = null)
+    {
+        fs ??= new PhysicalFileSystem();
         var cloned = (JsonObject)state.DeepClone();
         if (string.IsNullOrEmpty(folder)) return cloned;
         string text;
-        try { text = services.FileSystem.ReadText(Path.Combine(folder, ".planwharf", "plan.md")); }
+        try { text = fs.ReadText(Path.Combine(folder, ".planwharf", "plan.md")); }
         catch { return cloned; }
         if (string.IsNullOrEmpty(text)) return cloned;
         cloned["workPlanPath"] = ".planwharf/plan.md";
