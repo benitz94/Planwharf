@@ -700,7 +700,7 @@ public static partial class OrchestratorLeadQuestions
         if (mega is "RUNNING" or "READY_FOR_APPROVAL") return true;
         // Stopped work (a failed step, Resume from checkpoint) still takes additions: the lead offers "Addition to
         // this work" instead of a new goal that cannot start beside it (owner, 17 December 2026).
-        if (mega == "PAUSED") return true;
+        if (mega == "PAUSED" || (mega == "FAILED" && Text(row, "status") == "checkpointed")) return true;
         if (IsTrue(row["canStop"])) return true;
         if (Text(row, "status") is "watching" or "needs_approval") return true;
         return Array(row, "dispatch").Any(part => Truth(Field(part, "alive")));
