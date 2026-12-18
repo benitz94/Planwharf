@@ -728,6 +728,10 @@ public sealed partial class Orchestrator
         var checkOutcomes = GoalSplitMegaCheckOutcomes(mega);
         if (CheckOutcomes.HasUnmetRequiredChecks(checkOutcomes))
         {
+            // One pause per part, as for a failure: after Let the crew do it the owner's choice stands,
+            // so a new goal can start instead of the same unmet checks stopping it again.
+            if (Text(record["uncheckedMegaTaskId"]) == megaId) return false;
+            record["uncheckedMegaTaskId"] = megaId;
             var partNumberForChecks = (int?)record["partNumber"] ?? 1;
             var summary = CheckOutcomes.FormatUnmetSummary(checkOutcomes) ?? "Required checks have not passed with an observed exit code 0.";
             GoalSplitPause(projectId, "CHECKS_UNMET",

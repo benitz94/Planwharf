@@ -1022,6 +1022,7 @@ public static class Strings
         "Copy ({0})",
         "Copy selected ({0})",
         "Copied {0} log entries.",
+        "Project: {0}",
         "Copied {0} selected log entries.",
         "Could not copy logs to the clipboard.",
         "Loading logs\u2026",
