@@ -1999,6 +1999,40 @@ public sealed class OrchestratorGoalSplittingTests
         Assert.NotEqual("built", Text(f.Split()?["stage"]));
     }
 
+    // Owner, 18 December 2026 (AI_COMPANION_3D): every Let the crew do it stopped again with CHECKS_UNMET after 1-4 seconds.
+    [Fact]
+    public async Task Let_the_crew_do_it_after_unmet_checks_clears_the_pause_without_repausing()
+    {
+        using var f = new Fixture(canSplit: true);
+        await SplitByApprovalAsync(f);
+        var settings = await f.EnableAutonomyAsync();
+        f.Git.Head = "bbbbbbb2222222222222222222222222222222bb";
+        var mega = Text(f.Split()?["replacementMegaTaskId"]);
+        for (var i = 0; i < 10 && f.Spawned.Count > 0; i++)
+        {
+            var pending = f.Spawned.Where(w => !f.Finished.Contains(f.Spawned.IndexOf(w) + 4001)).ToList();
+            if (pending.Count == 0) break;
+            foreach (var worker in pending)
+                f.Complete(worker, "COMPLETE", CheckTestsArray("dotnet test", "FAILED", "1 failed"), ObservedCommandLog("dotnet test", 1));
+            await f.Root.TickAsync("a");
+        }
+        await f.Root.GoalSplitTickAsync();
+        Assert.Equal("CHECKS_UNMET", Text(settings["stopReason"]));
+
+        // The owner agrees a new goal with the lead and presses Let the crew do it.
+        f.Projects["a"] = ("Fix the failed checks and run them again", f.Projects["a"].Item2);
+        Assert.True((await f.Root.SetAutonomyAsync("a", true))["ok"]!.GetValue<bool>());
+        settings = (JsonObject)f.Root.Store["autonomy"]!["a"]!;
+        await f.Root.TickAsync("a");
+        await f.Root.AutonomyTickAsync();
+        await f.Root.GoalSplitTickAsync();
+
+        // The fixture has no start seam: reaching it proves the new goal was started, not the old part re-checked.
+        Assert.Equal("START_UNAVAILABLE", Text(settings["stopReason"]));
+        Assert.Equal(mega, Text(f.Split()?["uncheckedMegaTaskId"]));
+        Assert.Equal(1, f.Notes("Part 1 finished, but required checks are unmet"));
+    }
+
     // A preparation error pauses the chain before any task or approval; Resume continues it once.
     [Fact]
     public async Task Preparation_error_pauses_the_chain_until_resume()
