@@ -352,15 +352,12 @@ public sealed partial class MainWindow
         _ => item.At.ToUnixTimeMilliseconds().ToString()
     };
 
-    static bool IsKnownProvider(string provider) => provider.Trim().ToLowerInvariant() is
-        "codex" or "openai" or "chatgpt" or
-        "claude" or "anthropic" or "claude code" or
-        "grok" or "xai" or
-        "antigravity" or "gemini" or "google" or
-        "api";
+    // ChatViews has already filtered this to provider IDs backed by recorded history or the catalog.
+    // Custom catalog providers must use the same colour helper as built-in providers.
+    static bool HasRecordedProvider(string provider) => provider.Trim().Length > 0;
 
     static IBrush CrewSpeakerColour(string provider) =>
-        IsKnownProvider(provider) ? Look.ProviderColour(provider) : Palette.Muted;
+        HasRecordedProvider(provider) ? Look.ProviderColour(provider) : Palette.Muted;
 
     Control CrewGroupCard(CrewGroupItem group)
     {
@@ -450,7 +447,7 @@ public sealed partial class MainWindow
 
     static Control CrewEntryRow(CrewActivityEntry entry)
     {
-        var knownProvider = IsKnownProvider(entry.Provider);
+        var knownProvider = HasRecordedProvider(entry.Provider);
         var dot = Look.Dot(CrewSpeakerColour(entry.Provider)).With(d =>
         {
             d.Width = 8;

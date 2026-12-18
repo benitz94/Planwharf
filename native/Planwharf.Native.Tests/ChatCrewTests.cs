@@ -7,6 +7,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.VisualTree;
+using System.Text.Json.Nodes;
 using Planwharf.Engine;
 using Xunit;
 
@@ -114,6 +115,31 @@ public class ChatCrewTests
             Assert.Equal(Palette.ColorOf(Look.ProviderColour("claude")), Palette.ColorOf(Dot("Opus 5.5")));
             Assert.Equal(Palette.ColorOf(Look.ProviderColour("codex")), Palette.ColorOf(Dot("GPT-6 Astra")));
             Assert.Equal(Palette.ColorOf(Palette.Muted), Palette.ColorOf(Dot("Crew member")));
+        }
+        finally { window.Close(); Strings.CurrentLanguage = old; }
+    }
+
+    [AvaloniaFact]
+    public void Catalog_provider_uses_provider_colour_instead_of_neutral_fallback()
+    {
+        var old = Strings.CurrentLanguage;
+        Strings.CurrentLanguage = "en";
+        var window = new MainWindow("test") { Width = 1920, Height = 1080 };
+        window.Show();
+        try
+        {
+            var state = SampleState.CrewConversation();
+            state["providers"] = new JsonArray(JsonNode.Parse("""{ "id": "custom", "label": "Recorded provider" }""")!);
+            state["execution"]!["results"]![0]!["provider"] = "custom";
+            window.Show(state);
+            Click(Groups(window)[0]);
+            window.UpdateLayout();
+
+            var label = window.GetVisualDescendants().OfType<TextBlock>().Single(t => t.IsEffectivelyVisible && t.Text == "Opus 5.5");
+            var row = Assert.IsType<DockPanel>(label.Parent);
+            var dot = Assert.Single(row.Children.OfType<Avalonia.Controls.Shapes.Ellipse>());
+            Assert.Equal(Palette.ColorOf(Look.ProviderColour("custom")), Palette.ColorOf(dot.Fill!));
+            Assert.NotEqual(Palette.ColorOf(Palette.Muted), Palette.ColorOf(dot.Fill!));
         }
         finally { window.Close(); Strings.CurrentLanguage = old; }
     }

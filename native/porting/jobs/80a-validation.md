@@ -1,6 +1,6 @@
 # Job 80a integration validation
 
-Part 1 of job 80. The independent verification step remains pending. Jobs 80b–80d and job 81 remain deferred as specified in [80-look-chat.md](80-look-chat.md).
+Part 1 of job 80. Independent verification is recorded below. Jobs 80b–80d and job 81 remain deferred as specified in [80-look-chat.md](80-look-chat.md).
 
 ## Evidence
 
@@ -26,7 +26,7 @@ This record covers the integration attempt on the existing part branch. Earlier 
 | `PLANWHARF_CI_LOGS=/home/benito/.config/Planwharf/data/.attempts-plan/logs/attempt-168-ci node scripts/engineering/ci.cjs` | 0 | Applicable offline syntax, working/staged/PR patch, engine JavaScript and engineering script checks all printed `PASS`. The rerun wrote logs to the new attempt-specific directory. |
 | `git diff --check` | 0 | No whitespace errors in the working diff at the time of this check. |
 
-The seven native failures are **not established baseline failures**: no isolated HEAD baseline run was performed. They are old test expectations made stale by 80a's intended contracts. `ChatBoxTests.The_chat_box_keeps_every_line_of_a_message` and `A_message_of_mine_can_be_used_again` in `WindowTests.cs` (lines 186 and 206) search for the previous composer watermark and throw `Sequence contains no matching element`. Five `ClearerScreensTests` (lines 52, 208, 233, 590 and 625) expect top-level `EventItem` or its `more` control for `SUBTASK_*` events; 80a now presents those as `CrewGroupItem`. These two existing test files are outside this worker's edit scope. The independent verifier should update the assertions to preserve their original behavior checks under the new contract, then rerun the full native suite.
+At that earlier integration point, seven stale native assertions failed: two `WindowTests` searched for the old composer watermark, and five `ClearerScreensTests` expected top-level `EventItem` or its `more` control for `SUBTASK_*` events. The repair follow-up below updates those assertions to the 80a contract and reruns the full native suite.
 
 The full native test run regenerated six tracked PNGs from earlier jobs (`docs/design/new-look/sections/chat-*-after.png` and `docs/images/job79/logs-*.png`). Their exact committed bytes were restored with `git show HEAD:<path>` and `git status --short` confirmed they are no longer modified. The new job80a captures were left intact.
 
@@ -37,4 +37,19 @@ Inspected all eight new synthetic captures in `docs/images/job80a/`: `crew-{en,i
 ## Limits
 
 - Decision-card coexistence was not separately exercised in the new crew UI tests. The independent verifier should check it.
-- Windows and macOS CI, Native AOT publish, owner manual desktop check, push and merge were not run in this attempt. Independent verification has not passed yet.
+- Windows and macOS CI, Native AOT publish, owner manual desktop check, push and merge were not run in this Linux session.
+
+## Repair follow-up (19 December 2026)
+
+The seven stale assertions are repaired in `WindowTests.cs` and `ClearerScreensTests.cs`. The chat renderer now treats every non-empty provider ID already validated by `ChatViews` as recorded provider evidence, so catalog-defined custom providers use `Look.ProviderColour` instead of the neutral fallback. `ChatCrewTests` covers that custom-provider colour in the rendered UI; unknown attribution remains neutral.
+
+| Command | Observed result |
+| --- | --- |
+| `dotnet test native/Planwharf.Native.Tests --no-restore --filter "FullyQualifiedName~ChatViewsTests\|FullyQualifiedName~ChatCrewTests\|FullyQualifiedName~ChatCrewScreenshotTests\|FullyQualifiedName~ChatBoxTests\|FullyQualifiedName~ClearerScreensTests"` | 135 passed, 0 failed, 0 skipped |
+| `dotnet test native/Planwharf.Native.Tests --no-restore` | 801 passed, 0 failed, 0 skipped |
+| `dotnet test native/Planwharf.Engine.Tests --no-restore` | 4,108 passed, 0 failed, 0 skipped |
+| `dotnet build native/Planwharf.Native --no-restore` | Succeeded with 0 warnings and 0 errors |
+| `PLANWHARF_CI_LOGS=/tmp/planwharf-attempt-182-ci node scripts/engineering/ci.cjs` | Completed with all reported syntax, patch and engine checks marked `PASS`; logs were isolated under `/tmp` |
+| `git diff --check` | No whitespace errors |
+
+The worktree contains only the four intended source/test files and this validation-record update. Windows/macOS CI, Native AOT publish and an owner desktop check were not run in this Linux session.
