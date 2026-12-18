@@ -123,6 +123,27 @@ public sealed class OrchestratorAskTests
         ["roles"] = new JsonObject { ["orchestrator"] = true, ["worker"] = true, ["reviewer"] = true, ["supervisor"] = false }
     };
 
+    [Fact]
+    public async Task The_lead_is_told_that_work_stopped_by_a_failed_step_takes_additions()
+    {
+        // Owner, 18 December 2026: the chat always told the lead no work was running, so it suggested a new goal.
+        var lead = new FakeLeadAdapter();
+        lead.Replies.Enqueue(new OrchestratorLeadQuestions.LeadSpokenResponse(Answer: "idle"));
+        lead.Replies.Enqueue(new OrchestratorLeadQuestions.LeadSpokenResponse(Answer: "stopped"));
+        using var world = new Harness(["alpha"], lead);
+        await world.Orchestra.AskAsync("What next?", "alpha");
+
+        world.Orchestra.Store["execution"] = new JsonObject
+        {
+            ["megaTasks"] = new JsonArray(new JsonObject { ["id"] = "MT-1", ["projectId"] = "alpha", ["status"] = "FAILED", ["currentCheckpointId"] = "CP-1" })
+        };
+        world.Orchestra.EntryRow("alpha")["megaTaskId"] = "MT-1";
+        await world.Orchestra.AskAsync("Add a repair step.", "alpha");
+
+        Assert.False(lead.Received[0].WorkRunning);
+        Assert.True(lead.Received[1].WorkRunning);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

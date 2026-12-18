@@ -279,10 +279,11 @@ public sealed partial class MainWindow
         var finished = view.Work is { Status: "COMPLETE" } done ? done : null;
         var finishedAt = finished != null && DateTimeOffset.TryParse(finished.CompletedAt, out var at) ? at : DateTimeOffset.MaxValue;
         var placed = false;
+        var latestAsk = items.OfType<AskItem>().OrderBy(ask => ask.At).LastOrDefault();
         foreach (var item in items)
         {
             if (finished != null && !placed && item.At > finishedAt) { thread.Children.Add(WorkCard(view.Id, finished, team, card, view.SavingMode, checking: view.Action == CrewAction.StopTheCrew)); placed = true; }
-            thread.Children.Add(item switch { AskItem ask => AskControls(view.Id, ask), EventItem e => EventLine(e), _ => new Panel() });
+            thread.Children.Add(item switch { AskItem ask => AskControls(view.Id, ask, ReferenceEquals(ask, latestAsk)), EventItem e => EventLine(e), _ => new Panel() });
         }
         if (finished != null && !placed) thread.Children.Add(WorkCard(view.Id, finished, team, card, view.SavingMode, checking: view.Action == CrewAction.StopTheCrew));
 
@@ -381,7 +382,7 @@ public sealed partial class MainWindow
         return new DockPanel { Tag = "item", Margin = new Thickness(6 + block.Level * 18, 0, 0, 0), Children = { marker, Rich(block.Text, fg) } };
     }
 
-    Control AskControls(string id, AskItem ask)
+    Control AskControls(string id, AskItem ask, bool latest = true)
     {
         var panel = new StackPanel { Spacing = 12, Children = { Bubble(true, Strings.T("You"), ask.Question) } };
         // The user's own message can be copied, or put back in the box to send again (for commands used often).
@@ -406,9 +407,10 @@ public sealed partial class MainWindow
             copy.Click += async (_, _) => { if (Clipboard != null) { await Clipboard.SetTextAsync(ask.Answer); copy.Content = Look.Label(Strings.T("Copied"), "check", 14, 5); copy.Foreground = Palette.Accent; } };
             under.Children.Add(copy);
         }
-        var addition = ProjectViews.AdditionText(ask.Answer);
         var row = RowOf(id);
         var running = row != null && (Str(row["megaTask"]?["status"]) is "RUNNING" or "PAUSED" || (Str(row["megaTask"]?["status"]) == "FAILED" && Str(row["status"]) == "checkpointed") || Flag(row["canStop"]) || (row["dispatch"] as JsonArray)?.Any(part => Flag(part?["alive"])) == true) && Str(row["chatMode"]).ToLowerInvariant() != "talk";
+        // A lead that still wrote "Suggested next goal" for running or stopped work: that goal is the addition.
+        var addition = ProjectViews.AdditionText(ask.Answer) ?? (running && latest ? ProjectViews.SuggestedGoal(ask.Answer) : null);
         if (addition != null && running)
         {
             var addBtn = Look.Button(Strings.T("Add to this work"), "plus", Look.Kind.Small);
