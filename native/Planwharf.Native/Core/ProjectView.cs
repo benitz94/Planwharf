@@ -198,7 +198,18 @@ public static class ProjectViews
             : testsReported;
         var isReportedOnly = hasUnmet && testsObserved == 0 && (reportedPassed > 0 || hasUnresolvedReportedPass);
 
-        var unresolvedNames = unresolved
+        // The line says "Tests failed: …" (or did not run, or timed out): it names the checks that went wrong, not
+        // passes that were only reported. AI_COMPANION_3D, 19 December 2026: one mistyped unittest failed and the
+        // card read "Tests failed: npm test, npm run typecheck, ollama", three checks that had passed.
+        string StateOf(JsonObject cmd) => CheckOutcomes.CanonicalState(
+            S(cmd["outcome"]) is { Length: > 0 } outcome ? outcome
+            : S(cmd["status"]) is { Length: > 0 } status ? status
+            : S(cmd["state"]));
+        static bool Adverse(string commandState) => commandState is CheckOutcomes.Failed or CheckOutcomes.DidNotRun or CheckOutcomes.TimedOut;
+        var named = Adverse(state) && unresolved.Any(cmd => Adverse(StateOf(cmd)))
+            ? unresolved.Where(cmd => Adverse(StateOf(cmd))).ToList()
+            : unresolved;
+        var unresolvedNames = named
             .Select(cmd => S(cmd["command"]) is { Length: > 0 } cmdName ? cmdName : S(cmd["normalizedCommand"]))
             .Where(name => !string.IsNullOrWhiteSpace(name))
             .Select(name => name.Trim())
