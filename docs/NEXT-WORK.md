@@ -89,6 +89,7 @@ Still to do, in this order:
 | 92 | Models chosen by results | To do |
 | 93 | "Nothing to do, limit reached." when all the quota is used | To do |
 | 94 | Unrun checks said in one short line | To do |
+| 95 | Workers can see and use the app on screen, with Freefall | To do |
 
 <details>
 <summary>The jobs already done</summary>
@@ -203,6 +204,7 @@ The full description of each job, with its branch, is in the two lists below.
 - **92 — To do.** **Models chosen by results**: the step outcomes of job 36 and the benchmarks rank the models per kind of work, once there are enough examples; the owner's roles and limits still decide *(After the port)*
 - **93 — To do.** **Say "Nothing to do, limit reached." when the whole team is out of quota** (owner, 14 December 2026). When every model that could build, verify or lead has reached its quota limit, the chat and the work card say so in one plain line, with the time the first limit resets, instead of an empty or confusing state (for example "Approve and start" with nobody to do the work). No extra model calls. Tests for all-at-limit, one model left, and a reset time; a 1920x1080 screenshot in the pull request *(Fixes · branch `fix/limit-reached`)*
 - **94 — To do.** **Unrun checks said in one short line** (owner, 16 December 2026: the work card listed three whole `dotnet test --filter ...` commands in yellow after "Tests did not run", a wall of text he could not read). The work card and its notes say one plain line, for example "3 required checks did not run, so their result is not known.", and the exact commands are under "more", whole. The same for "reported but not observed" and "could not be confirmed". No change to how checks are classified. Tests for one and several checks; a 1920x1080 screenshot in the pull request *(Fixes · branch `fix/short-check-line`)*
+- **95 — To do.** **Workers can see and use the app on screen, with Freefall** (owner, 20 December 2026). Today the owner checks every screen change himself with screenshots. [Freefall](https://github.com/walidboulanouar/freefall) (MIT, version 0.3.0; Linux and Windows in preview) lets a model see the screen and use mouse and keyboard, and serves MCP (`freefall mcp`). The owner tried it on his Linux computer on 20 December 2026: the offline demo, then `ollama:qwen2.5vl:7b` on the real screen in dry run, with nothing sent outside the computer. Write the sheet first (`native/porting/jobs/95-freefall.md`): Freefall as an optional MCP tool for Verify workers on UI steps (open Planwharf, click, look, report what is broken), local models by default and a hosted model only after the owner agrees, dry run unless the step allows clicks, the port it uses (8765 was taken on the owner's computer), and what happens when Freefall is not installed. No code copied from Freefall. Sheet only; the owner has it reviewed *(After the port · branch `feat/freefall-sheet`)*
 
 ### Done
 
