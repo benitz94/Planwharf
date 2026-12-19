@@ -228,6 +228,28 @@ public class ProjectViewTests
     }
 
     [Fact]
+    public void A_failed_check_line_names_the_failed_check_not_passes_that_were_only_reported()
+    {
+        // AI_COMPANION_3D, 19 December 2026: one mistyped unittest failed, and the card read
+        // "Tests failed: npm test, npm run typecheck, ollama", three checks that had passed.
+        var row = new JsonObject
+        {
+            ["checkOutcomes"] = CheckOutcomes.Aggregate([
+                Evidence("npm test (via run-check.py)", provenance: CheckOutcomes.Reported, status: "PASSED"),
+                Evidence("npm run typecheck (via run-check.py)", provenance: CheckOutcomes.Reported, status: "PASSED"),
+                Evidence("command -v ollama && ollama --version", provenance: CheckOutcomes.Reported, status: "PASSED"),
+                Evidence("python3 -I -m unittest test_runner", provenance: CheckOutcomes.Reported, status: "FAILED"),
+                Evidence("python3 -I test_runner.py -v", provenance: CheckOutcomes.Reported, status: "PASSED"),
+            ])
+        };
+
+        var resolved = ProjectViews.ResolveCheckOutcomes(row);
+
+        Assert.Equal(CheckOutcomes.Failed, resolved.State);
+        Assert.Equal("python3 -I -m unittest test_runner", resolved.UnresolvedDetail);
+    }
+
+    [Fact]
     public void Resolve_check_outcomes_distinguishes_failed_timed_out_reported_only_unknown_zero_runtime_skipped_and_passed()
     {
         var failed = ProjectViews.ResolveCheckOutcomes(new JsonObject { ["checkOutcomes"] = BuildCheckOutcomes("failed") });
