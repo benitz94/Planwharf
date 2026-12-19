@@ -95,6 +95,7 @@ public static class ActivityEvidence
     static readonly Regex KnownTokens = new(@"\b(?:sk-[\w-]{8,}|gh[pousr]_[\w]{8,}|github_pat_[\w]+)\b", Js);
     static readonly Regex UrlCredentials = new("(https?:\\/\\/)[^" + JsWs + "/@]+:[^" + JsWs + "/@]+@", Js);
     static readonly Regex EncodedValue = new(@"^[A-Za-z0-9+/=]{48,}$", JsM);
+    static readonly Regex AntigravityExit = new(@"^\s*Command exited with code (-?\d+)\.", Js);
     static readonly Regex StructuredHint = new(@"^\s*[\[{]|""(?:event|step_update|tool_name|tool_info|item|type)""\s*:", Js);
 
     public static string Redact(string? value)
@@ -384,6 +385,15 @@ public static class ActivityEvidence
                                   parameters?["command"].Str() ??
                                   parameters?["cmd"].Str();
                     if (command is not null) entry["command"] = Field(command, LIMITS.CommandBytes);
+                    // A finished run_command step carries its result as text that starts with
+                    // "Command exited with code N." (owner's agy log, 19 December 2026).
+                    if (stateStr == "DONE" && TryString((step["tool_info"] as JsonObject)?["output"]) is { } ranOutput)
+                    {
+                        entry["output"] = Field(ranOutput);
+                        var exited = AntigravityExit.Match(ranOutput);
+                        if (exited.Success && long.TryParse(exited.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ranCode))
+                            entry["exitCode"] = JsonInteger(ranCode);
+                    }
                 }
 
                 Warn(Strings.T("Antigravity excerpts contain retained tool command/state metadata only; detailed output is not verified."));

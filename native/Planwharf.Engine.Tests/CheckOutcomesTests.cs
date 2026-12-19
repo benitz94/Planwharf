@@ -301,6 +301,19 @@ public class CheckOutcomesTests
         Assert.NotEqual(CheckOutcomes.Passed, CheckOutcomes.Aggregate(entries.OfType<JsonObject>())["outcome"]!.GetValue<string>());
     }
 
+    [Theory]
+    [InlineData(0, CheckOutcomes.Passed)]
+    [InlineData(1, CheckOutcomes.Failed)]
+    public void An_antigravity_command_reports_its_exit_code_as_observed(int code, string expected)
+    {
+        var tail = "{\"event\":\"step_update\",\"step_update\":{\"step_index\":4,\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_name\":\"run_command\",\"tool_info\":{\"name\":\"run_command\",\"parameters\":{\"CommandLine\":\"npm test\"},\"output\":\"Command exited with code " + code + ".\\n\\nCommand output:\\nok\\r\\n\"}}}";
+        var entries = CheckOutcomes.ExtractCommands(ActivityEvidence.TechnicalEvidence(tail, new JsonObject { ["adapter"] = "antigravity" }));
+        var entry = Assert.IsType<JsonObject>(Assert.Single(entries));
+        Assert.Equal("observed", entry["provenance"]!.GetValue<string>());
+        Assert.Equal(code, entry["exitCode"]!.GetValue<int>());
+        Assert.Equal(expected, CheckOutcomes.Aggregate(entries.OfType<JsonObject>())["outcome"]!.GetValue<string>());
+    }
+
     [Fact]
     public void Persisted_retry_history_recovers_after_reload_without_duplicating_evidence()
     {
