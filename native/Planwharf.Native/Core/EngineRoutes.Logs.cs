@@ -67,19 +67,29 @@ public static partial class EngineRoutes
         var (parsedNow, _) = Logs.ParseSourceTimestamp(services.Now());
         var nowUtc = parsedNow ?? DateTimeOffset.UtcNow;
 
-        var result = await services.Orchestrator.ReadLogsAsync(
-            projectId: projectId,
-            rangeMinutes: minutes,
-            sourceFilter: sourceFilter,
-            nowUtc: nowUtc,
-            localZone: services.LocalZone,
-            dataFolder: services.DataFolder,
-            attemptsFolder: services.AttemptsFolder,
-            cancellationToken: cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var result = await services.Orchestrator.ReadLogsAsync(
+                projectId: projectId,
+                rangeMinutes: minutes,
+                sourceFilter: sourceFilter,
+                nowUtc: nowUtc,
+                localZone: services.LocalZone,
+                dataFolder: services.DataFolder,
+                attemptsFolder: services.AttemptsFolder,
+                cancellationToken: cancellationToken).ConfigureAwait(false);
 
-        if (result.Error is not null)
-            throw new RouteFailure(400, result.Error);
+            if (result.Error is not null)
+                throw new RouteFailure(400, result.Error);
 
-        return Ok(result.ToJsonObject());
+            return Ok(result.ToJsonObject());
+        }
+        catch (Exception failure) when (failure is not (RouteFailure or OperationCanceledException))
+        {
+            // The Logs page is where the owner looks when something is unclear, so it says what really failed
+            // instead of the generic save message (owner, 17 December 2026). The diary keeps the trace.
+            Planwharf.Engine.Diary.Log($"route GET /api/logs failed: {failure}");
+            throw new RouteFailure(500, LogRedaction.Redact($"Could not read the logs: {failure.GetType().Name}: {failure.Message}"));
+        }
     }
 }

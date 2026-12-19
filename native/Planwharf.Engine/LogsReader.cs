@@ -53,42 +53,66 @@ public static partial class LogsReader
 
         if (query.SourceFilter is null or LogSourceKind.Engine)
         {
-            ReadEngineSources(
-                query,
-                context,
-                otherMarkers,
-                entries,
-                missingSources,
-                warnings,
-                ref malformedCount,
-                ref sequence,
-                cancellationToken);
+            try
+            {
+                ReadEngineSources(
+                    query,
+                    context,
+                    otherMarkers,
+                    entries,
+                    missingSources,
+                    warnings,
+                    ref malformedCount,
+                    ref sequence,
+                    cancellationToken);
+            }
+            catch (Exception failure) when (failure is not OperationCanceledException)
+            {
+                // One broken source must not hide the others: say which one and why (owner, 17 December 2026).
+                warnings.Add(Unreadable("engine", failure));
+            }
         }
 
         if (query.SourceFilter is null or LogSourceKind.Worker)
         {
-            ReadWorkerSources(
-                query,
-                context,
-                entries,
-                missingSources,
-                warnings,
-                ref malformedCount,
-                ref sequence,
-                cancellationToken);
+            try
+            {
+                ReadWorkerSources(
+                    query,
+                    context,
+                    entries,
+                    missingSources,
+                    warnings,
+                    ref malformedCount,
+                    ref sequence,
+                    cancellationToken);
+            }
+            catch (Exception failure) when (failure is not OperationCanceledException)
+            {
+                // One broken source must not hide the others: say which one and why (owner, 17 December 2026).
+                warnings.Add(Unreadable("worker", failure));
+            }
         }
 
         if (query.SourceFilter is null or LogSourceKind.Lead)
         {
-            ReadLeadSources(
-                query,
-                context,
-                entries,
-                missingSources,
-                warnings,
-                ref malformedCount,
-                ref sequence,
-                cancellationToken);
+            try
+            {
+                ReadLeadSources(
+                    query,
+                    context,
+                    entries,
+                    missingSources,
+                    warnings,
+                    ref malformedCount,
+                    ref sequence,
+                    cancellationToken);
+            }
+            catch (Exception failure) when (failure is not OperationCanceledException)
+            {
+                // One broken source must not hide the others: say which one and why (owner, 17 December 2026).
+                warnings.Add(Unreadable("lead", failure));
+            }
         }
 
         return Logs.Query(
@@ -99,6 +123,12 @@ public static partial class LogsReader
             missingSources: missingSources,
             warnings: warnings);
     }
+
+    // A field inside a node that may be text, a number or a list instead of an object: null then, never an error.
+    static JsonNode? At(JsonNode? node, string key) => node is JsonObject obj ? obj[key] : null;
+
+    static string Unreadable(string source, Exception failure) =>
+        $"Could not read the {source} logs: {failure.GetType().Name}: {failure.Message}";
 
     static string ResolveProjectName(string projectId, LogsSourceContext context)
     {
@@ -211,7 +241,7 @@ public static partial class LogsReader
         if (store is null) return;
 
         var seenNotes = new HashSet<(string At, string Text)>();
-        if (store["execution"]?["timeline"] is JsonArray timeline)
+        if (At(store["execution"], "timeline") is JsonArray timeline)
         {
             var idx = 0;
             foreach (var item in timeline)
@@ -528,7 +558,7 @@ public static partial class LogsReader
                 var (tsUtc, tsProv) = Logs.ParseSourceTimestamp(at);
                 var modelId = Str(ask["orchestratorId"]);
                 var order = Str(ask["order"]);
-                var diagMsg = Str(ask["diagnostic"]?["message"]);
+                var diagMsg = Str(At(ask["diagnostic"], "message"));
                 var err = Str(ask["error"]);
                 var fail = Str(ask["failure"]);
                 var summaryParts = new List<string>();
@@ -764,7 +794,7 @@ public static partial class LogsReader
         var store = context.Store;
         var megaIds = new HashSet<string>(StringComparer.Ordinal);
         var megaToJob = new Dictionary<string, string>(StringComparer.Ordinal);
-        if (store?["execution"]?["megaTasks"] is JsonArray megas)
+        if (At(store?["execution"], "megaTasks") is JsonArray megas)
         {
             foreach (var mega in megas.OfType<JsonObject>())
             {
@@ -778,7 +808,7 @@ public static partial class LogsReader
             }
         }
 
-        if (store?["execution"]?["subTasks"] is JsonArray subs)
+        if (At(store?["execution"], "subTasks") is JsonArray subs)
         {
             foreach (var sub in subs.OfType<JsonObject>())
             {
@@ -820,7 +850,7 @@ public static partial class LogsReader
             }
         }
 
-        if (store?["execution"]?["results"] is JsonArray results)
+        if (At(store?["execution"], "results") is JsonArray results)
         {
             foreach (var res in results.OfType<JsonObject>())
             {
@@ -1217,7 +1247,7 @@ public static partial class LogsReader
 
         // 3. Correlate CheckOutcomes command records not already captured with timestamps in the stream
         var checkRecords = new List<JsonObject>();
-        if (meta.ResultObject?["checkOutcomes"]?["entries"] is JsonArray resChecks)
+        if (At(meta.ResultObject?["checkOutcomes"], "entries") is JsonArray resChecks)
             checkRecords.AddRange(resChecks.OfType<JsonObject>());
         checkRecords.AddRange(meta.HistoricalChecks);
 
@@ -1631,10 +1661,11 @@ public static partial class LogsReader
         }
 
         // Generic structured event (error, turn.failed, agent_message, result)
-        var summaryMsg = Str(obj["error"]?["message"])
+        var summaryMsg = Str(At(obj["error"], "message"))
+            ?? Str(obj["error"])
             ?? Str(obj["message"])
             ?? (obj["item"] as JsonObject is { } genItem ? Str(genItem["text"]) : null)
-            ?? Str(obj["result"]?["error"])
+            ?? Str(At(obj["result"], "error"))
             ?? Str(obj["result"])
             ?? (rowType ?? evName ?? "stream event");
         return new LogEntry(
@@ -1776,7 +1807,7 @@ public static partial class LogsReader
             if (string.IsNullOrWhiteSpace(rawRoot)) continue;
             var rootCanonical = ProjectWorkspace.LinkedWorkspace(rawRoot);
             if (rootCanonical is null) continue;
-            var fullCandidate = Path.GetFullPath(candidatePath);
+            var fullCandidate = ThroughRealFolder(Path.GetFullPath(candidatePath));
             if (!ProjectWorkspace.Within(rootCanonical, fullCandidate))
                 continue;
             var verified = VerifyContainedAndSafe(rootCanonical, fullCandidate);
@@ -1784,6 +1815,22 @@ public static partial class LogsReader
                 return verified;
         }
         return null;
+    }
+
+    // The root is compared in resolved form (on macOS /var is a link to /private/var), so the candidate is too:
+    // its nearest existing folder is resolved and the rest of the path is kept as written.
+    static string ThroughRealFolder(string fullPath)
+    {
+        var rest = new List<string>();
+        var probe = fullPath;
+        while (!string.IsNullOrEmpty(probe) && !Directory.Exists(probe))
+        {
+            rest.Insert(0, Path.GetFileName(probe));
+            probe = Path.GetDirectoryName(probe);
+        }
+        if (string.IsNullOrEmpty(probe)) return fullPath;
+        var real = ProjectWorkspace.LinkedWorkspace(probe);
+        return real is null ? fullPath : Path.Combine([real, .. rest]);
     }
 
     static string? VerifyContainedAndSafe(string rootCanonical, string fullCandidate)

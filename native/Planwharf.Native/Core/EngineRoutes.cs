@@ -1116,7 +1116,9 @@ public static partial class EngineRoutes
             var lastAnswer = asks?.OfType<JsonObject>()
                 .FirstOrDefault(a => Text(a["projectId"]) == proj.Id && a["answer"] is JsonValue av && av.TryGetValue<string>(out _) && a["diagnostic"] is null)
                 ?["answer"]?.GetValue<string>();
-            var isRunning = ChatMode.WorkInFlight(copy);
+            // Stopped work takes additions too (the lead's prompt says so); switching engines still counts it as stopped.
+            var stoppedMega = Text(copy["megaTask"]?["status"]).ToUpperInvariant();
+            var isRunning = ChatMode.WorkInFlight(copy) || stoppedMega == "PAUSED" || (stoppedMega == "FAILED" && Text(copy["status"]) == "checkpointed");
             var addition = ChatMode.Addition(lastAnswer);
             var suggested = ChatMode.SuggestedGoal(lastAnswer);
             var additionValue = mode == "talk" ? null : (isRunning ? addition : null);

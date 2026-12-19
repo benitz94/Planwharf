@@ -1707,14 +1707,18 @@ public sealed partial class MainWindow : Window
             + (changes.Count > 0 ? "\n\n" + string.Join("\n", changes.Select(text => "\u2022 " + text)) : "");
     }
 
-    async Task DoAsync(Func<Task> work, string done)
+    // afterCurrent: a refresh already under way holds the state from before this change, so show the change right
+    // after it instead of waiting for the next tick (owner, 17 December 2026: Team's buttons reacted slowly).
+    async Task DoAsync(Func<Task> work, string done, bool afterCurrent = false)
     {
         if (api == null) return;
         try { actionError = null; await work(); hint.Text = done; hint.Foreground = Palette.Accent; }
         catch (Exception error) { ShowActionError(error.Message); }
         threadSig = sideSig = null;
-        await RefreshAsync(readOnly: false);
+        await RefreshAsync(readOnly: false, queueAfterCurrent: afterCurrent);
     }
+
+    Task TeamDoAsync(Func<Task> work, string done) => DoAsync(work, done, afterCurrent: true);
 
     async Task ChangeStepAsync(WorkStep step, TeamModel model)
     {

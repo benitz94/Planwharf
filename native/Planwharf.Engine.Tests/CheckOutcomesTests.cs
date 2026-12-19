@@ -39,6 +39,9 @@ public class CheckOutcomesTests
     [InlineData("spawn failed", CheckOutcomes.DidNotRun)]
     [InlineData("tool is not recognized as a name of a cmdlet", CheckOutcomes.DidNotRun)]
     [InlineData("timed out", CheckOutcomes.TimedOut)]
+    [InlineData("Error: Timeout of 2000ms exceeded", CheckOutcomes.TimedOut)]
+    [InlineData("connect ETIMEDOUT 127.0.0.1:11434", CheckOutcomes.TimedOut)]
+    [InlineData("the run exceeded the 600s timeout", CheckOutcomes.TimedOut)]
     public void Negative_signals_outrank_passed_and_zero_exit(string signal, string expected)
     {
         var raw = Evidence(exit: 0);
@@ -46,6 +49,26 @@ public class CheckOutcomesTests
         raw["providerExitCode"] = 0;
         Assert.Equal(expected, CheckOutcomes.Classify(raw)["outcome"]!.GetValue<string>());
     }
+
+    [Theory]
+    [InlineData("SUMI_MODEL=qwen3:4b-instruct timeout 600s node scripts/persona-audition.ts exited 0")]
+    [InlineData("execFileSync(process.execPath, args, { timeout: 5000 })")]
+    [InlineData("audition S1-S8 run with a 600 s timeout: exit 0")]
+    public void The_timeout_command_and_a_timeout_setting_are_not_a_timeout(string words)
+    {
+        // AI_COMPANION_3D, 18 December 2026: the goal asked for `timeout 600s node …`, every check exited 0,
+        // and the card said "Tests timed out".
+        Assert.Null(CheckOutcomes.NegativeControl(words));
+        var raw = Evidence(exit: 0);
+        raw["output"] = words;
+        Assert.Equal(CheckOutcomes.Passed, CheckOutcomes.Classify(raw)["outcome"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData("timeout")]
+    [InlineData("TIMEOUT")]
+    public void A_status_that_is_only_timeout_still_reports_one(string status)
+        => Assert.Equal(CheckOutcomes.TimedOut, CheckOutcomes.NegativeControl(status));
 
     [Theory]
     [InlineData("summary", "Did not repeat the fresh timed-out repository-wide node --test run.")]

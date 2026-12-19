@@ -23,7 +23,7 @@ public sealed partial class MainWindow
         {
             if (api == null || projectId == null) return;
             var id = projectId;
-            await DoAsync(() => api.SetSavingModeAsync(id, mode), Strings.T("Saved."));
+            await TeamDoAsync(() => api.SetSavingModeAsync(id, mode), Strings.T("Saved."));
         });
         side.Children.Add(modes);
         // Which project this team is for, in a soft green box.
@@ -37,7 +37,7 @@ public sealed partial class MainWindow
         var leads = TeamViews.Leads(team);
         var leadMenu = new ComboBox { ItemsSource = leads.Select(m => m.Label).ToList(), SelectedIndex = leads.FindIndex(m => m.Id == team.LeadId), PlaceholderText = Strings.T("Choose your lead\u2026"), MinWidth = 180,
             Background = Palette.Background, BorderBrush = Palette.Line, CornerRadius = new CornerRadius(10), Padding = new Thickness(11, 8), FontSize = 15 };
-        leadMenu.SelectionChanged += async (_, _) => { if (leadMenu.SelectedIndex >= 0 && leads[leadMenu.SelectedIndex].Id != team.LeadId) await DoAsync(() => api!.SetLeadAsync(projectId!, leads[leadMenu.SelectedIndex].Id, leads[leadMenu.SelectedIndex].Lead), Strings.T("Lead chosen.")); };
+        leadMenu.SelectionChanged += async (_, _) => { if (leadMenu.SelectedIndex >= 0 && leads[leadMenu.SelectedIndex].Id != team.LeadId) await TeamDoAsync(() => api!.SetLeadAsync(projectId!, leads[leadMenu.SelectedIndex].Id, leads[leadMenu.SelectedIndex].Lead), Strings.T("Lead chosen.")); };
         lead.Children.Add(leadMenu);
         lead.Children.Add(Explain(team.LeadBackups.Count > 0 ? Strings.Format("If the lead runs low on quota, Planwharf hands over to: {0}, in this order.", string.Join(", ", team.LeadBackups))
             : team.LeadAtLimit.Count > 0 ? Strings.Format("No other model can take over as lead now: {0} reached the quota limit.", string.Join(", ", team.LeadAtLimit))
@@ -96,16 +96,16 @@ public sealed partial class MainWindow
                 continue;
             }
             var onOff = Look.Chip(provider.Enabled ? Strings.T("On") : Strings.T("Off"), null, Palette.Accent, Palette.AccentSoft, provider.Enabled);
-            onOff.Click += async (_, _) => await DoAsync(() => api!.SetProviderEnabledAsync(provider.Id, !provider.Enabled), Strings.Format("{0} turned {1}.", provider.Label, Strings.T(!provider.Enabled ? "on" : "off")));
+            onOff.Click += async (_, _) => await TeamDoAsync(() => api!.SetProviderEnabledAsync(provider.Id, !provider.Enabled), Strings.Format("{0} turned {1}.", provider.Label, Strings.T(!provider.Enabled ? "on" : "off")));
             // The user's OK to edit files and run commands without asking each time; off until given.
             var unasked = Look.Chip(Strings.T("Works without asking"), null, Palette.Accent, Palette.AccentSoft, provider.WorksUnasked);
             ToolTip.SetTip(unasked, Strings.T("Edits files and runs commands in the project folder without asking each time"));
-            unasked.Click += async (_, _) => await DoAsync(() => api!.SetWorksUnaskedAsync(provider.Id, !provider.WorksUnasked), !provider.WorksUnasked ? Strings.Format("{0} works without asking now.", provider.Label) : Strings.Format("{0} asks again before it builds.", provider.Label));
+            unasked.Click += async (_, _) => await TeamDoAsync(() => api!.SetWorksUnaskedAsync(provider.Id, !provider.WorksUnasked), !provider.WorksUnasked ? Strings.Format("{0} works without asking now.", provider.Label) : Strings.Format("{0} asks again before it builds.", provider.Label));
             var actions = new WrapPanel { Children = { onOff, unasked } };
             if (provider.Id == provider.Adapter && provider.Adapter is "claude" or "codex")
             {
                 var add = Small(Strings.T("Add another account"));
-                add.Click += async (_, _) => await DoAsync(async () =>
+                add.Click += async (_, _) => await TeamDoAsync(async () =>
                 {
                     var result = await api!.AddAccountAsync(provider.Id);
                     accountSignInCommand = Str(result?["signInCommand"]);
@@ -118,7 +118,7 @@ public sealed partial class MainWindow
         if (accountSignInCommand.Length > 0) tools.Children.Add(new SelectableTextBlock { Text = accountSignInCommand, TextWrapping = TextWrapping.Wrap, Foreground = Palette.Text });
         var look = Look.Button(Strings.T("Look for models again"), "refresh", Look.Kind.Small);
         look.HorizontalAlignment = HorizontalAlignment.Left;
-        look.Click += async (_, _) => await DoAsync(() => api!.RefreshModelsAsync(), Strings.T("Model list updated."));
+        look.Click += async (_, _) => await TeamDoAsync(() => api!.RefreshModelsAsync(), Strings.T("Model list updated."));
         tools.Children.Add(look);
         side.Children.Add(tools);
 
@@ -168,7 +168,7 @@ public sealed partial class MainWindow
                 {
                     chip.IsChecked = false;
                     var ids = shown.Select(m => m.Id).ToList();
-                    if (ids.Count > 0) await DoAsync(() => api!.SetRolesForManyAsync(projectId, ids, role, on), Strings.Format(ids.Count == 1 ? "{0} {1} for {2} model." : "{0} {1} for {2} models.", label, Strings.T(on ? "on" : "off"), ids.Count));
+                    if (ids.Count > 0) await TeamDoAsync(() => api!.SetRolesForManyAsync(projectId, ids, role, on), Strings.Format(ids.Count == 1 ? "{0} {1} for {2} model." : "{0} {1} for {2} models.", label, Strings.T(on ? "on" : "off"), ids.Count));
                 };
                 bulk.Children.Add(chip);
             }
@@ -234,10 +234,11 @@ public sealed partial class MainWindow
         {
             // Whether this model may lead the project: the lead menu and every hand-over choose among these.
             var (leadColor, leadSoft, leadIcon) = Palette.Role("Lead");
-            var mayLead = Look.Chip(Strings.T("Lead"), leadIcon, leadColor, leadSoft, model.LeadAllowed || model.Lead);
+            var leading = model.Lead || (model.LeadAllowed && model.LeadRole);
+            var mayLead = Look.Chip(Strings.T("Lead"), leadIcon, leadColor, leadSoft, leading);
             mayLead.IsEnabled = model.Available && !model.Lead;
             ToolTip.SetTip(mayLead, model.Lead ? Strings.T("This is the lead. Choose another lead first to switch it off.") : Strings.T("Can lead this project: in the lead menu, and taking over when the lead runs low or does not answer"));
-            mayLead.Click += async (_, _) => await DoAsync(() => api!.SetLeadAllowedAsync(projectId!, model.Id, !model.LeadAllowed), model.LeadAllowed ? Strings.Format("{0} will not lead this project.", model.Label) : Strings.Format("{0} can lead this project.", model.Label));
+            mayLead.Click += async (_, _) => await TeamDoAsync(() => api!.SetMayLeadAsync(projectId!, model.Id, !leading), leading ? Strings.Format("{0} will not lead this project.", model.Label) : Strings.Format("{0} can lead this project.", model.Label));
             chips.Children.Add(mayLead);
         }
         chips.Children.Add(RoleChip(model, Strings.T("Build"), "worker", model.Build, model.CanBuild, Strings.T("Writes the code and tests.")));
@@ -247,7 +248,7 @@ public sealed partial class MainWindow
         {
             var bench = Look.Chip(Strings.T("Bench"), null, Palette.Muted, Palette.Surface2, false);
             ToolTip.SetTip(bench, Strings.T("Take this model out of the team"));
-            bench.Click += async (_, _) => { bench.IsChecked = false; await DoAsync(() => api!.BenchAsync(projectId!, model.Id), Strings.Format("{0} is on the bench.", model.Label)); };
+            bench.Click += async (_, _) => { bench.IsChecked = false; await TeamDoAsync(() => api!.BenchAsync(projectId!, model.Id), Strings.Format("{0} is on the bench.", model.Label)); };
             chips.Children.Add(bench);
         }
         var name = new StackPanel { Orientation = Orientation.Horizontal, Children = {
@@ -274,7 +275,7 @@ public sealed partial class MainWindow
         var card = new StackPanel { Spacing = 8, Children = { info, chips } };
         var toolsProject = projectId!;
         var tools = ModelToolsEditor.Create(ModelToolsView.Read(snapshot, toolsProject, model.Id),
-            chosen => DoAsync(() => api!.SetToolsAsync(toolsProject, chosen, model.Id), Strings.Format("Tools for {0} saved.", model.Label)));
+            chosen => TeamDoAsync(() => api!.SetToolsAsync(toolsProject, chosen, model.Id), Strings.Format("Tools for {0} saved.", model.Label)));
         var toolsKey = "tools:" + toolsProject + ":" + model.Id;
         if (folds.TryGetValue(toolsKey, out var toolsOpen)) tools.IsExpanded = toolsOpen;
         tools.PropertyChanged += (_, change) => { if (change.Property == Expander.IsExpandedProperty) folds[toolsKey] = tools.IsExpanded; };
@@ -311,32 +312,32 @@ public sealed partial class MainWindow
         {
             var forAll = Small(Strings.Format("Save for all {0}", company), primary: true);
             ToolTip.SetTip(forAll, Strings.Format("Every {0} model without a limit of its own", company));
-            forAll.Click += async (_, _) => await DoAsync(() => api!.SetCompanyLimitAsync(model.Pool, Five(), Week()), Strings.Format("Quota limit of {0} saved.", company));
+            forAll.Click += async (_, _) => await TeamDoAsync(() => api!.SetCompanyLimitAsync(model.Pool, Five(), Week()), Strings.Format("Quota limit of {0} saved.", company));
             Add(forAll);
         }
         var save = Small(Strings.T("Only this model"));
-        save.Click += async (_, _) => await DoAsync(() => api!.SetQuotaLimitAsync(model.Id, Five(), Week()), Strings.Format("Quota limit of {0} saved.", model.Label));
+        save.Click += async (_, _) => await TeamDoAsync(() => api!.SetQuotaLimitAsync(model.Id, Five(), Week()), Strings.Format("Quota limit of {0} saved.", model.Label));
         Add(save);
         var none = Small(Strings.T("No limit"));
-        none.Click += async (_, _) => await DoAsync(() => api!.SetNoQuotaLimitAsync(model.Id), Strings.Format("{0} has no quota limit now.", model.Label));
+        none.Click += async (_, _) => await TeamDoAsync(() => api!.SetNoQuotaLimitAsync(model.Id), Strings.Format("{0} has no quota limit now.", model.Label));
         Add(none);
         if (model.Pool.Length > 0 && !(model.LimitNone && model.LimitSource == "company"))
         {
             var noneForAll = Small(Strings.Format("No limit for all {0}", company));
             ToolTip.SetTip(noneForAll, Strings.Format("Every {0} model without a limit of its own works until the quota is spent", company));
-            noneForAll.Click += async (_, _) => await DoAsync(() => api!.SetCompanyNoLimitAsync(model.Pool), Strings.Format("All {0} models have no quota limit now.", company));
+            noneForAll.Click += async (_, _) => await TeamDoAsync(() => api!.SetCompanyNoLimitAsync(model.Pool), Strings.Format("All {0} models have no quota limit now.", company));
             Add(noneForAll);
         }
         if (model.LimitSource == "model")
         {
             var reset = Small(model.Pool.Length > 0 ? Strings.Format("Use the {0} limit", company) : Strings.T("Use the general limit"));
-            reset.Click += async (_, _) => await DoAsync(() => api!.ResetQuotaLimitAsync(model.Id), Strings.Format("{0} follows the {1} limit.", model.Label, (model.Pool.Length > 0 ? company : Strings.T("general"))));
+            reset.Click += async (_, _) => await TeamDoAsync(() => api!.ResetQuotaLimitAsync(model.Id), Strings.Format("{0} follows the {1} limit.", model.Label, (model.Pool.Length > 0 ? company : Strings.T("general"))));
             Add(reset);
         }
         else if (model.LimitSource == "company")
         {
             var reset = Small(Strings.Format("{0}: use the general limit", company));
-            reset.Click += async (_, _) => await DoAsync(() => api!.ResetCompanyLimitAsync(model.Pool), Strings.Format("{0} follows the general limit.", company));
+            reset.Click += async (_, _) => await TeamDoAsync(() => api!.ResetCompanyLimitAsync(model.Pool), Strings.Format("{0} follows the general limit.", company));
             Add(reset);
         }
         var form = new StackPanel { Spacing = 6, Children = {
@@ -362,7 +363,7 @@ public sealed partial class MainWindow
         ToolTip.SetTip(chip, forCompany ? Strings.Format("No limit for all {0}. Click to give them back their limit.", company)
             : model.LimitNone ? Strings.T("Works until the quota is spent. Click to give it back its limit.")
             : Strings.T("Work until the quota is spent, ignoring the limit. It is not preferred to the other models."));
-        chip.Click += async (_, _) => await DoAsync(
+        chip.Click += async (_, _) => await TeamDoAsync(
             () => forCompany ? api!.ResetCompanyLimitAsync(model.Pool) : model.LimitNone ? api!.ResetQuotaLimitAsync(model.Id) : api!.SetNoQuotaLimitAsync(model.Id),
             forCompany ? Strings.Format("{0} follows the general limit.", company) : model.LimitNone ? Strings.Format("{0} has its limit again.", model.Label) : Strings.Format("{0} has no quota limit now.", model.Label));
         return chip;
@@ -374,7 +375,7 @@ public sealed partial class MainWindow
         var chip = Look.Chip(label, icon, color, soft, on);
         chip.IsEnabled = model.Available && eligible;
         ToolTip.SetTip(chip, help);
-        chip.Click += async (_, _) => await DoAsync(() => api!.SetRolesAsync(projectId!, model.Id, new Dictionary<string, bool> { [role] = !on }), Strings.T("Team updated."));
+        chip.Click += async (_, _) => await TeamDoAsync(() => api!.SetRolesAsync(projectId!, model.Id, new Dictionary<string, bool> { [role] = !on }), Strings.T("Team updated."));
         return chip;
     }
 }

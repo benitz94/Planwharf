@@ -155,17 +155,21 @@ public sealed partial class Orchestrator
                 };
                 try
                 {
+                    var askRowId = route.TargetProject?.Id ?? contextProjectId;
+                    var askRow = string.IsNullOrEmpty(askRowId) ? null : AskLeadRow(plan, askRowId);
+                    var askGithub = Text(askRow?["github"]) is { Length: > 0 } gh ? gh : null;
+                    var askState = AskLeadState(plan, askRow, conversation, q, contextProjectId, requestMode, goldModel, route.GrillKind);
                     var invocation = new OrchestratorLeadQuestions.LeadAskInvocation(
                         Question: q,
                         Model: new OrchestratorLeadQuestions.Model(lead),
                         ProjectId: contextProjectId,
                         AskKey: "chat:" + chatKey,
                         Folder: route.TargetProject is not null ? AskLookupFolder(plan, route.TargetProject.Id) : null,
-                        Github: null,
-                        State: new JsonObject(),
+                        Github: askGithub,
+                        State: askState,
                         AllowActions: !string.IsNullOrEmpty(route.GrillKind) ? false : null,
                         ChatMode: ChatModeOf(contextProjectId),
-                        WorkRunning: false,
+                        WorkRunning: AskWorkInFlight(contextProjectId),
                         GrillKind: route.GrillKind);
                     var spoken = await _options.AskModel.AskModelAsync(invocation, cancellationToken).ConfigureAwait(false);
                     if (!AskCurrent(token)) return await AskFinishCancelledAsync(chatKey).ConfigureAwait(false);
@@ -458,6 +462,26 @@ public sealed partial class Orchestrator
         var mode = (value ?? string.Empty).Trim().ToLowerInvariant();
         return AskVisibleChatModes.Contains(mode) ? mode : null;
     }
+    // Work the lead can add to: running, waiting for approval, or stopped at a checkpoint (paused, or a failed
+    // step). Without it the lead always suggested a new goal, which cannot start beside stopped work, and the
+    // Add to this work button never showed (owner, 18 December 2026).
+    public bool AskWorkInFlight(string? projectId)
+    {
+        if (string.IsNullOrEmpty(projectId)) return false;
+        var row = EntryRow(projectId);
+        if ((row["dispatch"] as JsonArray ?? []).OfType<JsonObject>().Any(part => Truthy(part["alive"]))) return true;
+        var megaId = Text(row["megaTaskId"]);
+        if (megaId.Length == 0) return false;
+        var mega = (Store["execution"]?["megaTasks"] as JsonArray ?? []).OfType<JsonObject>()
+            .FirstOrDefault(item => Text(item["id"]) == megaId && Text(item["projectId"]) == projectId);
+        return Text(mega?["status"]) switch
+        {
+            "RUNNING" or "READY_FOR_APPROVAL" or "PAUSED" => true,
+            "FAILED" => Text(mega!["currentCheckpointId"]).Length > 0,
+            _ => false
+        };
+    }
+
     static string AskChatModeLabel(string mode) => mode switch { "talk" => "Talk", _ => "Plan" };
 
     static readonly Regex AskSuggestedGoalRegex = new(@"^\s*\**Suggested next goal:\**\s*(.+)$",
@@ -530,6 +554,62 @@ public sealed partial class Orchestrator
             ["chatModes"] = Store["chatModes"]?.DeepClone() ?? new JsonObject(),
             ["savingModes"] = Store["savingModes"]?.DeepClone() ?? new JsonObject()
         };
+    }
+
+    // The project row the lead reads: the durable row plus the notebook's name, folder and GitHub link.
+    JsonObject? AskLeadRow(NotebookPlan plan, string projectId)
+    {
+        var project = (plan.Projects ?? []).FirstOrDefault(p => string.Equals(p.Id, projectId, StringComparison.Ordinal));
+        if (project is null) return null;
+        var row = EntryRow(project.Id).DeepClone() as JsonObject ?? new JsonObject();
+        row["id"] = project.Id;
+        row["name"] = project.Name;
+        row["folder"] = project.Folder;
+        row["github"] = string.IsNullOrEmpty(project.Github) ? null : project.Github;
+        if (string.IsNullOrEmpty(Text(row["status"]))) row["status"] = "idle";
+        row["savingMode"] = SavingModeOf(project.Id);
+        return row;
+    }
+
+    // engine/orchestrator.js ask: the briefing, recent chat and current request the lead reads in every turn.
+    public JsonObject AskLeadState(NotebookPlan plan, JsonObject? row, IReadOnlyList<TurnHistory> conversation,
+        string question, string? contextProjectId, string requestMode, JsonObject? goldModel, string? grillKind)
+    {
+        var projects = new JsonArray();
+        foreach (var project in plan.Projects ?? [])
+            if (AskLeadRow(plan, project.Id) is { } item) projects.Add((JsonNode)item);
+        var snapshot = new JsonObject
+        {
+            ["projects"] = projects,
+            ["execution"] = Store["execution"]?.DeepClone() ?? new JsonObject(),
+            ["plans"] = _plansLive.DeepClone(),
+            ["fleet"] = new JsonArray(RosterRows(Text(row?["id"]) is { Length: > 0 } rid ? rid : null).Select(m => (JsonNode)m.DeepClone()).ToArray())
+        };
+        var rowId = Text(row?["id"]) is { Length: > 0 } id ? id : null;
+        var packed = OrchestratorLeadQuestions.PackState(new OrchestratorLeadQuestions.Snapshot(snapshot),
+            row is null ? null : new OrchestratorLeadQuestions.Project(row), _state.StateFile);
+        var baseline = rowId is null ? null : Store["briefingBaselines"]?[rowId];
+        var compacted = Briefing.CompactState(packed, baseline);
+        var turns = new JsonArray(conversation.Select(turn => (JsonNode)new JsonObject
+        {
+            ["question"] = turn.Question,
+            ["answer"] = turn.Answer
+        }).ToArray());
+        var history = Briefing.RecentContext(turns);
+        compacted["history"] = history;
+        compacted["contextArchive"] = !string.IsNullOrEmpty(contextProjectId) ? null : _state.StateFile;
+        compacted["earlierTurns"] = Math.Max(0, conversation.Count - history.Count);
+        compacted["currentRequest"] = new JsonObject
+        {
+            ["projectId"] = rowId,
+            ["text"] = question,
+            ["taskId"] = null,
+            ["requestMode"] = requestMode,
+            ["goldModel"] = goldModel?.DeepClone(),
+            ["grillKind"] = grillKind
+        };
+        return OrchestratorLeadQuestions.AttachWorkPlanFile(
+            OrchestratorLeadQuestions.LinkedFolder(Text(row?["folder"])), compacted);
     }
 
     IReadOnlyList<TurnHistory> AskBuildConversationHistory(string? contextProjectId, string? chatSessionId)

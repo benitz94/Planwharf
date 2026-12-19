@@ -39,6 +39,7 @@ public sealed class OrchestratorAskTests
     {
         public string Dir { get; }
         public List<string> Projects { get; } = [];
+        public string? Github { get; set; }
         public FakeLeadAdapter? Lead { get; set; }
         public int Ticks { get; private set; }
         public Orchestrator Orchestra { get; }
@@ -77,7 +78,7 @@ public sealed class OrchestratorAskTests
             if (!string.IsNullOrEmpty(goldModelId)) Orchestra.Store["goldModelId"] = goldModelId;
         }
 
-        public NotebookPlan Plan() => new([.. Projects.Select(id => new NotebookProject(id, id, Dir,
+        public NotebookPlan Plan() => new([.. Projects.Select(id => new NotebookProject(id, id, Dir, Github: Github,
             Revisions: [new NotebookRevision("Build it", Id: "1")],
             Tasks: [new NotebookTask("job-" + id, "Isolated task", "Fixture", "idle", "1", 2)]))]);
 
@@ -122,6 +123,52 @@ public sealed class OrchestratorAskTests
         ["orchestratorEligible"] = true, ["workerEligible"] = true, ["reviewerEligible"] = true,
         ["roles"] = new JsonObject { ["orchestrator"] = true, ["worker"] = true, ["reviewer"] = true, ["supervisor"] = false }
     };
+
+    [Fact]
+    public async Task The_lead_is_told_that_work_stopped_by_a_failed_step_takes_additions()
+    {
+        // Owner, 18 December 2026: the chat always told the lead no work was running, so it suggested a new goal.
+        var lead = new FakeLeadAdapter();
+        lead.Replies.Enqueue(new OrchestratorLeadQuestions.LeadSpokenResponse(Answer: "idle"));
+        lead.Replies.Enqueue(new OrchestratorLeadQuestions.LeadSpokenResponse(Answer: "stopped"));
+        using var world = new Harness(["alpha"], lead);
+        await world.Orchestra.AskAsync("What next?", "alpha");
+
+        world.Orchestra.Store["execution"] = new JsonObject
+        {
+            ["megaTasks"] = new JsonArray(new JsonObject { ["id"] = "MT-1", ["projectId"] = "alpha", ["status"] = "FAILED", ["currentCheckpointId"] = "CP-1" })
+        };
+        world.Orchestra.EntryRow("alpha")["megaTaskId"] = "MT-1";
+        await world.Orchestra.AskAsync("Add a repair step.", "alpha");
+
+        Assert.False(lead.Received[0].WorkRunning);
+        Assert.True(lead.Received[1].WorkRunning);
+    }
+
+    [Fact]
+    public async Task The_lead_reads_the_recent_chat_the_project_briefing_and_its_GitHub_link_in_every_turn()
+    {
+        // Owner, 18 December 2026: the chat sent the lead an empty state, so it forgot the conversation and the project.
+        var lead = new FakeLeadAdapter();
+        lead.Replies.Enqueue(new OrchestratorLeadQuestions.LeadSpokenResponse(Answer: "Ollama is running."));
+        lead.Replies.Enqueue(new OrchestratorLeadQuestions.LeadSpokenResponse(Answer: "Starting it again."));
+        using var world = new Harness(["alpha"], lead) { Github = "https://github.com/owner/alpha" };
+        Directory.CreateDirectory(Path.Combine(world.Dir, ".planwharf"));
+        File.WriteAllText(Path.Combine(world.Dir, ".planwharf", "plan.md"), "Part 1: build the companion.");
+
+        await world.Orchestra.AskAsync("Is Ollama running?", "alpha");
+        await world.Orchestra.AskAsync("Then start again.", "alpha");
+
+        var second = lead.Received[1];
+        Assert.Equal("https://github.com/owner/alpha", second.Github);
+        var history = Assert.IsType<JsonArray>(second.State["history"]);
+        var turn = Assert.IsType<JsonObject>(Assert.Single(history));
+        Assert.Equal("Is Ollama running?", Text(turn["user"]));
+        Assert.Equal("Ollama is running.", Text(turn["orchestrator"]));
+        Assert.Equal("alpha", Text(second.State["focus"]?["id"]));
+        Assert.Equal("Then start again.", Text(second.State["currentRequest"]?["text"]));
+        Assert.Equal("Part 1: build the companion.", Text(second.State["workPlan"]));
+    }
 
     [Theory]
     [InlineData(true)]

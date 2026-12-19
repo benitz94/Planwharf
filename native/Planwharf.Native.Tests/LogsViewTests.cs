@@ -193,6 +193,18 @@ public class LogsViewTests
     }
 
     [Fact]
+    public void Copied_logs_start_with_the_project_they_belong_to()
+    {
+        // Owner, 18 December 2026: pasted logs did not say which project they came from.
+        var row = LogsView.ToRow(MakeEntry("e1", LogSourceKind.Engine, actor: "Engine",
+            ts: new DateTimeOffset(2026, 12, 18, 14, 53, 26, TimeSpan.Zero), message: "NOTE: Project autonomy stopped: CHECKS_UNMET"), TimeZoneInfo.Utc);
+
+        var text = LogsView.BuildCopyPayload([row], Array.Empty<string>(), out _, out _, "AI_COMPANION_3D");
+
+        Assert.StartsWith("Project: AI_COMPANION_3D\n\n[2026-12-18 14:53:26 UTC]", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task PlanwharfApi_LogsAsync_encodes_query_parses_result_and_redacts_errors()
     {
         var now = new DateTimeOffset(2026, 12, 16, 18, 30, 0, TimeSpan.Zero);

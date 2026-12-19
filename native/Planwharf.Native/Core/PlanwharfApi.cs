@@ -116,9 +116,21 @@ public sealed class PlanwharfApi
         await PostAsync("/api/place", new { version = await PlanVersionAsync(), project });
     }
 
-    // Takes a model out of this project's team: no role at all.
-    public Task<JsonNode?> BenchAsync(string projectId, string modelId) => SetRolesAsync(projectId, modelId,
-        new[] { "orchestrator", "worker", "verifier", "reviewer", "supervisor" }.ToDictionary(role => role, _ => false));
+    // Takes a model out of this project's team: no role at all, and it no longer takes over as lead.
+    public async Task<JsonNode?> BenchAsync(string projectId, string modelId)
+    {
+        await SetRolesAsync(projectId, modelId, new[] { "orchestrator", "worker", "verifier", "reviewer", "supervisor" }.ToDictionary(role => role, _ => false));
+        return await SetLeadAllowedAsync(projectId, modelId, false);
+    }
+
+    // The Lead button in Team: on gives the lead role and lets the model lead (so a lead-only model is on the team),
+    // off takes both away.
+    public async Task<JsonNode?> SetMayLeadAsync(string projectId, string modelId, bool on)
+    {
+        if (!on) await SetLeadAllowedAsync(projectId, modelId, false);
+        await SetRolesAsync(projectId, modelId, new Dictionary<string, bool> { ["orchestrator"] = on });
+        return on ? await SetLeadAllowedAsync(projectId, modelId, true) : null;
+    }
 
     // An AI tool signed in on this computer, on or off; off is never used.
     public Task<JsonNode?> SetProviderEnabledAsync(string providerId, bool enabled) => PostAsync("/api/catalog/settings", new { providerId, enabled });

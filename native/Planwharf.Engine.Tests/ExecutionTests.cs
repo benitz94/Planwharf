@@ -663,6 +663,20 @@ public sealed class ExecutionTests
     }
 
     [Fact]
+    public void A_step_may_write_the_evidence_folder_its_instructions_name()
+    {
+        string[] Scope(string detail, params string[] files) =>
+            ExecutionBridge.WithEvidence(new JsonArray(files.Select(f => (JsonNode?)JsonValue.Create(f)).ToArray()), detail).Select(n => Text(n)).ToArray();
+        Assert.Equal(new[] { "src/a.cs", "src/b.cs", "src/c.cs", "docs/images/job80a" },
+            Scope("Capture the screenshots at 1920x1080 and save them in docs/images/job80a.", "src/a.cs", "src/b.cs", "src/c.cs"));
+        Assert.Equal(new[] { "src/a.cs", "docs/design/new-look/sections/chat-after.png" },
+            Scope("Save `docs/design/new-look/sections/chat-after.png` (before and after).", "src/a.cs"));
+        // Already covered, outside the project, or a plain mention of code: nothing is added.
+        Assert.Equal(new[] { "docs/images" }, Scope("Save shots in docs/images/job80a/", "docs/images"));
+        Assert.Equal(new[] { "src/a.cs" }, Scope("Read ../other/shot.png and /tmp/x.png; change src/b.cs.", "src/a.cs"));
+    }
+
+    [Fact]
     public void A_failed_step_says_why_in_the_timeline()
     {
         var f = new CollectionFixture();
@@ -2051,6 +2065,25 @@ public sealed class ExecutionTests
         var entries = painted["checkOutcomes"]!["entries"]!.AsArray();
         Assert.Contains(entries, e => Text(e!["attemptId"]) == firstAttemptId && Text(e["outcome"]) == CheckOutcomes.DidNotRun);
         Assert.Contains(entries, e => Text(e!["attemptId"]) == secondAttemptId && Text(e["outcome"]) == CheckOutcomes.Passed);
+    }
+
+    [Fact]
+    public void An_addition_resumes_work_stopped_by_a_failed_step()
+    {
+        // Owner, 17 December 2026: Verify failed on old tests the step could not touch; Resume reran the same
+        // check and failed again. The lead's repair, added to the stopped work, must run and then Verify again.
+        var f = new CollectionFixture();
+        f.Mega["status"] = "FAILED";
+        var added = f.Bridge.AppendAddition(ProposalItem(), ProposalJob(), Text(f.Mega["id"]), new JsonObject
+        {
+            ["addition"] = "Update the stale assertions in `tests/WindowTests.cs`.",
+            ["modelId"] = "b"
+        });
+
+        Assert.True(added["ok"]!.GetValue<bool>());
+        Assert.Equal("RUNNING", Text(f.Mega["status"]));
+        var repair = f.Bridge.Data.SubTasks.OfType<JsonObject>().Single(s => Text(s["title"]).Contains("stale assertions", StringComparison.Ordinal));
+        Assert.Equal(new[] { "tests/WindowTests.cs" }, repair["scope"]!.AsArray().Select(Text));
     }
 
     [Fact]

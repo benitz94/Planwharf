@@ -627,10 +627,17 @@ public static partial class OrchestratorLeadQuestions
     static JsonObject AttachWorkPlan(LeadServices services, string? folder, JsonObject state)
     {
         if (services.AttachWorkPlan is not null) return services.AttachWorkPlan(folder, state);
+        return AttachWorkPlanFile(folder, state, services.FileSystem);
+    }
+
+    // The work plan file of a linked folder, added to a copy of the lead's state.
+    public static JsonObject AttachWorkPlanFile(string? folder, JsonObject state, IFileSystem? fs = null)
+    {
+        fs ??= new PhysicalFileSystem();
         var cloned = (JsonObject)state.DeepClone();
         if (string.IsNullOrEmpty(folder)) return cloned;
         string text;
-        try { text = services.FileSystem.ReadText(Path.Combine(folder, ".planwharf", "plan.md")); }
+        try { text = fs.ReadText(Path.Combine(folder, ".planwharf", "plan.md")); }
         catch { return cloned; }
         if (string.IsNullOrEmpty(text)) return cloned;
         cloned["workPlanPath"] = ".planwharf/plan.md";
@@ -698,6 +705,9 @@ public static partial class OrchestratorLeadQuestions
         var row = target.Data;
         var mega = Text(Field(row, "megaTask"), "status").ToUpperInvariant();
         if (mega is "RUNNING" or "READY_FOR_APPROVAL") return true;
+        // Stopped work (a failed step, Resume from checkpoint) still takes additions: the lead offers "Addition to
+        // this work" instead of a new goal that cannot start beside it (owner, 17 December 2026).
+        if (mega == "PAUSED" || (mega == "FAILED" && Text(row, "status") == "checkpointed")) return true;
         if (IsTrue(row["canStop"])) return true;
         if (Text(row, "status") is "watching" or "needs_approval") return true;
         return Array(row, "dispatch").Any(part => Truth(Field(part, "alive")));
@@ -1195,7 +1205,8 @@ public static partial class OrchestratorLeadQuestions
 
         // Finished work the lead sends back again and again is a loop (job 52 on 2026-11-28, job 53 on 2026-11-29: each
         // round finished, the review named more). After two finished works in a row judged not done, the crew stops
-        // and asks the owner in Decisions; the answer starts it again. As orchestrator.js.
+        // and asks the owner in Decisions; the answer starts it again. As orchestrator.js, but the lead's request is
+        // never cut: a 400-character cut ended it mid-word (owner, 18 December 2026: "no cut texts").
         var finished = !string.IsNullOrEmpty(request.EvalMegaTaskId)
             && (services.WorkFinished?.Invoke(request.ProjectId, request.EvalMegaTaskId!) ?? false);
         var rounds = finished ? (Field(nextSettings, "reviewRounds") is JsonValue rv && double.TryParse(rv.ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var r) ? (int)r : 0) + 1 : 0;
@@ -1206,7 +1217,7 @@ public static partial class OrchestratorLeadQuestions
             EmitEffect(services, effects, "review_loop", request.ProjectId, new JsonObject
             {
                 ["megaTaskId"] = request.EvalMegaTaskId,
-                ["text"] = $"The crew finished two works in a row and the lead sent each back as not done. It now asks: {(asks.Length > 400 ? asks[..400] : asks)} Accept the work as it is, or say what is really missing.",
+                ["text"] = $"The crew finished two works in a row and the lead sent each back as not done. It now asks: {asks.Trim()} Accept the work as it is, or say what is really missing.",
                 ["suggestion"] = "Accept the work as it is"
             });
             EmitEffect(services, effects, "note", request.ProjectId, new JsonObject

@@ -52,6 +52,23 @@ public class TeamServerTests
             await api.BenchAsync(id!, builder.Id);
             Assert.True(TeamViews.Team(await api.SnapshotAsync(readOnly: false, id)).Models.First(model => model.Id == builder.Id).Bench);
 
+            // Owner, 17 December 2026: a model kept only as lead stays on the team, and Lead brings a benched model back.
+            var solo = team.Models.First(model => model.CanLead && model.Available && model.Id != lead.Id && model.Id != builder.Id);
+            await api.SetRolesAsync(id!, solo.Id, new Dictionary<string, bool> { ["worker"] = false, ["verifier"] = false });
+            var soloNow = TeamViews.Team(await api.SnapshotAsync(readOnly: false, id)).Models.First(model => model.Id == solo.Id);
+            Assert.False(soloNow.Bench);
+            Assert.True(soloNow.LeadAllowed && soloNow.LeadRole);
+            await api.BenchAsync(id!, solo.Id);
+            soloNow = TeamViews.Team(await api.SnapshotAsync(readOnly: false, id)).Models.First(model => model.Id == solo.Id);
+            Assert.True(soloNow.Bench);
+            Assert.False(soloNow.LeadAllowed, "a benched model does not take over as lead");
+            await api.SetMayLeadAsync(id!, solo.Id, true);
+            soloNow = TeamViews.Team(await api.SnapshotAsync(readOnly: false, id)).Models.First(model => model.Id == solo.Id);
+            Assert.False(soloNow.Bench);
+            Assert.True(soloNow.LeadAllowed && soloNow.LeadRole && !soloNow.Build && !soloNow.Verify);
+            await api.SetMayLeadAsync(id!, solo.Id, false);
+            Assert.True(TeamViews.Team(await api.SnapshotAsync(readOnly: false, id)).Models.First(model => model.Id == solo.Id).Bench);
+
             // An AI tool off, then on again.
             var provider = team.Providers.First();
             await api.SetProviderEnabledAsync(provider.Id, false);

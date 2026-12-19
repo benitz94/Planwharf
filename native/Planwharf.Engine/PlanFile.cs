@@ -23,6 +23,30 @@ public sealed class ProcessPlanGit : IPlanGit
 {
     public PlanGitResult Run(string folder, IReadOnlyList<string> args, int timeoutMs = 20000) => RunExecutable("git", folder, args, timeoutMs);
     public PlanGitResult RunGh(string folder, IReadOnlyList<string> args, int timeoutMs = 20000) => RunExecutable("gh", folder, args, timeoutMs);
+    static readonly Lazy<IReadOnlyList<(string Key, string Value)>> CredentialSettings = new(ReadCredentialSettings);
+
+    // credential.* from the user's global git config, in order (an empty helper resets the list, as in git).
+    public static IReadOnlyList<(string Key, string Value)> ParseCredentialSettings(string configOutput) =>
+        configOutput.Split('\n').Select(line => line.TrimEnd('\r')).Where(line => line.StartsWith("credential.", StringComparison.OrdinalIgnoreCase))
+            .Select(line => { var space = line.IndexOf(' '); return space < 0 ? (line, "") : (line[..space], line[(space + 1)..]); }).ToList();
+
+    static IReadOnlyList<(string Key, string Value)> ReadCredentialSettings()
+    {
+        try
+        {
+            var info = new ProcessStartInfo("git") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+            foreach (var key in info.Environment.Keys.Where(key => key.StartsWith("GIT_", StringComparison.OrdinalIgnoreCase)).ToArray()) info.Environment.Remove(key);
+            foreach (var arg in new[] { "config", "--global", "--get-regexp", @"^credential\." }) info.ArgumentList.Add(arg);
+            using var process = Process.Start(info);
+            if (process is null) return [];
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            _ = process.StandardError.ReadToEndAsync();
+            if (!process.WaitForExit(5000)) { process.Kill(entireProcessTree: true); return []; }
+            return process.ExitCode == 0 ? ParseCredentialSettings(stdout.GetAwaiter().GetResult()) : [];
+        }
+        catch { return []; }
+    }
+
     static PlanGitResult RunExecutable(string executable, string folder, IReadOnlyList<string> args, int timeoutMs)
     {
         try
@@ -32,9 +56,20 @@ public sealed class ProcessPlanGit : IPlanGit
             info.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
             info.Environment["GIT_CONFIG_GLOBAL"] = OperatingSystem.IsWindows() ? "NUL" : "/dev/null";
             info.Environment["GIT_TERMINAL_PROMPT"] = "0";
-            info.Environment["GIT_CONFIG_COUNT"] = "1";
             info.Environment["GIT_CONFIG_KEY_0"] = "core.longpaths";
             info.Environment["GIT_CONFIG_VALUE_0"] = "true";
+            // The user's own sign-in for git (credential helpers such as "gh auth git-credential"), and nothing
+            // else of their global config: without it a private repository could not be fetched, and a split
+            // part refused to start as "offline" (owner, 18 December 2026).
+            var count = 1;
+            if (executable == "git")
+                foreach (var (key, value) in CredentialSettings.Value)
+                {
+                    info.Environment[$"GIT_CONFIG_KEY_{count}"] = key;
+                    info.Environment[$"GIT_CONFIG_VALUE_{count}"] = value;
+                    count++;
+                }
+            info.Environment["GIT_CONFIG_COUNT"] = count.ToString(System.Globalization.CultureInfo.InvariantCulture);
             foreach (var arg in args) info.ArgumentList.Add(arg);
             using var process = Process.Start(info);
             if (process is null) return new(false, Error: "git did not start");
@@ -288,7 +323,7 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
                 var prepared = Prepare(folder, new(Goal: GoalSplitting.PartGoal(part), Branch: part.Branch, WriteWorkPlan: false));
                 if (!prepared.Ok) return prepared;
                 if (!prepared.Git || prepared.Offline || prepared.Branch != part.Branch)
-                    return new(false, Reason: "The first part requires a branch from the refreshed remote base.");
+                    return new(false, Reason: "The first part requires a branch from the refreshed remote base." + (prepared.Chat is { Length: > 0 } said ? " " + said : ""));
                 var updated = ReplaceSection(original, "Goal", partGoal);
                 updated = ReplaceSection(updated, "Base", prepared.Base ?? "");
                 updated = ReplaceSection(updated, "Branch", part.Branch);
@@ -625,7 +660,9 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
             baseSha = head.Ok ? head.Stdout.Trim() : "";
             var shown = ShortSha(baseSha);
             baseText = $"Offline: the remote could not be read, so this work starts on the current commit {shown}.";
-            chat = $"The remote could not be read, so the crew starts on the current commit {shown}.";
+            // What git said, so the reason is never a guess.
+            var said = LogRedaction.Redact(FirstLine((fetched.Stderr ?? "").Trim()) is { Length: > 0 } line ? line : (fetched.Error ?? ""));
+            chat = $"The remote could not be read, so the crew starts on the current commit {shown}." + (said.Length > 0 ? $" Git said: {said}" : "");
         }
         else
         {
@@ -654,6 +691,8 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
         if (current.Length == 0) current = name;
         if (options.WriteWorkPlan) WritePlan(folder, new(goalText, baseText, current, options.Steps ?? []));
         if (setAside.Length > 0) chat = chat is null ? setAside : setAside + " " + chat;
-        return new(true, true, current, baseText, chat is not null, chat);
+        // Offline only when the remote could not be read: changes set aside alone also leave a chat line
+        // (owner, 17 December 2026: a split part refused to start after Planwharf set changes aside).
+        return new(true, true, current, baseText, !fetched.Ok, chat);
     }
 }

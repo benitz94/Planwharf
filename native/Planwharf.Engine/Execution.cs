@@ -300,7 +300,7 @@ public sealed partial class ExecutionBridge
                 ["dependencies"] = StringArray(dependencies), ["proposedProvider"] = model?["provider"]?.DeepClone(),
                 ["proposedCli"] = model?["cli"]?.DeepClone(), ["provider"] = null, ["cli"] = null };
             if (job["goldModel"] is JsonObject gold) sub["goldModel"] = gold.DeepClone();
-            if (part["scope"] is JsonArray { Count: > 0 } scope) sub["scope"] = CopyStrings(scope);
+            if (part["scope"] is JsonArray { Count: > 0 } scope) sub["scope"] = WithEvidence(CopyStrings(scope), Execution.Text(sub["detail"]));
             if (Execution.Truthy(part["size"])) sub["size"] = part["size"]?.DeepClone();
             subs.Add(sub);
         }
@@ -315,6 +315,26 @@ public sealed partial class ExecutionBridge
         Event(projectId, "MEGATASK_PROPOSED", $"{Execution.Text(mega["title"])}: {subs.Count} proposed slice(s).", new JsonObject { ["megaTaskId"] = id });
         Options.Persist();
         return mega;
+    }
+
+    static readonly Regex EvidencePath = new(@"(?<![\w./-])((?:docs/(?:images|design)/[\w./-]*[\w/])|(?:[\w-][\w./-]*\.(?:png|jpe?g|webp|gif)))(?![\w/-])",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    // A step told to save screenshots or other evidence may write where its own instructions say, even when the
+    // lead's file list for it left that folder out (owner, 17 December 2026: job 80a's screenshot step was told to
+    // save in docs/images/job80a, had a three-file scope, and stopped without saving them).
+    public static JsonArray WithEvidence(JsonArray scope, string detail)
+    {
+        static string Clean(string path) => path.Replace('\\', '/').Trim().TrimEnd('/', '.');
+        var have = scope.Select(Execution.Text).Select(Clean).Where(path => path.Length > 0).ToList();
+        foreach (Match match in EvidencePath.Matches(detail ?? ""))
+        {
+            var path = Clean(match.Groups[1].Value);
+            if (path.Length == 0 || path.StartsWith('/') || path.Contains("..", StringComparison.Ordinal)) continue;
+            if (have.Any(own => path == own || path.StartsWith(own + "/", StringComparison.Ordinal))) continue;
+            have.Add(path); scope.Add((JsonNode?)JsonValue.Create(path));
+        }
+        return scope;
     }
 
     IReadOnlyList<string> ProposalBlockers(JsonObject mega)
@@ -1034,7 +1054,7 @@ public sealed partial class ExecutionBridge
                 ["type"] = Execution.Truthy(part["type"]) ? part["type"]?.DeepClone() : JsonValue.Create(type),
                 ["dependencies"] = StringArray(dependencies), ["proposedProvider"] = model["provider"]?.DeepClone(),
                 ["proposedCli"] = model["cli"]?.DeepClone(), ["provider"] = null, ["cli"] = null };
-            if (part["scope"] is JsonArray { Count: > 0 } scope) sub["scope"] = CopyStrings(scope);
+            if (part["scope"] is JsonArray { Count: > 0 } scope) sub["scope"] = WithEvidence(CopyStrings(scope), Execution.Text(sub["detail"]));
             if (Execution.Truthy(part["size"])) sub["size"] = part["size"]?.DeepClone();
             subs.Add(sub);
         }
@@ -1492,6 +1512,9 @@ public sealed partial class ExecutionBridge
             ["checkpoint"] = Data.Checkpoints.OfType<JsonObject>().FirstOrDefault(c => Execution.Text(c["id"]) == Execution.Text(mega["currentCheckpointId"]))?.DeepClone(),
             ["notes"] = new JsonArray((item["home"]?["notes"] as JsonArray ?? []).OfType<JsonObject>().Where(n => Execution.Truthy(n["aiRelevant"])).Select(n => (JsonNode?)n.DeepClone()).ToArray()) };
         if (handoff["checkpoint"] is null) handoff.Remove("checkpoint");
+        // A step made before this rule, or resumed, gets its evidence folder at launch too.
+        if (sub["scope"] is JsonArray { Count: > 0 } planned)
+            WithEvidence(planned, Execution.Text(sub["detail"]) + "\n" + (job.ContainsKey("detail") ? job["detail"]?.ToString() ?? "" : ""));
         var scope = sub["scope"] is JsonArray { Count: > 0 } scopes
             ? $"\n\nYour scope: change only these files or folders, relative to {(worktree is null ? "the project folder" : "this worker folder")}: {string.Join(", ", scopes.Select(Execution.Text))}. {(worktree is null ? "Other workers are changing other files in this folder at the same time." : "Other workers have their own folders.")} A change outside your scope stops your part. Tests or checks that fail outside your scope are not yours to fix: if your own work is done and its tests pass, finish with status COMPLETE and list those failures in your summary under \"Outside my scope:\"; the part that wires the work together, or Verify, fixes them."
             : "";
@@ -2020,7 +2043,9 @@ public sealed partial class ExecutionBridge
             Data.SubTasks.Add((JsonNode)newSub);
         }
 
-        if (Execution.Text(mega["status"]) == "PAUSED")
+        // A failed step stops the work as FAILED at a checkpoint; an addition (the repair) resumes it like a pause
+        // (owner, 17 December 2026: Resume alone only reran the same failed check).
+        if (Execution.Text(mega["status"]) is "PAUSED" or "FAILED")
         {
             var latestCp = Data.Checkpoints.OfType<JsonObject>().Where(cp => JsonNode.DeepEquals(cp["megaTaskId"], mega["id"])).LastOrDefault();
             if (latestCp is not null) mega["currentCheckpointId"] = latestCp["id"]?.DeepClone();

@@ -284,7 +284,8 @@ public static class LogsView
         IReadOnlyList<LogEntryRow> visibleEntries,
         IReadOnlyCollection<string>? selectedIds,
         out int copiedCount,
-        out bool usedSelection)
+        out bool usedSelection,
+        string? projectName = null)
     {
         if (visibleEntries.Count == 0)
         {
@@ -301,7 +302,11 @@ public static class LogsView
         usedSelection = visibleSelected is { Count: > 0 };
         var chosen = Logs.SelectEntriesForCopy(rawEntries, usedSelection ? visibleSelected : null);
         copiedCount = chosen.Count;
-        return Logs.FormatCopyText(chosen, Strings.Culture);
+        var text = Logs.FormatCopyText(chosen, Strings.Culture);
+        // Pasted logs say which project they belong to (owner, 18 December 2026).
+        return string.IsNullOrWhiteSpace(projectName) || text.Length == 0
+            ? text
+            : Strings.Format("Project: {0}", projectName.Trim()) + "\n\n" + text;
     }
 
     public static string CopyButtonLabel(int visibleCount, int selectedCount)
