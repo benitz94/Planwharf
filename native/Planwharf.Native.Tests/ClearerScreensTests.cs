@@ -33,7 +33,7 @@ public class ClearerScreensTests
     }
 
     [Fact]
-    public void Repeated_events_are_joined_in_chat_views()
+    public void Repeated_crew_events_are_joined_in_chat_views()
     {
         var snapshot = JsonNode.Parse("""
         {
@@ -49,9 +49,10 @@ public class ClearerScreensTests
         """)!;
         var thread = ChatViews.Thread(snapshot, "p", _ => "");
         Assert.Single(thread);
-        var ev = Assert.IsType<EventItem>(thread[0]);
-        Assert.Equal(3, ev.Count);
-        Assert.Equal("Step done: Add the chart", ev.Text);
+        var group = Assert.IsType<CrewGroupItem>(thread[0]);
+        var entry = Assert.Single(group.Entries);
+        Assert.Equal(3, entry.Count);
+        Assert.Equal("Step done: Add the chart", entry.Text);
     }
 
     [Fact]
@@ -182,7 +183,7 @@ public class ClearerScreensTests
     }
 
     [Fact]
-    public void Repeated_events_join_only_when_they_are_neighbours_of_the_same_kind()
+    public void Repeated_crew_events_keep_neighbour_and_kind_boundaries()
     {
         var snapshot = JsonNode.Parse("""
         {
@@ -203,14 +204,15 @@ public class ClearerScreensTests
         }
         """)!;
         var thread = ChatViews.Thread(snapshot, "p", _ => "");
-        // Heartbeats, other projects and empty text are dropped and do not split a run.
-        // A visible different event does.
-        Assert.Equal(5, thread.Count);
-        Assert.Equal(("Step done: Add the chart", 1), (Assert.IsType<EventItem>(thread[0]).Text, Assert.IsType<EventItem>(thread[0]).Count));
-        Assert.Equal("start", Assert.IsType<EventItem>(thread[1]).Kind);
-        Assert.Equal(("Step done: Add the chart", 1), (Assert.IsType<EventItem>(thread[2]).Text, Assert.IsType<EventItem>(thread[2]).Count));
-        Assert.Equal(("bad", "Build stopped."), (Assert.IsType<EventItem>(thread[3]).Kind, Assert.IsType<EventItem>(thread[3]).Text));
-        Assert.Equal(("Step done: Add the chart", 2), (Assert.IsType<EventItem>(thread[4]).Text, Assert.IsType<EventItem>(thread[4]).Count));
+        // Heartbeats, other projects and empty text are dropped. Crew records remain in one
+        // collapsible group, while different neighbouring entries retain separate counts.
+        var group = Assert.IsType<CrewGroupItem>(Assert.Single(thread));
+        Assert.Equal(5, group.Entries.Count);
+        Assert.Equal(("Step done: Add the chart", 1), (group.Entries[0].Text, group.Entries[0].Count));
+        Assert.Equal("start", group.Entries[1].Kind);
+        Assert.Equal(("Step done: Add the chart", 1), (group.Entries[2].Text, group.Entries[2].Count));
+        Assert.Equal(("bad", "Build stopped."), (group.Entries[3].Kind, group.Entries[3].Text));
+        Assert.Equal(("Step done: Add the chart", 2), (group.Entries[4].Text, group.Entries[4].Count));
     }
 
     [Fact]
@@ -230,11 +232,11 @@ public class ClearerScreensTests
         };
         var thread = ChatViews.Thread(snapshot, "p", _ => "");
         Assert.Single(thread);
-        var ev = Assert.IsType<EventItem>(thread[0]);
-        Assert.Equal(2, ev.Count);
-        Assert.Equal(DateTimeOffset.MinValue, ev.At);
-        // The whole text is kept; the chat shows a short line with "more" for the rest.
-        Assert.EndsWith(new string('x', 300), ev.Text);
+        var group = Assert.IsType<CrewGroupItem>(thread[0]);
+        var entry = Assert.Single(group.Entries);
+        Assert.Equal(2, entry.Count);
+        Assert.Equal(DateTimeOffset.MinValue, entry.At);
+        Assert.EndsWith(new string('x', 300), entry.Text);
     }
 
     [Fact]
@@ -587,7 +589,10 @@ public class ClearerScreensTests
             timeline.Add(JsonNode.Parse("""{ "projectId": "weather", "type": "SUBTASK_COMPLETED", "createdAt": "2026-11-11T16:00:00Z", "summary": "Implement the whole job.: Finished Implement the whole job. Extra notes that make this event long enough to hide behind more." }""")!);
             window.Show(working);
             window.UpdateLayout();
-            Assert.NotNull(ButtonNamed(window, "more"));
+            var group = Assert.Single(ChatCrewTests.Groups(window));
+            ChatCrewTests.Click(group);
+            Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(), text => text.Text == "Implement the whole job.: Finished Implement the whole job. Extra notes that make this event long enough to hide behind more.");
+            Assert.Null(ButtonNamed(window, "more"));
 
             var folds = window.GetVisualDescendants().Where(c => c.GetType().Name == "FoldBox").ToList();
             var instructions = folds.FirstOrDefault(fold =>
@@ -622,14 +627,14 @@ public class ClearerScreensTests
         var snapshot = new JsonObject { ["asks"] = new JsonArray(), ["execution"] = new JsonObject { ["timeline"] = timeline } };
         var thread = ChatViews.Thread(snapshot, "p", _ => "");
         Assert.Single(thread);
-        Assert.Equal(60, Assert.IsType<EventItem>(thread[0]).Count);
+        Assert.Equal(60, Assert.Single(Assert.IsType<CrewGroupItem>(thread[0]).Entries).Count);
 
         var copies = new IReadOnlyList<ThreadItem>[16];
         Parallel.For(0, copies.Length, i => copies[i] = ChatViews.Thread(snapshot, "p", _ => ""));
         Assert.All(copies, copy =>
         {
             Assert.Single(copy);
-            Assert.Equal(60, Assert.IsType<EventItem>(copy[0]).Count);
+            Assert.Equal(60, Assert.Single(Assert.IsType<CrewGroupItem>(copy[0]).Entries).Count);
         });
     }
 

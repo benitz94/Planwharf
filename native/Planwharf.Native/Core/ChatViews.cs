@@ -9,6 +9,8 @@ public sealed record ProjectStatusView(string Text, string Kind);
 public abstract record ThreadItem(DateTimeOffset At);
 public sealed record AskItem(DateTimeOffset At, string Question, string Answer, string Who, string Elapsed, bool Failed, string Thinking, string ToolRequest) : ThreadItem(At) { public string ModelId { get; init; } = ""; }
 public sealed record EventItem(DateTimeOffset At, string Kind, string Text, int Count = 1) : ThreadItem(At);
+public sealed record CrewActivityEntry(DateTimeOffset At, string EventId, string EventType, string Kind, string Speaker, string Provider, string Text, int Count = 1);
+public sealed record CrewGroupItem(DateTimeOffset At, string GroupKey, IReadOnlyList<CrewActivityEntry> Entries) : ThreadItem(At);
 public enum CommandKind { None, StopNow, StopIn, OpenPanel, Bench }
 public sealed record LocalCommand(CommandKind Kind, int Minutes = 0, string Panel = "", string Model = "");
 
@@ -94,6 +96,76 @@ public static class ChatViews
     static readonly Regex Shown = new("QUOTA_STOPPED|LEAD_SWITCHED|PLAN_REVISION|MEGATASK_(PROPOSED|APPROVED|ASSIGNED|COMPLETED|FAILED|STOPPED|BLOCKED)|SUBTASK_(STARTED|COMPLETED|FAILED|BLOCKED|REASSIGNED)|CHECKPOINT|GOAL|AUTONOMY");
     static readonly Regex News = new("QUOTA_STOPPED|LEAD_SWITCHED|SUBTASK_(COMPLETED|FAILED|BLOCKED)|MEGATASK_(PROPOSED|COMPLETED|FAILED|BLOCKED|STOPPED)|GOAL|AUTONOMY");
 
+    static IEnumerable<JsonObject> Rows(JsonNode? node) => (node as JsonArray ?? []).OfType<JsonObject>();
+    static bool CrewEventType(string type) => type is "SUBTASK_STARTED" or "SUBTASK_COMPLETED" or "SUBTASK_FAILED" or "SUBTASK_BLOCKED" or "SUBTASK_REASSIGNED";
+    sealed record CrewEvent(CrewActivityEntry Entry, int TimelineIndex, int Segment) : ThreadItem(Entry.At);
+
+    static string ProviderName(string provider, JsonNode snapshot) => provider switch
+    {
+        "codex" or "openai" or "chatgpt" => "ChatGPT",
+        "claude" or "anthropic" or "claude code" => "Claude",
+        "antigravity" or "gemini" or "google" => "Gemini",
+        "grok" or "xai" => "Grok",
+        _ => S(Rows(snapshot["providers"]).FirstOrDefault(p => S(p["id"]).Trim().ToLowerInvariant() == provider)?["label"])
+    };
+
+    // Only saved result/attempt links describe a historical actor. Assignments describe today's crew.
+    static (string Speaker, string Provider) CrewActor(JsonNode snapshot, string projectId, JsonObject e, Func<string, string> modelLabel)
+    {
+        var reference = e["reference"] as JsonObject;
+        var megaId = S(reference?["megaTaskId"]);
+        var subId = S(reference?["subTaskId"]);
+        var megas = Rows(snapshot["execution"]?["megaTasks"]).ToArray();
+        if (megaId.Length > 0 && megas.Any(m => S(m["id"]) == megaId && S(m["projectId"]) is { Length: > 0 } owner && owner != projectId))
+            return (Strings.T("Crew member"), "");
+        var projectMegaIds = megas.Where(m => S(m["projectId"]) == projectId).Select(m => S(m["id"])).ToHashSet(StringComparer.Ordinal);
+        bool InScope(JsonObject record)
+        {
+            var linkedMega = S(record["megaTaskId"]);
+            var linkedSub = S(record["subTaskId"]);
+            return (S(record["projectId"]) is not { Length: > 0 } p || p == projectId)
+                && (megaId.Length == 0 || linkedMega.Length == 0 || megaId == linkedMega)
+                && (subId.Length == 0 || linkedSub.Length == 0 || subId == linkedSub)
+                && (linkedMega.Length == 0 || projectMegaIds.Count == 0 || projectMegaIds.Contains(linkedMega))
+                && !megas.Any(m => S(m["id"]) == linkedMega && S(m["projectId"]) is { Length: > 0 } owner && owner != projectId);
+        }
+        var results = Rows(snapshot["execution"]?["results"]).Where(InScope).ToArray();
+        var resultId = S(reference?["resultId"]);
+        var attemptId = S(reference?["attemptId"]);
+        var linked = resultId.Length > 0 ? results.Where(r => S(r["resultId"]) == resultId).ToArray() : [];
+        if (linked.Length == 0 && attemptId.Length > 0)
+            linked = results.Where(r => S(r["attemptId"]) == attemptId).ToArray();
+        var dispatch = false;
+        if (linked.Length == 0 && attemptId.Length > 0)
+        {
+            linked = Rows(snapshot["projects"]).Where(p => S(p["id"]) == projectId)
+                .SelectMany(p => Rows(p["dispatch"])).Where(d => S(d["attemptId"]) == attemptId && InScope(d)).ToArray();
+            dispatch = true;
+        }
+        (string Model, string Provider, string Label) Identity(JsonObject record)
+        {
+            var id = S(record[dispatch ? "modelId" : "assignedModelId"]);
+            var provider = S(record["provider"]);
+            if (provider.Length == 0 && id.Length > 0)
+            {
+                var model = Rows(snapshot["models"]).FirstOrDefault(m => S(m["id"]) == id);
+                provider = S(model?["providerId"]);
+                if (provider.Length == 0) provider = S(model?["provider"]);
+            }
+            return (id, provider.Trim().ToLowerInvariant(), dispatch ? S(record["label"]) : "");
+        }
+        var identities = linked.Select(Identity).Distinct().ToArray();
+        if (identities.Length > 1) return (Strings.T("Crew member"), "");
+        var actor = identities.Length == 1 ? identities[0] : (Model: "", Provider: S(reference?["provider"]).Trim().ToLowerInvariant(), Label: "");
+        var providerName = actor.Provider.Length > 0 ? ProviderName(actor.Provider, snapshot) : "";
+        // Keep unknown providers neutral; never infer a provider from a model ID or summary prose.
+        var providerId = providerName.Length > 0 || actor.Provider == "api" ? actor.Provider : "";
+        var label = actor.Model.Length > 0 ? modelLabel(actor.Model) : "";
+        var speaker = label.Length > 0 ? label : actor.Model.Length > 0 ? actor.Model : actor.Label.Length > 0 ? actor.Label
+            : providerName.Length > 0 ? providerName : Strings.T("Crew member");
+        return (speaker, providerId);
+    }
+
     // Plain words: no internal states, no repeated titles, no long verify prefix.
     public static (string Kind, string Text) Event(string type, string summary)
     {
@@ -123,23 +195,69 @@ public static class ChatViews
             items.Add(new AskItem(T(S(ask["at"])), S(ask["question"]), S(ask["answer"]), who, ms is { } m ? Strings.Format("{0} s", Math.Max(1, Math.Round(m / 1000))) : "",
                 ask["diagnostic"] is JsonObject, S(ask["thinking"]) is var thinking && thinking.Length > 4000 ? thinking[^4000..] : thinking, S(ask["toolRequest"])) { ModelId = S(ask["orchestratorId"]) });
         }
-        var rawEvents = new List<EventItem>();
-        foreach (var e in (snapshot["execution"]?["timeline"] as JsonArray ?? []).OfType<JsonObject>().Where(e => S(e["projectId"]) == projectId && Shown.IsMatch(S(e["type"]))).TakeLast(60))
+        var events = new List<ThreadItem>();
+        var segment = 0;
+        // Keep original indices: dropping an older event from the window must not rename an ID-less anchor.
+        var timeline = (snapshot["execution"]?["timeline"] as JsonArray ?? []).Select((node, index) => (Event: node as JsonObject, Index: index))
+            .Where(item => item.Event != null && S(item.Event["projectId"]) == projectId && Shown.IsMatch(S(item.Event["type"])))
+            .Select(item => (Event: item.Event!, item.Index)).TakeLast(60);
+        foreach (var (e, index) in timeline)
         {
-            var (kind, text) = Event(S(e["type"]), S(e["summary"]));
-            if (text.Length > 0)
-                rawEvents.Add(new EventItem(T(S(e["createdAt"])), kind, text));
-        }
-        var events = new List<EventItem>();
-        foreach (var ev in rawEvents)
-        {
-            if (events.Count > 0 && events[^1].Kind == ev.Kind && events[^1].Text == ev.Text)
-                events[^1] = events[^1] with { Count = events[^1].Count + 1, At = ev.At };
+            var type = S(e["type"]);
+            var (kind, text) = Event(type, S(e["summary"]));
+            if (!CrewEventType(type)) segment++;
+            if (text.Length == 0) continue;
+            var at = T(S(e["createdAt"]));
+            if (CrewEventType(type))
+            {
+                var (speaker, provider) = CrewActor(snapshot, projectId, e, modelLabel);
+                events.Add(new CrewEvent(new CrewActivityEntry(at, S(e["id"]), type, kind, speaker, provider, text), index, segment));
+            }
+            // Preserve the existing collapse of consecutive operational notices.
+            else if (events.LastOrDefault() is EventItem previous && previous.Kind == kind && previous.Text == text)
+                events[^1] = previous with { Count = previous.Count + 1, At = at };
             else
-                events.Add(ev);
+                events.Add(new EventItem(at, kind, text));
         }
         items.AddRange(events);
-        return items.OrderBy(item => item.At).ToList();
+        var row = Rows(snapshot["projects"]).FirstOrDefault(p => S(p["id"]) == projectId);
+        var megas = Rows(snapshot["execution"]?["megaTasks"]).Where(m => S(m["projectId"]) == projectId);
+        if (row?["megaTask"] is JsonObject mega) megas = megas.Prepend(mega);
+        var finished = megas.Where(m => S(m["status"]) == "COMPLETE").Select(m => T(S(m["completedAt"])))
+            .Where(at => at != DateTimeOffset.MinValue).ToArray();
+        var thread = new List<ThreadItem>();
+        var entries = new List<CrewActivityEntry>();
+        string groupKey = "";
+        CrewEvent? last = null;
+        void Flush()
+        {
+            if (entries.Count > 0) thread.Add(new CrewGroupItem(entries[0].At, groupKey, entries.ToArray()));
+            entries.Clear();
+            last = null;
+        }
+        // Stable ordering puts asks first at equal timestamps, then preserves recorded timeline order.
+        // Invalid timestamps sort at MinValue; repeated records count as recorded occurrences, not new dialogue.
+        foreach (var item in items.OrderBy(item => item.At))
+        {
+            if (item is not CrewEvent crew)
+            {
+                Flush();
+                thread.Add(item);
+                continue;
+            }
+            if (last != null && (last.Segment != crew.Segment || finished.Any(at => last.At <= at && crew.At > at))) Flush();
+            if (entries.Count == 0)
+                groupKey = crew.Entry.EventId.Length > 0 ? $"crew:{projectId}:{crew.Entry.EventId}"
+                    : $"crew:{projectId}:{crew.At.ToUnixTimeMilliseconds()}:{crew.Entry.EventType}:{crew.TimelineIndex}";
+            var entry = crew.Entry;
+            if (entries.LastOrDefault() is { } previous && (previous.Kind, previous.Speaker, previous.Provider, previous.Text) == (entry.Kind, entry.Speaker, entry.Provider, entry.Text))
+                entries[^1] = previous with { Count = previous.Count + 1, At = entry.At };
+            else
+                entries.Add(entry);
+            last = crew;
+        }
+        Flush();
+        return thread;
     }
 
     // The time of the latest news on a project: finished or failed steps, proposals, goals, replies.

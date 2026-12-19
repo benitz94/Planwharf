@@ -184,7 +184,7 @@ public class ChatBoxTests
         window.Show();
         window.Show(SampleState.Working());
         var box = Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(window).OfType<Avalonia.Controls.TextBox>()
-            .First(item => (item.Watermark ?? "").StartsWith("Tell the lead"));
+            .First(item => item.Watermark == "Write to the lead…");
         box.Focus();
         window.KeyTextInput("Fix two bugs:\n1. the first\n2. the second");
         Assert.Equal("Fix two bugs:\n1. the first\n2. the second", box.Text?.Replace("\r\n", "\n"));
@@ -203,7 +203,7 @@ public class ChatBoxTests
             .FirstOrDefault(button => Avalonia.Controls.ToolTip.GetTip(button) is string tip && tip.StartsWith("Put this message in the box"));
         Assert.NotNull(again);
         again!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
-        var box = Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(window).OfType<Avalonia.Controls.TextBox>().First(item => (item.Watermark ?? "").StartsWith("Tell the lead"));
+        var box = Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(window).OfType<Avalonia.Controls.TextBox>().First(item => item.Watermark == "Write to the lead…");
         Assert.False(string.IsNullOrWhiteSpace(box.Text));
     }
 }
