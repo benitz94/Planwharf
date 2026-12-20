@@ -1666,8 +1666,10 @@ public static partial class LogsReader
             ?? Str(obj["message"])
             ?? (obj["item"] as JsonObject is { } genItem ? Str(genItem["text"]) : null)
             ?? Str(At(obj["result"], "error"))
-            ?? Str(obj["result"])
-            ?? (rowType ?? evName ?? "stream event");
+            ?? Str(obj["result"]);
+        // A row with no text of its own (Claude's stream_event deltas, system, user, rate_limit_event) said only its
+        // type, hundreds of times a minute, and buried the tool calls in copied logs (owner, 20 December 2026).
+        if (string.IsNullOrWhiteSpace(summaryMsg)) return null;
         return new LogEntry(
             Id: $"wrk-stream-{meta.AttemptId}-{lineNumber}",
             Source: LogSourceKind.Worker,

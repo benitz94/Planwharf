@@ -156,6 +156,47 @@ public sealed class LogsReaderTests : IDisposable
     }
 
     [Fact]
+    public void Stream_rows_with_no_text_are_left_out_of_the_logs()
+    {
+        // Owner, 20 December 2026: copied logs were hundreds of bare "stream_event" lines around the tool calls.
+        var log = Path.Combine(_attemptsDir, "logs", "attempt-1.log");
+        var tool = new JsonObject
+        {
+            ["type"] = "assistant",
+            ["timestamp"] = "2026-12-16T18:25:03.000Z",
+            ["message"] = new JsonObject
+            {
+                ["content"] = new JsonArray(new JsonObject { ["type"] = "tool_use", ["name"] = "Bash", ["input"] = new JsonObject { ["command"] = "npm test" } })
+            }
+        };
+        File.WriteAllText(log, string.Join("\n",
+            new JsonObject { ["type"] = "system", ["timestamp"] = "2026-12-16T18:25:00.000Z" }.ToJsonString(),
+            new JsonObject { ["type"] = "stream_event", ["timestamp"] = "2026-12-16T18:25:01.000Z", ["event"] = new JsonObject { ["type"] = "content_block_delta" } }.ToJsonString(),
+            new JsonObject { ["type"] = "stream_event", ["timestamp"] = "2026-12-16T18:25:02.000Z", ["event"] = new JsonObject { ["type"] = "message_stop" } }.ToJsonString(),
+            tool.ToJsonString(),
+            new JsonObject { ["type"] = "rate_limit_event", ["timestamp"] = "2026-12-16T18:25:04.000Z" }.ToJsonString()) + "\n", Utf8);
+        File.WriteAllText(Path.Combine(_attemptsDir, "attempts.json"), new JsonObject
+        {
+            ["attempts"] = new JsonArray(new JsonObject { ["id"] = "attempt-1", ["projectId"] = "alpha", ["megaTaskId"] = "MT-1", ["subTaskId"] = "MT-1-ST-01", ["modelId"] = "opus" })
+        }.ToJsonString(), Utf8);
+        var store = new JsonObject
+        {
+            ["execution"] = new JsonObject
+            {
+                ["megaTasks"] = new JsonArray(new JsonObject { ["id"] = "MT-1", ["projectId"] = "alpha" }),
+                ["subTasks"] = new JsonArray(new JsonObject { ["id"] = "MT-1-ST-01", ["megaTaskId"] = "MT-1", ["attemptIds"] = new JsonArray("attempt-1") })
+            }
+        };
+
+        var result = LogsReader.Read(new LogsQuery("alpha", 30, null, BaseNowUtc), new LogsSourceContext(_dataDir, _attemptsDir, CreatePlan(), store));
+
+        Assert.Null(result.Error);
+        Assert.Contains(result.Entries, e => e.Command == "npm test");
+        Assert.DoesNotContain(result.Entries, e => e.Message.EndsWith("stream_event", StringComparison.Ordinal)
+            || e.Message.EndsWith("system", StringComparison.Ordinal) || e.Message.EndsWith("rate_limit_event", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Reads_worker_attempts_streams_exits_retries_and_check_outcomes_preserving_provenance()
     {
         var attempt1Log = Path.Combine(_attemptsDir, "logs", "attempt-1.log");
