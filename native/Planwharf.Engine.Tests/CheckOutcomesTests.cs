@@ -39,6 +39,29 @@ public class CheckOutcomesTests
         Assert.Equal(expected, CheckOutcomes.Aggregate([ran])["outcome"]!.GetValue<string>());
     }
 
+    [Fact]
+    public void Plain_text_around_a_ran_command_is_not_an_unnamed_check()
+    {
+        // Owner, 20 December 2026: a Codex worker's notes and diff became 30 "(unnamed check)" entries and CHECKS_UNMET.
+        var tail = string.Join("\n",
+            "codex",
+            "I will update the window.",
+            "file update",
+            "-        Title = \"old\";",
+            "+        Title = \"new\";",
+            "exec",
+            "/bin/bash -lc 'npm test' in /home/me/project",
+            " succeeded in 44ms:",
+            "ok 1 - window",
+            "",
+            "codex",
+            "Done.");
+        var entries = CheckOutcomes.ExtractCommands(ActivityEvidence.TechnicalEvidence(tail, new JsonObject { ["adapter"] = "codex" }));
+        var ran = Assert.Single(entries.OfType<JsonObject>());
+        Assert.Equal("npm test", ran["command"]!.GetValue<string>());
+        Assert.Null(CheckOutcomes.FormatUnmetSummary(CheckOutcomes.Aggregate(entries.OfType<JsonObject>())));
+    }
+
     [Theory]
     [InlineData("/bin/bash -lc 'npm test'", "npm test")]
     [InlineData("bash -lc 'echo '\\''hi'\\'''", "echo 'hi'")]
@@ -212,7 +235,7 @@ public class CheckOutcomesTests
         Assert.Equal(original, technical.ToJsonString());
         Assert.Equal("observed", commands[0]!["provenance"]!.GetValue<string>());
         Assert.Equal("reported", commands[1]!["provenance"]!.GetValue<string>());
-        Assert.Equal("reported", commands[2]!["provenance"]!.GetValue<string>());
+        Assert.Equal(2, commands.Count); // the trailing "COMPLETE. PASSED." text is not a check next to real commands
         Assert.Equal(CheckOutcomes.Unknown, CheckOutcomes.Aggregate(commands.OfType<JsonObject>())["outcome"]!.GetValue<string>());
     }
 

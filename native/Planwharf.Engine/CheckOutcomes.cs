@@ -93,9 +93,15 @@ public static class CheckOutcomes
     public static JsonArray ExtractCommands(JsonObject technicalEvidence, JsonObject? context = null)
     {
         var commands = new JsonArray();
-        foreach (var entry in (technicalEvidence["entries"] as JsonArray ?? []).OfType<JsonObject>())
+        var all = (technicalEvidence["entries"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+        // Plain text between commands (a worker's notes, a diff) is not a check: each block became an
+        // "(unnamed check)" that never ran and stopped the crew with CHECKS_UNMET (owner, 20 December 2026).
+        // With no command at all, the text stays as reported evidence so a bare "PASSED" can never pass.
+        var ranCommands = all.Any(entry => !string.IsNullOrWhiteSpace(Text(entry["command"])));
+        foreach (var entry in all)
         {
             if (string.IsNullOrWhiteSpace(Text(entry["command"])) && string.IsNullOrWhiteSpace(Text(entry["output"]))) continue;
+            if (ranCommands && Text(entry["protocol"]) == "plain" && string.IsNullOrWhiteSpace(Text(entry["command"]))) continue;
             var raw = (JsonObject)entry.DeepClone();
             // A stream event's tool/state flags cannot replace its missing command exit code.
             if (!Integer(raw["exitCode"]).HasValue) raw["provenance"] = Reported;
