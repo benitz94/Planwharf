@@ -18,9 +18,9 @@ numbers below.
 
 | | Now | At the end |
 |---|---|---|
-| Engine | C# only, since job 56 (#281) | C# only; the old JavaScript engine is removed in job 90 |
+| Engine | C# only, since job 56 (#281) | C# only; the old JavaScript engine is removed in job 91 |
 | Engine modules in C# | **71 of 75** | 75 |
-| Phases done | **0 to 7** | 0 to 8 (phase 8 is job 90) |
+| Phases done | **0 to 7** | 0 to 8 (phase 8 is job 91) |
 | Tests (16 December 2026) | engine 4107, app 744, fake AI programs 64 | |
 
 The phases: 0 foundations, 1 test bench, 2 modules with no dependencies, 3 first level, 4 processes and
@@ -45,7 +45,7 @@ Ported so far: `account-folders`, `activity`, `activity-events`, `activity-evide
 
 The crews so far use models from Anthropic, OpenAI, Google and xAI.
 
-- **Job 80a** (local implementation; independent verification pending): Changed the English and Italian composer prompt and added compact, collapsible groups for recorded crew activity with historical speaker attribution, provider colours and localized counts. [Job 80 sheet](../native/porting/jobs/80-look-chat.md); [80a integration validation](../native/porting/jobs/80a-validation.md); synthetic screenshots in `docs/images/job80a/`. The parent job 80 remains in progress: 80b brings inline decision controls, 80c the goal sidebar, and 80d Talk/Factory navigation and explicit start. Job 81 retains the Factory assembly-line redesign. *Review:* Local integration results and remaining failures are recorded in the validation file; independent verification has not yet passed.
+- **Job 80a** (local implementation; independent verification pending): Changed the English and Italian composer prompt and added compact, collapsible groups for recorded crew activity with historical speaker attribution, provider colours and localized counts. [Job 80 sheet](../native/porting/jobs/80-look-chat.md); [80a integration validation](../native/porting/jobs/80a-validation.md); synthetic screenshots in `docs/images/job80a/`. The parent job 80 remains in progress: 80b brings inline decision controls, 80c the goal sidebar, and 80d Talk/Factory navigation and explicit start. Job 82 retains the Factory assembly-line redesign. *Review:* Local integration results and remaining failures are recorded in the validation file; independent verification has not yet passed.
 - **Job 79** (#341): Native C# **Logs** panel (`Engine`, `Workers`, `Lead`) with `10` / `30` / `60`-minute ranges, complete observed commands and separate `Command exit` vs `Provider exit` badges, secret redaction before truncation (`LogRedaction`), `GET /api/logs` (`EngineRoutes.Logs`), non-mutating `.receipts.jsonl` stream capture, and **Copy** selection semantics (`LogsView`, `MainWindow.Logs`). Registered all 41 English `Strings.cs` keys and resolved independent review Findings 2–4 (programmatic `projectId` reassignment reload/reset, clean empty results on uninitialized directories, quoted standalone `Bearer` redaction) and `pr-patch` whitespace. [Sheet](../native/porting/jobs/79-logs-view.md); [independent review](../native/porting/jobs/79-independent-review.md); [validation](../native/porting/jobs/79-validation.md); 1920x1080 screenshots in `docs/images/job79/`. *Review:* Merged in #341. Earlier local validation independently passed on Linux (`Planwharf.Engine` and `Planwharf.Native` build 0 warnings/errors; `Planwharf.Engine.Tests` 4,107/4,107; `Planwharf.Native.Tests` 744/744; `Planwharf.FakeCli.Tests` 64/64; `ci.cjs` syntax, patch, and JS test checks). Native AOT publish and owner manual desktop check were not run in that validation.
 - **Job 78d** (#339): The chat's welcome, start, work and thread-decision cards use the shared section style, with the same words, controls and behaviour. Before and after screenshots are in `docs/design/new-look/sections/`; checks in [78d validation](../native/porting/jobs/78d-validation.md).
 - **Job 77b** (#326): Look.Section now wraps the Phone block of native Settings: same title, explanation, controls and behaviour as before, no feature change. Before and after screenshots are in `docs/design/new-look/sections/` (`phone-before.png`, `phone-after.png`). [Sheet](../native/porting/jobs/77b-phone-section-style.md)
@@ -58,7 +58,7 @@ The crews so far use models from Anthropic, OpenAI, Google and xAI.
 - **Job 77a** (#314): The Phone section lost the local model; Telegram questions go to the project's lead.
 - **Job 77** (#315): Telegram setup that works first time: three numbered steps and one Save and check connection button.
 - **Job 72** (#290): Commit works on a new computer with no git name or email set up.
-- **Job 60** (#291): Fix in the background made to work end to end (later replaced by the Repairs section, job 89).
+- **Job 60** (#291): Fix in the background made to work end to end (later replaced by the Repairs section, job 90).
 - **Job 59** (#286): The app adds itself to the system app list; releases build only the three main platforms.
 - **Job 58** (#284): Telegram shows the Build and Verify lines again on the C# engine.
 - **Job 57** (#285): The Files panel keeps the first letter of each path, and Commit is under the Files list too.
