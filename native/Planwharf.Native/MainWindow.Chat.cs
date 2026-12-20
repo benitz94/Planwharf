@@ -232,8 +232,14 @@ public sealed partial class MainWindow
             await RefreshAsync(readOnly: true);
         });
         liveTimer.Start();
+        // A refused message goes back in the box and its reason stays on the hint line: the redraw used to
+        // replace the reason at once, so a message the engine refused just vanished (owner, 20 December 2026).
         try { await api.AskAsync(id, text, session); }
-        catch (Exception error) { hint.Text = error.Message; hint.Foreground = Palette.Danger; }
+        catch (Exception error)
+        {
+            if (projectId == id && string.IsNullOrEmpty(input.Text)) { input.Text = text; input.CaretIndex = text.Length; }
+            ShowActionError(error.Message);
+        }
         finally { pendingByProject.Remove(id); threadSig = listSig = null; await RefreshAsync(readOnly: false); }
     }
 
