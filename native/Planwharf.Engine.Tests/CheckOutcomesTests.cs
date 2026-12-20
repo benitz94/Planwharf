@@ -13,6 +13,39 @@ public class CheckOutcomesTests
         ["status"] = status, ["attemptId"] = attempt
     };
 
+    // Owner's log, 20 December 2026: a Codex worker writes plain output, not JSON.
+    [Theory]
+    [InlineData(" succeeded in 44ms:", 0, CheckOutcomes.Passed)]
+    [InlineData(" exited 1 in 120ms:", 1, CheckOutcomes.Failed)]
+    public void A_codex_worker_plain_command_reports_its_exit_code_as_observed(string status, int code, string expected)
+    {
+        const string command = "PATH=\"$HOME/.nvm/versions/node/v22.24.0/bin:$PATH\" node --test test/grounding.test.ts";
+        var tail = string.Join("\n",
+            "codex",
+            "I will run the tests.",
+            "exec",
+            "/bin/bash -lc '" + command + "' in /home/me/project/packages/brain",
+            status,
+            "TAP version 13",
+            "ok 1 - grounding",
+            "",
+            "codex",
+            "Done.");
+        var entries = CheckOutcomes.ExtractCommands(ActivityEvidence.TechnicalEvidence(tail, new JsonObject { ["adapter"] = "codex" }));
+        var ran = Assert.Single(entries.OfType<JsonObject>(), entry => entry["exitCode"] is not null);
+        Assert.Equal("observed", ran["provenance"]!.GetValue<string>());
+        Assert.Equal(code, ran["exitCode"]!.GetValue<int>());
+        Assert.Equal(command, ran["command"]!.GetValue<string>());
+        Assert.Equal(expected, CheckOutcomes.Aggregate([ran])["outcome"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData("/bin/bash -lc 'npm test'", "npm test")]
+    [InlineData("bash -lc 'echo '\\''hi'\\'''", "echo 'hi'")]
+    [InlineData("npm test", "npm test")]
+    public void A_shell_wrapper_is_removed_from_a_ran_command(string ran, string command) =>
+        Assert.Equal(command, ActivityEvidence.UnwrapShell(ran));
+
     [Theory]
     [InlineData(0, CheckOutcomes.Passed)]
     [InlineData(127, CheckOutcomes.DidNotRun)]
