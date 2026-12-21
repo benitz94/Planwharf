@@ -12,6 +12,8 @@ public static class PhoneVoice
         ["en"] = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["done"] = "Done \u2705",
+            ["verified"] = "Verify complete \ud83d\udd0e",
+            ["checks_unmet"] = "Final check not passed \u23f9",
             ["failed"] = "Failed \u274c",
             ["needs_owner"] = "Needs your attention \ud83d\udd14",
             ["stopped"] = "Stopped \u23f9",
@@ -28,6 +30,8 @@ public static class PhoneVoice
         ["it"] = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["done"] = "Fatto \u2705",
+            ["verified"] = "Verifica completa \ud83d\udd0e",
+            ["checks_unmet"] = "Controllo finale non passato \u23f9",
             ["failed"] = "Non riuscito \u274c",
             ["needs_owner"] = "Serve il tuo intervento \ud83d\udd14",
             ["stopped"] = "Fermo \u23f9",
@@ -48,6 +52,9 @@ public static class PhoneVoice
         ["en"] = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["done"] = "The work is finished.",
+            ["verified"] = "The check of the work is complete. Planwharf is now running its final check.",
+            ["checks_unmet"] = "Planwharf's final check did not pass, so the crew stopped. Open Planwharf to see which checks.",
+            ["final_check_passed"] = "Planwharf's final check passed.",
             ["failed"] = "The work did not succeed. The crew has stopped.",
             ["needs_owner"] = "The crew is waiting for you.",
             ["stopped"] = "The crew is paused.",
@@ -64,6 +71,9 @@ public static class PhoneVoice
         ["it"] = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["done"] = "Il lavoro \u00e8 finito.",
+            ["verified"] = "Il controllo del lavoro \u00e8 completo. Ora Planwharf fa il controllo finale.",
+            ["checks_unmet"] = "Il controllo finale di Planwharf non \u00e8 passato e l'equipaggio si \u00e8 fermato. Apri Planwharf per vedere quali controlli.",
+            ["final_check_passed"] = "Il controllo finale di Planwharf \u00e8 passato.",
             ["failed"] = "Il lavoro non \u00e8 riuscito. L'equipaggio si \u00e8 fermato.",
             ["needs_owner"] = "L'equipaggio aspetta te.",
             ["stopped"] = "L'equipaggio \u00e8 in pausa.",

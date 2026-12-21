@@ -47,6 +47,24 @@ public static class Phone
             "waiting_on_you" => "needs_owner", "blocked_no_worker" or "blocked_no_folder" => "blocked", _ => null
         };
     }
+    // With autonomy on, "complete" only means every step and the Verify finished: Planwharf's own final check of the
+    // required commands comes after, and can stop the crew or send it back (owner, 21 December 2026). "Done" waits for
+    // GOAL_REACHED; CHECKS_UNMET says the final check did not pass.
+    public static string? FinalCheckAlert(string? statusAlert, string? current, JsonObject? autonomy, string? previousReason)
+    {
+        var reason = S(autonomy?["stopReason"]);
+        if (statusAlert == "done" && autonomy is not null)
+            return reason switch
+            {
+                "GOAL_REACHED" => "done",
+                "CHECKS_UNMET" => "checks_unmet",
+                "" when B(autonomy["enabled"]) => "verified",
+                _ => "done"
+            };
+        if (statusAlert is null && current == "complete" && reason != S(previousReason))
+            return reason switch { "GOAL_REACHED" => "done", "CHECKS_UNMET" => "checks_unmet", _ => null };
+        return statusAlert;
+    }
     public static JsonObject? RunningStep(JsonNode? project, string? trackedSubTaskId = null)
     {
         var live = Items(project?["dispatch"]).Where(p => S(p["recordedSubTaskStatus"]) == "RUNNING" || B(p["alive"])).ToList();
@@ -107,7 +125,7 @@ public static class Phone
         var m = R(S(mode).Trim().ToLowerInvariant().Replace('_', '-'), @"\s+", " ");
         return m switch { "safe" or "sicura" or "sicuro" => lang == "it" ? "Sicura" : "Safe", "ultra-safe" or "ultra safe" or "ultrasafe" or "ultra sicura" or "ultra sicuro" => lang == "it" ? "Ultra sicura" : "Ultra safe", _ => lang == "it" ? "Normale" : "Normal" };
     }
-    internal static readonly HashSet<string> AlertTypes = ["done", "failed", "needs_owner", "stopped", "started", "resumed", "blocked", "verify", "handover", "switched", "lead", "restarted", "updated"];
+    internal static readonly HashSet<string> AlertTypes = ["done", "verified", "checks_unmet", "failed", "needs_owner", "stopped", "started", "resumed", "blocked", "verify", "handover", "switched", "lead", "restarted", "updated"];
     public static string FormatAlertMessage(JsonObject input)
     {
         var lang = PhoneVoice.LanguageOrDefault(S(input["language"])); var it = lang == "it"; var type = S(input["type"]);
@@ -186,6 +204,14 @@ public static class Phone
         "🔁 Same step, fresh start.",
         "🦜 The crew is trying again."
       ],
+      "verified": [
+        "🔎 The work passed inspection.",
+        "🦜 Planwharf is doing its final check before we call it done."
+      ],
+      "checks_unmet": [
+        "⚓ The final check did not pass.",
+        "🦜 The crew stopped. Open Planwharf to see which checks, Captain."
+      ],
       "updated": [
         "🧭 News from the deck.",
         "🦜 I'll keep you posted, Captain!"
@@ -247,6 +273,14 @@ public static class Phone
       "restarted": [
         "🔁 Stesso passo, nuova partenza.",
         "🦜 La ciurma riprova."
+      ],
+      "verified": [
+        "🔎 Il lavoro ha passato l'ispezione.",
+        "🦜 Planwharf fa il controllo finale prima di dire che è fatto."
+      ],
+      "checks_unmet": [
+        "⚓ Il controllo finale non è passato.",
+        "🦜 La ciurma si è fermata. Apri Planwharf per vedere quali controlli, Capitano."
       ],
       "updated": [
         "🧭 Notizie dal ponte.",
@@ -734,6 +768,7 @@ public sealed class PhoneNotifier
 
     private readonly Dictionary<string, string> _projectStates = new(StringComparer.Ordinal);
     private readonly Dictionary<string, JsonObject?> _stepStates = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _stopReasons = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Dictionary<string, string>> _crewBefore = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (string Key, string Text)> _splitAlerts = new(StringComparer.Ordinal);
     private readonly Func<string, string, string, Task<string?>>? _askCrew;
@@ -1021,6 +1056,10 @@ public sealed class PhoneNotifier
             var curr = Phone.S(p["status"]);
             _projectStates.TryGetValue(id, out var prev);
             _projectStates[id] = curr;
+            var autonomy = p["autonomy"] as JsonObject;
+            var stopReason = Phone.S(autonomy?["stopReason"]);
+            var hadReason = _stopReasons.TryGetValue(id, out var prevReason);
+            _stopReasons[id] = stopReason;
 
             var chainAlert = p["goalSplit"]?["chainAlert"] as JsonObject;
             var splitKey = Phone.S(chainAlert?["key"]);
@@ -1071,7 +1110,7 @@ public sealed class PhoneNotifier
             }
 
             var leadChanged = crew != null && Phone.B(crew["leadFrom"]);
-            var alertType = Phone.AlertForStatus(prev, curr)
+            var alertType = Phone.FinalCheckAlert(Phone.AlertForStatus(prev, curr), curr, autonomy, hadReason ? prevReason : stopReason)
                 ?? (curr == "watching" ? Phone.AlertForStep(prevStep, step) : null)
                 ?? (leadChanged ? "lead" : null);
 
@@ -1100,6 +1139,7 @@ public sealed class PhoneNotifier
                 firstDec = inboxDecs.FirstOrDefault(d => Phone.S(d?["projectId"]) == id);
 
             var detail = alertType == "restarted" ? "The same step started again."
+                : alertType == "done" && stopReason == "GOAL_REACHED" ? PhoneVoice.PlainAlert(PhoneVoice.LanguageOrDefault(Phone.S(Phone.LoadPhoneSettings(_storeDir, _random)["language"])), "final_check_passed")
                 : (alertType == "needs_owner" && Phone.B(firstDec?["text"]) ? Phone.S(firstDec?["text"]) : "");
 
             var alertObj = new JsonObject

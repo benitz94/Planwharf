@@ -960,6 +960,63 @@ public sealed class PhoneTests
         Assert.Contains("The crew for \"Harbor Project\" has been stopped.", sentMessages[0]);
     }
 
+    [Theory]
+    [InlineData("GOAL_REACHED", "Done ✅", "Planwharf's final check passed.")]
+    [InlineData("CHECKS_UNMET", "Final check not passed ⏹", "The final check did not pass.")]
+    public async Task With_autonomy_done_waits_for_Planwharfs_final_check(string reason, string label, string text)
+    {
+        // Owner, 21 December 2026: the phone said the work was finished while Planwharf was still running its final
+        // check, which then sent the crew back.
+        using var store = new TempStore();
+        Phone.SavePhoneSettings(store.Path, new JsonObject
+        {
+            ["telegram"] = new JsonObject { ["enabled"] = true, ["pairedChatId"] = "owner-chat" }
+        }, newToken: "fake-token");
+        var sent = new List<string>();
+        Task<HttpResponseMessage> FakeHttp(HttpRequestMessage req, CancellationToken ct)
+        {
+            var body = req.Content?.ReadAsStringAsync(ct).GetAwaiter().GetResult() ?? "";
+            if (req.RequestUri!.AbsolutePath.Contains("sendMessage")) sent.Add(JsonNode.Parse(body)!["text"]!.GetValue<string>());
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"ok":true,"result":{}}""", System.Text.Encoding.UTF8, "application/json")
+            });
+        }
+        var project = new JsonObject
+        {
+            ["id"] = "proj-alpha", ["name"] = "Alpha", ["status"] = "watching", ["goal"] = "Build engine", ["leadLabel"] = "Lead A",
+            ["autonomy"] = new JsonObject { ["enabled"] = true, ["stopReason"] = null },
+            ["subTasks"] = new JsonArray { new JsonObject { ["id"] = "s1", ["title"] = "Build core", ["assignedModelId"] = "m1", ["status"] = "RUNNING" } }
+        };
+        var snapshot = new JsonObject { ["projects"] = new JsonArray { project }, ["models"] = new JsonArray { new JsonObject { ["id"] = "m1", ["label"] = "Model 1" } } };
+        var notifier = Phone.CreatePhoneNotifier(new PhoneNotifierOptions
+        {
+            StoreDir = store.Path,
+            Fetch = FakeHttp,
+            GetSnapshot = () => Task.FromResult<JsonObject?>(snapshot.DeepClone().AsObject())
+        });
+        await notifier.CheckTransitionsAsync();
+        await notifier.CheckTransitionsAsync();
+        Assert.Empty(sent);
+
+        project["status"] = "complete";
+        await notifier.CheckTransitionsAsync();
+        var verified = Assert.Single(sent);
+        Assert.Contains("Verify complete", verified);
+        Assert.DoesNotContain("Done ✅", verified);
+
+        sent.Clear();
+        project["autonomy"]!["stopReason"] = reason;
+        await notifier.CheckTransitionsAsync();
+        var final = Assert.Single(sent);
+        Assert.Contains(label, final);
+        Assert.Contains(text, final);
+
+        sent.Clear();
+        await notifier.CheckTransitionsAsync();
+        Assert.Empty(sent);
+    }
+
     [Fact]
     public async Task Transitions_deduplication_and_lead_change_with_arrow()
     {

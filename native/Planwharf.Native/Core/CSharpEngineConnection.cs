@@ -468,6 +468,9 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
                     if (storedRow["goalSplit"] is JsonObject goalSplit)
                         row["goalSplit"] = goalSplit.DeepClone();
                 }
+                // The phone tells "Verify complete" from "Done" by Planwharf's final check (autonomy's stop reason).
+                if (snap.Projects[i].Id is { Length: > 0 } autonomyProject && store?["autonomy"]?[autonomyProject] is JsonObject autonomy)
+                    row["autonomy"] = new JsonObject { ["enabled"] = autonomy["enabled"]?.DeepClone(), ["stopReason"] = autonomy["stopReason"]?.DeepClone() };
             }
         }
         return json;
