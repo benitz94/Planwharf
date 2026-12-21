@@ -732,7 +732,7 @@ public sealed class OrchestratorReviewLoopAnswerTests
                 ["breaks"] = true, ["at"] = "2026-01-01T00:00:00.000Z", ["answer"] = "",
                 ["text"] = "Loop.", ["suggestion"] = "Accept the work as it is"
             });
-            Assert.True(rootRowUnmet.AnswerDecision("a", "review-loop-MT-row", "Accept the work as it is")["ok"]!.GetValue<bool>());
+            Assert.True(rootRowUnmet.AnswerDecision("a", "review-loop-MT-row", "yes")["ok"]!.GetValue<bool>());
             Assert.Equal("CHECKS_UNMET", Text(rootRowUnmet.Store["autonomy"]!["a"]!["stopReason"]));
 
             // 2) Observed passing checks allow GOAL_REACHED.
@@ -752,7 +752,7 @@ public sealed class OrchestratorReviewLoopAnswerTests
                 ["breaks"] = true, ["at"] = "2026-01-01T00:00:00.000Z", ["answer"] = "",
                 ["text"] = "Loop.", ["suggestion"] = "Accept the work as it is"
             });
-            Assert.True(rootPassed.AnswerDecision("a", "review-loop-MT-pass", "Accept the work as it is")["ok"]!.GetValue<bool>());
+            Assert.True(rootPassed.AnswerDecision("a", "review-loop-MT-pass", "yes")["ok"]!.GetValue<bool>());
             Assert.Equal("GOAL_REACHED", Text(rootPassed.Store["autonomy"]!["a"]!["stopReason"]));
 
             // 3) Zero required checks (doc-only) allow GOAL_REACHED.
