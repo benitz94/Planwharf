@@ -22,7 +22,7 @@ internal static class ComparisonFixture
         return app;
     }
 
-    public static string CreateApp(string root)
+    public static string CreateApp(string root, bool readAccounts = false)
     {
         var source = ServerHost.FindAppFolder(AppContext.BaseDirectory)!;
         var app = Path.Combine(root, "fixture-app");
@@ -31,8 +31,10 @@ internal static class ComparisonFixture
         var serverModule = JsonSerializer.Serialize(Path.Combine(source, "server.cjs"));
         var repositoryModule = JsonSerializer.Serialize(Path.Combine(source, "engine", "repository.cjs"));
         var workspaceModule = JsonSerializer.Serialize(Path.Combine(source, "engine", "project-workspace.cjs"));
+        var accountsModule = JsonSerializer.Serialize(Path.Combine(source, "engine", "provider-accounts.cjs"));
         File.WriteAllText(Path.Combine(app, "planwharf.cjs"), "const { createServer, writePlan } = require(" + serverModule + ");\n"
-            + "const repository = require(" + repositoryModule + ");\nconst { gitEnvironment } = require(" + workspaceModule + ");\n" + """
+            + "const repository = require(" + repositoryModule + ");\nconst { gitEnvironment } = require(" + workspaceModule + ");\n"
+            + "const readAccount = " + (readAccounts ? "() => require(" + accountsModule + ").unknownAccount()" : "undefined") + ";\n" + """
             const fs = require('node:fs');
             const path = require('node:path');
             const planFile = process.env.PLANWHARF_PLAN;
@@ -46,7 +48,7 @@ internal static class ComparisonFixture
               throw Error('fixture offline');
             };
             const server = createServer({
-              planFile, providers: require('./models.json').providers, monitorIntervalMs: 3600000,
+              planFile, readAccount, providers: require('./models.json').providers, monitorIntervalMs: 3600000,
               readRepository: repository.createRepositoryInspector({ execute: (command, args) => {
                 if (command === 'gh') return Promise.resolve({ ok: false, stdout: '', error: 'fixture offline' });
                 return new Promise(resolve => require('node:child_process').execFile(command, args,
