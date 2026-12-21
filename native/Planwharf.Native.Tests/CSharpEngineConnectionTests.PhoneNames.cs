@@ -121,6 +121,18 @@ public sealed partial class CSharpEngineConnectionTests
     }
 
     [Fact]
+    public void Phone_snapshot_carries_the_autonomy_stop_reason_for_the_final_check()
+    {
+        var snap = new OrchestratorStateSnapshot { Projects = [new ProjectSnapshot { Id = "p1" }, new ProjectSnapshot { Id = "p2" }] };
+        var store = new JsonObject { ["autonomy"] = new JsonObject { ["p1"] = new JsonObject { ["enabled"] = true, ["stopReason"] = "CHECKS_UNMET", ["nudgeTimes"] = new JsonArray() } } };
+
+        var json = CSharpEngineConnection.PhoneSnapshot(snap, store)!;
+
+        Assert.Equal("""{"enabled":true,"stopReason":"CHECKS_UNMET"}""", json["projects"]![0]!["autonomy"]!.ToJsonString());
+        Assert.Null(json["projects"]![1]!["autonomy"]);
+    }
+
+    [Fact]
     public void Phone_snapshot_without_a_roster_keeps_the_stored_names()
     {
         var snap = new OrchestratorStateSnapshot
