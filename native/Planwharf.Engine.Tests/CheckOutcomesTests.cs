@@ -40,6 +40,26 @@ public class CheckOutcomesTests
     }
 
     [Fact]
+    public void Saved_plain_text_entries_beside_a_ran_command_are_dropped_on_recompute()
+    {
+        // Owner's job 80b, 21 December 2026: 30 plain-text blocks saved before the extraction fix still blocked the crew.
+        JsonObject Plain(string attempt) => new() { ["attemptId"] = attempt, ["protocol"] = "plain", ["provenance"] = "reported", ["output"] = "-        Title = " };
+        var stored = new JsonObject
+        {
+            ["entries"] = new JsonArray(
+                CheckOutcomes.Classify(Plain("attempt-224")),
+                CheckOutcomes.Classify(new JsonObject { ["attemptId"] = "attempt-224", ["command"] = "npm test", ["exitCode"] = 0, ["provenance"] = "observed" }))
+        };
+        var recomputed = CheckOutcomes.Recompute(stored);
+        Assert.Null(CheckOutcomes.FormatUnmetSummary(recomputed));
+        Assert.Single(recomputed["entries"]!.AsArray());
+
+        // With no command in that attempt, the text stays and still cannot pass.
+        var onlyText = CheckOutcomes.Recompute(new JsonObject { ["entries"] = new JsonArray(CheckOutcomes.Classify(Plain("attempt-9"))) });
+        Assert.NotNull(CheckOutcomes.FormatUnmetSummary(onlyText));
+    }
+
+    [Fact]
     public void Plain_text_around_a_ran_command_is_not_an_unnamed_check()
     {
         // Owner, 20 December 2026: a Codex worker's notes and diff became 30 "(unnamed check)" entries and CHECKS_UNMET.
