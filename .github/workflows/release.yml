@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # One release per version, with the native app for Windows, Linux and Apple silicon Macs. It stays a draft
+  # One release per version, with the native app for Windows and Linux. It stays a draft
   # until the builds are attached. The Electron app, the web ZIP, the ARM PCs and Intel Macs are no longer built
   # (owner, 10 December 2026): each extra build was one more way for a release to stall.
   release:
@@ -69,9 +69,8 @@ jobs:
             echo "|---|---|"
             echo "| Windows 10 / 11 (64-bit) | [Planwharf-native-win-x64-$next.zip]($base/Planwharf-native-win-x64-$next.zip) |"
             echo "| Linux (64-bit) | [Planwharf-native-linux-x64-$next.zip]($base/Planwharf-native-linux-x64-$next.zip) |"
-            echo "| macOS, Apple silicon | [Planwharf-native-osx-arm64-$next.zip]($base/Planwharf-native-osx-arm64-$next.zip) |"
             echo
-            echo "Not code-signed yet: on Windows choose More info > Run anyway; on macOS, if it is blocked, open System Settings > Privacy & Security and choose Open Anyway."
+            echo "Not code-signed yet: on Windows choose More info > Run anyway."
             echo
             gh api -X POST "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$next" -f target_commitish="$GITHUB_SHA" --jq .body
           } > "$RUNNER_TEMP/notes.md"
@@ -89,8 +88,7 @@ jobs:
             rid: win-x64
           - os: ubuntu-latest
             rid: linux-x64
-          - os: macos-latest
-            rid: osx-arm64
+          # No macOS build: its runner queue kept cancelling jobs and failing releases (owner, 21 December 2026).
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

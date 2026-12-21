@@ -4,7 +4,7 @@
 
 <p align="center"><img src="docs/images/planwharf-flow.svg" width="900" alt="What Planwharf does after you press Let the crew do it: a safe start on a new branch, the lead splits the work, the crew builds the parts in parallel while a quota watch hands a step to another model when one runs low, the parts are joined, another model verifies and flags what needs you, and the lead checks whether the goal is reached before the work is finished and you push it."></p>
 
-Planwharf is a free app for Linux, macOS and Windows. You tell a lead model what you want built, in plain words. A crew of AI models builds it, a second model checks the work and fixes what fails, and you follow everything in the chat. You can stop it at any time.
+Planwharf is a free app for Linux and Windows. You tell a lead model what you want built, in plain words. A crew of AI models builds it, a second model checks the work and fixes what fails, and you follow everything in the chat. You can stop it at any time.
 
 - **You are the captain.** You set the goal and choose the team.
 - **One model builds, another checks.** The checker can come from another company, so mistakes are less likely to slip through.
@@ -76,7 +76,7 @@ On the phone, a Telegram bot keeps you posted, in the voice of a ship's crew ([m
 
 | Kind | Windows | Linux | macOS | Needs Node.js | Status |
 |---|---|---|---|---|---|
-| **Native app** (recommended) | ✅ `Planwharf-native-win-x64-vX.Y.Z.zip` | ✅ `…-linux-x64-…zip` | ✅ Apple silicon | No: its engine is written in C# and runs inside the app | **In development** |
+| **Native app** (recommended) | ✅ `Planwharf-native-win-x64-vX.Y.Z.zip` | ✅ `…-linux-x64-…zip` | no | No: its engine is written in C# and runs inside the app | **In development** |
 | **Desktop app** (Electron) | ✅ `Planwharf-Setup-X.Y.Z.exe` | ✅ `.AppImage` or `.deb` | not yet | No, included | No longer published (last: v0.2.244) |
 | **Web app** (portable ZIP) | ✅ | ✅ | ✅ | Yes, 18 or newer | No longer published (last: v0.2.244) |
 
@@ -84,11 +84,11 @@ With any kind you also need at least one AI coding tool, installed and signed in
 
 ### Native app
 
-A native window instead of a web page, much lighter than the desktop app, with everything the desktop app does: chat with the lead, the crew at work, Team, Progress, Usage, Files, Settings, commit and push. Download the zip for your system from the [latest release](https://github.com/benitz94/Planwharf/releases/latest), extract it and open `Planwharf` (`Planwharf.exe` on Windows). From its first start it is in your app list (Linux) or Start menu (Windows), so you open it like any other app. ARM PCs and Intel Macs have no build.
+A native window instead of a web page, much lighter than the desktop app, with everything the desktop app does: chat with the lead, the crew at work, Team, Progress, Usage, Files, Settings, commit and push. Download the zip for your system from the [latest release](https://github.com/benitz94/Planwharf/releases/latest), extract it and open `Planwharf` (`Planwharf.exe` on Windows). From its first start it is in your app list (Linux) or Start menu (Windows), so you open it like any other app. ARM PCs and Macs have no build.
 
 - **What is native:** the window and the engine. The engine was ported from Node.js to C# ([the plan](native/porting/PLAN.md)) and runs inside the app, so the zip contains no Node.js.
 - To update, press **Settings → Updates → Update now**: the app downloads the new zip, checks it and restarts itself (a copy without that button: download the new zip once).
-- It is not code-signed yet: on Windows choose **More info > Run anyway**; on macOS, if it is blocked, open **System Settings > Privacy & Security** and choose **Open Anyway**.
+- It is not code-signed yet: on Windows choose **More info > Run anyway**.
 - It uses the same projects as the desktop app: close one before you open the other.
 
 More in [native/README.md](native/README.md).
