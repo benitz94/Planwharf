@@ -902,7 +902,9 @@ public sealed partial class Orchestrator
         Store["autonomy"] = autonomy;
         // Accepting work the lead kept sending back ends it: the goal is reached as the owner says,
         // unless derived required checks for the MegaTask/row are unmet.
-        if (Text(decision["id"]).StartsWith("review-loop-", StringComparison.Ordinal) && Text(decision["answer"]) == Text(decision["suggestion"]))
+        if (Text(decision["id"]).StartsWith("review-loop-", StringComparison.Ordinal) &&
+            // The app's Yes button sends "yes", under "Suggestion: Accept the work as it is".
+            (Text(decision["answer"]) == Text(decision["suggestion"]) || Text(decision["answer"]).Equals("yes", StringComparison.OrdinalIgnoreCase)))
         {
             var megaId = Text(decision["megaTaskId"]);
             var outcomes = AutonomyMegaCheckOutcomes(projectId, string.IsNullOrEmpty(megaId) ? null : megaId);
