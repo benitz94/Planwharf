@@ -120,6 +120,13 @@ public static class CheckOutcomes
     public static JsonObject Aggregate(IEnumerable<JsonObject> evidence)
     {
         var entries = evidence.Select(Classify).ToList();
+        // Records saved before plain text was dropped at extraction still hold those blocks as "(unnamed check)"
+        // entries (owner's job 80b, 21 December 2026): drop them wherever the same attempt ran a real command.
+        var attemptsWithCommands = entries.Where(entry => !string.IsNullOrWhiteSpace(Text(entry["command"])))
+            .Select(entry => Text(entry["attemptId"]) ?? "").ToHashSet(StringComparer.Ordinal);
+        entries.RemoveAll(entry => string.IsNullOrWhiteSpace(Text(entry["command"])) &&
+            Text(entry["rawEvidence"]?["protocol"]) == "plain" &&
+            attemptsWithCommands.Contains(Text(entry["attemptId"]) ?? ""));
         var supersededSynthetic = SupersededSyntheticAttempts(entries);
         var commands = new JsonArray();
         var groups = entries.Select((entry, index) => (Entry: entry, Index: index))

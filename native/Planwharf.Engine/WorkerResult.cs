@@ -76,7 +76,9 @@ public static class WorkerResult
             return "Planwharf structured result contract:\nFinish by returning this object as your structured final output, with these exact identity fields. Do not write a result file; Planwharf saves it and records the time:\n" + json + "\n" + tail;
         // Antigravity stopped writing the result file after its CLI changed (owner, attempts 214 to 230, December 2026);
         // its final answer is read as the fallback, like Claude's.
-        var answerCopy = StructuredFinal.String(StructuredFinal.Field(opts["model"], "adapter")) == "antigravity"
+        // Saved models often name only the provider (owner's attempt-231 had no adapter field), as AdapterFor allows.
+        var adapterId = StructuredFinal.String(StructuredFinal.Field(opts["model"], "adapter")) ?? StructuredFinal.String(StructuredFinal.Field(opts["model"], "provider"));
+        var answerCopy = adapterId == "antigravity"
             ? " Also end your final answer with the same object in a ```json block."
             : "";
         return "Planwharf structured result contract:\nWrite one UTF-8 JSON object to " + Text(opts, "structuredResultPath") + ". If a write_result tool is provided, submit the JSON through that tool instead of writing the result with write_file." + answerCopy + " Use these exact identity fields:\n" + json + "\n" + tail + " Keep the text execution evidence separate.";

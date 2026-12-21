@@ -189,6 +189,8 @@ public sealed class WorkerResultTests : IDisposable
         Assert.DoesNotContain("```json", contract);
         opts["model"] = new JsonObject { ["adapter"] = "antigravity" };
         Assert.Contains("Also end your final answer with the same object in a ```json block.", WorkerResult.ResultContract(opts));
+        opts["model"] = new JsonObject { ["provider"] = "antigravity" };
+        Assert.Contains("Also end your final answer with the same object in a ```json block.", WorkerResult.ResultContract(opts));
         opts["model"] = new JsonObject { ["adapter"] = "claude" };
         contract = WorkerResult.ResultContract(opts);
         Assert.Contains("Do not write a result file; Planwharf saves it and records the time:", contract);
