@@ -74,7 +74,12 @@ public static class WorkerResult
         const string tail = "Use one status from the listed choices. Record only observed work and tests. No tests means an empty array. Exit 0 alone is not completion. For research, include reportPath (the absolute report.md path), sources (URLs), and recommendedNextAction.";
         if (StructuredFinal.SupportsFinalResult(opts["model"]))
             return "Planwharf structured result contract:\nFinish by returning this object as your structured final output, with these exact identity fields. Do not write a result file; Planwharf saves it and records the time:\n" + json + "\n" + tail;
-        return "Planwharf structured result contract:\nWrite one UTF-8 JSON object to " + Text(opts, "structuredResultPath") + ". If a write_result tool is provided, submit the JSON through that tool instead of writing the result with write_file. Use these exact identity fields:\n" + json + "\n" + tail + " Keep the text execution evidence separate.";
+        // Antigravity stopped writing the result file after its CLI changed (owner, attempts 214 to 230, December 2026);
+        // its final answer is read as the fallback, like Claude's.
+        var answerCopy = StructuredFinal.String(StructuredFinal.Field(opts["model"], "adapter")) == "antigravity"
+            ? " Also end your final answer with the same object in a ```json block."
+            : "";
+        return "Planwharf structured result contract:\nWrite one UTF-8 JSON object to " + Text(opts, "structuredResultPath") + ". If a write_result tool is provided, submit the JSON through that tool instead of writing the result with write_file." + answerCopy + " Use these exact identity fields:\n" + json + "\n" + tail + " Keep the text execution evidence separate.";
     }
 
     // A COMPLETE result naming a nonexistent file is a false claim. A missing path

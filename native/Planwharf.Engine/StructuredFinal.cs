@@ -75,7 +75,7 @@ public static class StructuredFinal
 
     // When Claude Code gives no structured_output, the worker's last ```json block in its final text is the result, if
     // it is an object. The runner still validates it (identity, files, tests) like any result file.
-    static JsonNode? FencedResult(string? text)
+    public static JsonNode? FencedResult(string? text)
     {
         if (string.IsNullOrEmpty(text)) return null;
         var blocks = System.Text.RegularExpressions.Regex.Matches(text, "```json[ \t]*\r?\n(.*?)\r?\n```", System.Text.RegularExpressions.RegexOptions.Singleline);

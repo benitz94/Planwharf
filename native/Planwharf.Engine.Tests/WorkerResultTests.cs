@@ -186,6 +186,9 @@ public sealed class WorkerResultTests : IDisposable
         Assert.StartsWith("Planwharf structured result contract:\nWrite one UTF-8 JSON object to C:\\résultats\\result.json.", contract);
         Assert.Contains("\n  \"attemptId\": \"A\",\n", contract);
         Assert.EndsWith(" Keep the text execution evidence separate.", contract);
+        Assert.DoesNotContain("```json", contract);
+        opts["model"] = new JsonObject { ["adapter"] = "antigravity" };
+        Assert.Contains("Also end your final answer with the same object in a ```json block.", WorkerResult.ResultContract(opts));
         opts["model"] = new JsonObject { ["adapter"] = "claude" };
         contract = WorkerResult.ResultContract(opts);
         Assert.Contains("Do not write a result file; Planwharf saves it and records the time:", contract);
