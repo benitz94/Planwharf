@@ -928,6 +928,57 @@ public sealed class RunnerTests
     }
 
     [Fact]
+    public void Run_antigravity_result_in_the_final_answer_is_saved_when_no_result_file_was_written()
+    {
+        // Owner, 21 December 2026: after an Antigravity CLI update, Gemini stopped writing the result file (attempts 214
+        // to 230) and every Verify read as "ended without a valid structured result".
+        var tempDir = Path.Combine(Path.GetTempPath(), "pw-runner-agy-answer-" + Guid.NewGuid());
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var folder = Path.Combine(tempDir, "proj");
+            Directory.CreateDirectory(folder);
+            var resultPath = Path.Combine(tempDir, "res.txt");
+            var structuredPath = Path.Combine(tempDir, "res.json");
+            var jobFile = Path.Combine(tempDir, "job.json");
+            File.WriteAllText(jobFile, JsonSerializer.Serialize(new
+            {
+                linkedFolder = folder,
+                folder = folder,
+                result = resultPath,
+                attempt = "attempt-agy",
+                resultId = "R-agy",
+                subTaskId = "sub-agy",
+                megaTaskId = "mega-agy",
+                structuredResultPath = structuredPath,
+                exitPath = Path.Combine(tempDir, "res.exit.json"),
+                worker = "AgyWorker",
+                model = new { provider = "antigravity", adapter = "antigravity", cli = "gemini-4-hydrogen-low", modelRouting = "configured", alwaysApprove = true }
+            }));
+            var answer = "Verified.\n\n```json\n" + new JsonObject
+            {
+                ["resultId"] = "R-agy", ["attemptId"] = "attempt-agy", ["subTaskId"] = "sub-agy", ["megaTaskId"] = "mega-agy",
+                ["status"] = "COMPLETE", ["summary"] = "Checked", ["filesChanged"] = new JsonArray(), ["tests"] = new JsonArray(),
+                ["blockers"] = new JsonArray(), ["nextAction"] = "none"
+            }.ToJsonString() + "\n```";
+            var resultRow = new JsonObject { ["event"] = "result", ["result"] = new JsonObject { ["status"] = "SUCCESS", ["response"] = answer } }.ToJsonString();
+            var script = Path.Combine(tempDir, "scAgy.json");
+            File.WriteAllText(script, new JsonArray(new JsonObject { ["stdout"] = resultRow + "\n", ["exitCode"] = 0 }).ToJsonString());
+
+            var code = Runner.Run(["node", "runner.cjs", "--job-file", jobFile], new StringWriter(), new StringWriter(), processRunner: psi => StartFake(script));
+
+            Assert.Equal(0, code);
+            Assert.Contains("STATUS: COMPLETE", File.ReadAllText(resultPath));
+            Assert.Equal("Checked", JsonNode.Parse(File.ReadAllText(structuredPath))!["summary"]!.GetValue<string>());
+        }
+        finally
+        {
+            ProviderAdapters.ResetBuiltIns();
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
     public void Run_structured_result_variants()
     {
         var tempDir = Path.Combine(Path.GetTempPath(), "pw-runner-variants-" + Guid.NewGuid());

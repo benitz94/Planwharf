@@ -2026,6 +2026,7 @@ public static class Runner
         outWriter.WriteLine(launchEv.ToJsonString());
 
         string? finalStatus = null;
+        string? agyResponse = null;
         var settled = 0;
         var pending = new StringBuilder();
         var stderrBuffer = new StringBuilder();
@@ -2149,7 +2150,7 @@ public static class Runner
                                     var row = JsonNode.Parse(l) as JsonObject;
                                     if (row?["event"]?.ToString() == "result" && row["result"] is JsonObject ro)
                                     {
-                                        finalStatus = ro["status"]?.ToString();
+                                        finalStatus = ro["status"]?.ToString(); agyResponse = ro["response"]?.ToString();
                                     }
                                 }
                                 catch { }
@@ -2174,7 +2175,7 @@ public static class Runner
                     var row = JsonNode.Parse(pending.ToString().TrimEnd('\r')) as JsonObject;
                     if (row?["event"]?.ToString() == "result" && row["result"] is JsonObject ro)
                     {
-                        finalStatus = ro["status"]?.ToString();
+                        finalStatus = ro["status"]?.ToString(); agyResponse = ro["response"]?.ToString();
                     }
                 }
                 catch { }
@@ -2201,7 +2202,13 @@ public static class Runner
             if (!string.IsNullOrEmpty(opts.StructuredResultPath))
             {
                 var existingResult = WorkerResult.ReadJSON(opts.StructuredResultPath);
-                if (existingResult == null && finalAdapter != null)
+                if (existingResult == null && agyProtocol && StructuredFinal.FencedResult(agyResponse) is JsonObject agyResult)
+                {
+                    var dir = Path.GetDirectoryName(opts.StructuredResultPath);
+                    if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                    File.WriteAllText(opts.StructuredResultPath, agyResult.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n");
+                }
+                else if (existingResult == null && finalAdapter != null)
                 {
                     var parsedFinal = StructuredFinal.ReadFinalResult(finalAdapter, finalOutput.ToString());
                     if (parsedFinal != null)
