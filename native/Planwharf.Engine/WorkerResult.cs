@@ -71,7 +71,7 @@ public static class WorkerResult
         template["blockers"] = new JsonArray();
         template["nextAction"] = "Remaining work or recommended next step";
         var json = template.ToJsonString(new JsonSerializerOptions { WriteIndented = true, NewLine = "\n", Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
-        const string tail = "Use one status from the listed choices. Record only observed work and tests. No tests means an empty array. Exit 0 alone is not completion. For research, include reportPath (the absolute report.md path), sources (URLs), and recommendedNextAction.";
+        const string tail = "Use one status from the listed choices. Record only observed work and tests. Run each check you list as its own command, with no pipe and nothing after it, and copy that command exactly into tests: Planwharf confirms it from its exit code. No tests means an empty array. Exit 0 alone is not completion. For research, include reportPath (the absolute report.md path), sources (URLs), and recommendedNextAction.";
         if (StructuredFinal.SupportsFinalResult(opts["model"]))
             return "Planwharf structured result contract:\nFinish by returning this object as your structured final output, with these exact identity fields. Do not write a result file; Planwharf saves it and records the time:\n" + json + "\n" + tail;
         // Antigravity stopped writing the result file after its CLI changed (owner, attempts 214 to 230, December 2026);

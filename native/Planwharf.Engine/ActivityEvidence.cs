@@ -77,6 +77,82 @@ public static class ActivityEvidence
         return wrapped.Success ? wrapped.Groups[1].Value.Replace("'\\''", "'").Replace("'\"'\"'", "'") : command.Trim();
     }
 
+    static readonly Regex ClaudeExit = new(@"^Exit code (-?\d+)(?:\n|$)", Js);
+
+    /// <summary>
+    /// The commands in a Claude worker's log that settle the checks it names, with their exit codes. Claude Code
+    /// returns each result in a later "user" row, linked by id: is_error false for exit 0, or is_error true with
+    /// "Exit code N" first. A command sent to the background or refused has no exit code. The whole log is read,
+    /// because its partial messages push the commands out of the bounded tail (owner's attempt-242, 21 December 2026).
+    /// Only the last run of a check counts, and commands the worker did not name (a search that finds nothing exits 1)
+    /// are not checks.
+    /// </summary>
+    public static JsonObject ClaudeCheckEvidence(string? log, IEnumerable<string> checks)
+    {
+        var order = new List<JsonObject>();
+        var byId = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
+        foreach (var line in (log ?? "").Split('\n'))
+        {
+            var results = line.Contains("\"tool_result\"", StringComparison.Ordinal);
+            if (!results && !line.Contains("\"tool_use\"", StringComparison.Ordinal)) continue;
+            JsonObject? row;
+            try { row = JsonNode.Parse(line) as JsonObject; }
+            catch (JsonException) { continue; }
+            var type = TryString(row?["type"]);
+            if (type is not ("assistant" or "user") || (row!["message"] as JsonObject)?["content"] is not JsonArray content) continue;
+            foreach (var part in content.OfType<JsonObject>())
+            {
+                if (type == "assistant" && TryString(part["type"]) == "tool_use" && TryString(part["name"]) is "Bash" or "PowerShell"
+                    && TryString((part["input"] as JsonObject)?["command"]) is { } command)
+                {
+                    var id = TryString(part["id"]);
+                    if (id is not null && byId.ContainsKey(id)) continue;
+                    var entry = new JsonObject
+                    {
+                        ["protocol"] = "message-events",
+                        ["provenance"] = "observed",
+                        ["tool"] = TryString(part["name"]),
+                        ["command"] = command
+                    };
+                    if ((part["input"] as JsonObject)?["run_in_background"] is JsonValue background && background.TryGetValue<bool>(out var detached) && detached)
+                        entry["background"] = true;
+                    order.Add(entry);
+                    if (id is not null) byId[id] = entry;
+                }
+                else if (type == "user" && TryString(part["type"]) == "tool_result" &&
+                    TryString(part["tool_use_id"]) is { } resultId && byId.TryGetValue(resultId, out var ran))
+                {
+                    var output = TryString(part["content"])
+                        ?? string.Join("\n", (part["content"] as JsonArray ?? []).OfType<JsonObject>().Select(block => TryString(block["text"])).Where(text => text is not null));
+                    var exit = ClaudeExit.Match(output);
+                    if (part["is_error"] is JsonValue flag && flag.TryGetValue<bool>(out var error) && !ran.ContainsKey("background"))
+                    {
+                        if (error && exit.Success && int.TryParse(exit.Groups[1].Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var code)) ran["exitCode"] = code;
+                        else if (!error && !output.StartsWith("Command running in background", StringComparison.Ordinal)) ran["exitCode"] = 0;
+                    }
+                    var safe = Redact(output);
+                    ran["output"] = safe.Length > 1000 ? safe[^1000..] : safe;
+                }
+            }
+        }
+
+        var entries = new JsonArray();
+        foreach (var check in checks.Distinct(StringComparer.Ordinal))
+        {
+            var last = order.Select(entry => (Entry: entry, Relation: CommandProof.Relate(TryString(entry["command"]), check)))
+                .LastOrDefault(item => item.Relation != CommandProof.Relation.Unrelated);
+            if (last.Entry is null) continue;
+            var failed = last.Entry["exitCode"] is JsonValue value && value.GetValue<int>() != 0;
+            // A failed chain does not say which of its commands failed: the claim then stays reported.
+            if (last.Relation == CommandProof.Relation.Unclear || (failed && last.Relation != CommandProof.Relation.IsCheck)) continue;
+            var found = (JsonObject)last.Entry.DeepClone();
+            found["ranCommand"] = Redact(TryString(found["command"]));
+            found["command"] = check;
+            entries.Add((JsonNode)found);
+        }
+        return new JsonObject { ["entries"] = entries };
+    }
+
     static string? CompactCodexPlain(string? log)
     {
         var lines = (log ?? "").Split('\n');

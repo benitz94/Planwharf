@@ -145,7 +145,18 @@ public static class CheckOutcomes
                 if (effective == null || identifiedRetryPass || EvidenceRank(candidate) > EvidenceRank(effective))
                     effective = candidate;
             }
-            var command = (JsonObject)effective!.DeepClone();
+            // A pass that was only reported is confirmed by the command that really ran, in the same or a later
+            // attempt, when the worker wrote it differently (owner's attempt-243, 21 December 2026).
+            if (Text(effective!["outcome"]) == Passed && !IsObservedPass(effective) &&
+                ConfirmingRun(entries, group.Last().Index) is { } confirmed)
+            {
+                var text = effective["command"]?.DeepClone();
+                var normalized = effective["normalizedCommand"]?.DeepClone();
+                effective = (JsonObject)confirmed.DeepClone();
+                effective["command"] = text;
+                effective["normalizedCommand"] = normalized;
+            }
+            var command = (JsonObject)effective.DeepClone();
             command["required"] = group.Any(item => Flag(item.Entry, "required"));
             command["runtime"] = group.Any(item => Flag(item.Entry, "runtime"));
             command["evidenceIndexes"] = new JsonArray(group.Select(item => (JsonNode?)JsonValue.Create(item.Index)).ToArray());
@@ -168,6 +179,19 @@ public static class CheckOutcomes
             ["entries"] = new JsonArray(entries.Cast<JsonNode?>().ToArray()),
             ["commands"] = commands
         };
+    }
+
+    // The last observed run of the reported check at entries[index], if it passed.
+    static JsonObject? ConfirmingRun(List<JsonObject> entries, int index)
+    {
+        var check = Text(entries[index]["command"]);
+        var attemptId = Text(entries[index]["attemptId"]);
+        if (string.IsNullOrWhiteSpace(attemptId)) return null;
+        var last = entries.Where((entry, i) => Text(entry["provenance"]) == Observed && !string.IsNullOrWhiteSpace(Text(entry["attemptId"])) &&
+                (i > index || Text(entry["attemptId"]) == attemptId))
+            .Select(entry => (Entry: entry, Relation: CommandProof.Relate(Text(entry["command"]), check)))
+            .LastOrDefault(item => item.Relation != CommandProof.Relation.Unrelated);
+        return last.Entry is not null && last.Relation != CommandProof.Relation.Unclear && IsObservedPass(last.Entry) ? last.Entry : null;
     }
 
     static bool IsObservedPass(JsonObject entry) => Text(entry["provenance"]) == Observed && Text(entry["outcome"]) == Passed;

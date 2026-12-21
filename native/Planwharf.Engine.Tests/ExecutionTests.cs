@@ -1711,6 +1711,28 @@ public sealed class ExecutionTests
         Assert.Equal(CheckOutcomes.Passed, Text(step["effectiveOutcome"]));
     }
 
+    [Fact]
+    public void CollectConfirmsAClaudeWorkersCheckFromItsWholeLog()
+    {
+        var f = new CollectionFixture();
+        f.Models[0]["adapter"] = "claude";
+        f.Models[0]["provider"] = "claude";
+        f.Sub["provider"] = "claude";
+        f.Files.Content[Text(f.Part["logPath"])] = Encoding.UTF8.GetBytes(
+            """
+            {"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cd native && dotnet test"}}]}}
+            {"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"10 passed","is_error":false,"tool_use_id":"t1"}]}}
+
+            """ + string.Concat(Enumerable.Repeat("{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\"}}\n", 3000)));
+        var result = f.Result();
+        result["tests"] = new JsonArray(PassedTestClaim("dotnet test (cwd native)", "PASSED", "10 passed"));
+        f.Evidence(result);
+
+        f.Collect();
+
+        Assert.Equal(CheckOutcomes.Passed, Text(f.Bridge.Paint(f.Mega)["checkOutcomes"]!["outcome"]));
+    }
+
     [Theory]
     [InlineData("claude", """{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"dotnet test"}}]}}""", CheckOutcomes.Unknown)]
     [InlineData("antigravity", """{"step_update":{"step_type":"tool","state":"DONE","tool_name":"run_command","tool_info":{"parameters":{"CommandLine":"dotnet test"}}}}""", CheckOutcomes.Unknown)]

@@ -1,0 +1,111 @@
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace Planwharf.Engine;
+
+/// <summary>
+/// Whether the exit code of a command that ran also settles a check the worker names in other words:
+/// "cd packages/brain &amp;&amp; npm test" ran, "npm test (cwd packages/brain)" is reported (owner's attempt-243,
+/// 21 December 2026). Only text is compared; no command is ever run here.
+/// </summary>
+public static class CommandProof
+{
+    public enum Relation
+    {
+        /// <summary>The check is not in the command.</summary>
+        Unrelated,
+        /// <summary>The check ran, but the exit code can belong to something else ("npm test | tail", "npm test; echo done").</summary>
+        Unclear,
+        /// <summary>Exit 0 means that the check passed.</summary>
+        ProvesPass,
+        /// <summary>The check is all that ran, so any exit code is its own.</summary>
+        IsCheck
+    }
+
+    // A worker's note about the folder, after the command. Unquoted parentheses there are not shell syntax.
+    static readonly Regex FolderNote = new(@"\s+\((?:(?:cwd|in|from|at)\b[:=]?\s*(?<dir>[^()]*)|(?:repository|repo|project)\s+root)\)\s*$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    static readonly Regex PathPrefix = new(@"^PATH=(?:""[^""]*""|'[^']*'|[^\s""'])+\s+", RegexOptions.CultureInvariant);
+    // Only redirections that leave the exit code alone.
+    static readonly Regex Redirect = new(@"\s+(?:2>&1|(?:[12]|&)?>>?\s*[^\s&|;<>]+)\s*$", RegexOptions.CultureInvariant);
+
+    public static Relation Relate(string? ran, string? check)
+    {
+        ran = (ran ?? "").Trim();
+        check = (check ?? "").Trim();
+        if (ran.Length == 0 || check.Length == 0) return Relation.Unrelated;
+        if (string.Equals(ran, check, StringComparison.Ordinal)) return Relation.IsCheck;
+
+        var note = FolderNote.Match(check);
+        var claim = Split(note.Success ? check[..note.Index] : check);
+        // A named check that itself hides an exit code can only be met by the same text.
+        if (claim is null || claim.Any(part => part.Before is not ("" or "&&"))) return Relation.Unrelated;
+        var wanted = claim.Where(part => Folder(part.Text) is null).Select(part => part.Text).ToList();
+        var parts = Split(ran);
+        if (parts is null || wanted.Count == 0 || !wanted.All(text => parts.Any(part => part.Text == text))) return Relation.Unrelated;
+
+        var checkFolder = note.Success && note.Groups["dir"].Success ? note.Groups["dir"].Value.Trim() : claim.Select(part => Folder(part.Text)).LastOrDefault(dir => dir is not null);
+        var ranFolder = parts.Select(part => Folder(part.Text)).LastOrDefault(dir => dir is not null);
+        if (checkFolder is not null && ranFolder is not null && !SameFolder(checkFolder, ranFolder)) return Relation.Unrelated;
+
+        // The exit code covers the && chain at the end; anything before a ";" or a new line is not in it.
+        var chain = parts.FindLastIndex(part => part.Before is ";");
+        var last = parts.Skip(Math.Max(0, chain)).ToList();
+        if (last.Skip(1).Any(part => part.Before != "&&") || !wanted.All(text => last.Any(part => part.Text == text))) return Relation.Unclear;
+        return last.All(part => Folder(part.Text) is not null || wanted.Contains(part.Text)) ? Relation.IsCheck : Relation.ProvesPass;
+    }
+
+    static string? Folder(string part) => part.StartsWith("cd ", StringComparison.Ordinal) ? part[3..].Trim() : null;
+
+    static bool SameFolder(string left, string right)
+    {
+        static string Clean(string dir) => dir.Trim().Trim('"', '\'', '`').Replace('\\', '/').TrimEnd('/');
+        var (a, b) = (Clean(left), Clean(right));
+        if (a.StartsWith("./", StringComparison.Ordinal)) a = a[2..];
+        if (b.StartsWith("./", StringComparison.Ordinal)) b = b[2..];
+        return a == b || a.EndsWith("/" + b, StringComparison.Ordinal) || b.EndsWith("/" + a, StringComparison.Ordinal);
+    }
+
+    // Splits at the top-level operators, or returns null for text that this simple reading cannot follow.
+    static List<(string Before, string Text)>? Split(string command)
+    {
+        var parts = new List<(string, string)>();
+        var text = new StringBuilder();
+        var before = "";
+        var quote = '\0';
+        void Close(string next)
+        {
+            var part = PathPrefix.Replace(text.ToString().Trim(), "");
+            for (var match = Redirect.Match(part); match.Success; match = Redirect.Match(part)) part = part[..match.Index];
+            text.Clear();
+            // A blank line, or the line break after "&&", adds nothing: the operator before it stays.
+            if (part.Length > 0) { parts.Add((before, part)); before = next; }
+        }
+        for (var i = 0; i < command.Length; i++)
+        {
+            var c = command[i];
+            if (quote != '\0')
+            {
+                text.Append(c);
+                if (c == '\\' && quote == '"' && i + 1 < command.Length) text.Append(command[++i]);
+                else if (c == quote) quote = '\0';
+                continue;
+            }
+            if (c == '\\' && i + 1 < command.Length) { text.Append(c).Append(command[++i]); continue; }
+            if (c is '"' or '\'') { quote = c; text.Append(c); continue; }
+            // Groups, substitutions and here-documents need a real shell parser.
+            if (c is '(' or ')' or '`' or '#' || (c == '<' && i + 1 < command.Length && command[i + 1] == '<')) return null;
+            var next = i + 1 < command.Length ? command[i + 1] : '\0';
+            if (c == '&' && next == '&') { Close("&&"); i++; }
+            else if (c == '|') { Close("|"); if (next is '|' or '&') i++; }
+            else if (c is ';' or '\n') Close(";");
+            else if (c == '&' && next != '>' && !(i > 0 && command[i - 1] == '>')) return null;
+            else text.Append(c);
+        }
+        if (quote != '\0') return null;
+        // An operator with nothing after it is not a command that ran.
+        if (before is ("&&" or "|") && string.IsNullOrWhiteSpace(text.ToString())) return null;
+        Close("");
+        return parts.Count == 0 ? null : parts;
+    }
+}
