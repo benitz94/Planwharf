@@ -23,9 +23,18 @@ public sealed partial class EngineComparisonTests
         var csharp = Track(ComparisonFixture.CSharp(cd, FixtureApp));
         await Task.WhenAll(node.StartAsync("v9.9.9", TimeSpan.FromSeconds(60)), csharp.StartAsync("v9.9.9", TimeSpan.FromSeconds(60)));
         var pair = new ScreenPair(node, csharp, new(nd, nr), new(cd, cr));
-        // Finish repository discovery before comparing replies: ordinary ticks refresh it in the background.
-        await pair.Call("GET", "/api/repository?projectId=alpha&refresh=1");
+        await PrepareScreenPair(pair.Node, pair.CSharp, pair.N, pair.C);
         return pair;
+    }
+
+    static async Task PrepareScreenPair(IEngineConnection node, IEngineConnection csharp, SideNormalizer n, SideNormalizer c)
+    {
+        ComparisonFixture.UseExternalServices();
+        // StartAsync accepts requests while model discovery runs. The non-readOnly route waits
+        // for initialModelsSync on both engines before we compare snapshots containing models.
+        await CompareCall(node, csharp, n, c, "GET", "/api/orchestrator?x=1&team=alpha", null);
+        // Finish repository discovery before comparing replies: ordinary ticks refresh it in the background.
+        await CompareCall(node, csharp, n, c, "GET", "/api/repository?projectId=alpha&refresh=1", null);
     }
 
     [Fact]
