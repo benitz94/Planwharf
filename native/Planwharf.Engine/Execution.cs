@@ -436,6 +436,22 @@ public sealed partial class ExecutionBridge
         catch { return ""; }
     }
 
+    JsonObject? CommandEvidence(string logPath, JsonObject context, JsonObject? result)
+    {
+        if (logPath.Length == 0) return null;
+        var adapter = Execution.Text(Execution.Truthy(context["adapter"]) ? context["adapter"] : context["provider"]);
+        if (adapter != "claude")
+        {
+            var tail = ReadTailText(logPath);
+            return tail.Length > 0 ? ActivityEvidence.TechnicalEvidence(tail, context) : null;
+        }
+        string log;
+        try { log = Encoding.UTF8.GetString(Options.Files.Read(logPath)); }
+        catch { return null; }
+        var checks = StructuredFinal.TestClaims(result).OfType<JsonObject>().Select(claim => Execution.Text(claim["command"]));
+        return ActivityEvidence.ClaudeCheckEvidence(log, checks);
+    }
+
     JsonObject? ReadVerifiedExit(JsonObject? sub, JsonObject? part)
     {
         var exit = ReadJson(Execution.Text(part?["exitPath"]));
@@ -480,8 +496,7 @@ public sealed partial class ExecutionBridge
         var exitObj = ReadVerifiedExit(sub, part);
         var exitCode = IntegerValue(result?["exitCode"]) ?? IntegerValue(exitObj?["exitCode"]);
         var logPath = Execution.Text(result?["logPath"] ?? part?["logPath"]);
-        var logText = logPath.Length > 0 ? ReadTailText(logPath) : "";
-        var technical = logText.Length > 0 ? ActivityEvidence.TechnicalEvidence(logText, TechnicalContext(mega, sub, part)) : null;
+        var technical = CommandEvidence(logPath, TechnicalContext(mega, sub, part), result);
         var attemptId = Execution.Text(result?["attemptId"] ?? part?["attemptId"]);
 
         JsonObject classified;
@@ -572,8 +587,7 @@ public sealed partial class ExecutionBridge
             return CheckOutcomes.Recompute(copy);
         }
         var logPath = Execution.Text(result["logPath"]);
-        var logText = logPath.Length > 0 ? ReadTailText(logPath) : "";
-        var technical = logText.Length > 0 ? ActivityEvidence.TechnicalEvidence(logText, TechnicalContext(mega, sub, result)) : null;
+        var technical = CommandEvidence(logPath, TechnicalContext(mega, sub, result), result);
         var classified = WorkerResult.ClassifyChecks(result, IntegerValue(result["exitCode"]), technical);
         EnrichEvidenceLinks(classified, result, subTaskId);
         return CheckOutcomes.Recompute(classified);
