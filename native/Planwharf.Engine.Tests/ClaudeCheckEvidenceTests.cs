@@ -115,4 +115,33 @@ public class ClaudeCheckEvidenceTests
         // An earlier attempt's run does not confirm a later claim.
         Assert.NotEqual("passed", Outcome(CheckOutcomes.Aggregate([Entry("npm test", "attempt-240", 0), reported])));
     }
+
+    [Fact]
+    public void A_reported_command_that_only_shows_something_does_not_hold_back_confirmed_tests()
+    {
+        // The owner's attempt-248 and attempt-249 (21 December 2026).
+        JsonObject[] shown = [Entry("git branch --show-current", "attempt-248"), Entry("git rev-parse feat/life", "attempt-248"), Entry("git merge-base fix/brain feat/life", "attempt-248")];
+        var checks = CheckOutcomes.Aggregate([.. shown, Entry("npm test", "attempt-249", 0)]);
+        Assert.Equal("passed", Outcome(checks));
+        Assert.False(CheckOutcomes.HasUnmetRequiredChecks(checks));
+        // Alone they prove nothing, and a test that was only reported, or a failure, still blocks.
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate(shown)));
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([Entry("npm run lint", "attempt-248"), Entry("npm test", "attempt-249", 0)])));
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([Entry("git log -5", "attempt-248", 128), Entry("npm test", "attempt-249", 0)])));
+    }
+
+    [Theory]
+    [InlineData("git log -5 --oneline fix/brain", true)]
+    [InlineData("PATH=/a/bin:$PATH node --version (repository root)", true)]
+    [InlineData("cd packages/brain && git status --short", true)]
+    [InlineData("git diff --exit-code 'stash@{0}' fe829be -- packages/brain", false)]
+    [InlineData("git diff --cached --check", false)]
+    [InlineData("git merge-base --is-ancestor a b", false)]
+    [InlineData("git branch -D old", false)]
+    [InlineData("git status && npm test", false)]
+    [InlineData("cat a | grep b", false)]
+    [InlineData("npm test -v", false)]
+    [InlineData("npm test", false)]
+    public void Only_commands_that_test_nothing_are_information(string command, bool expected) =>
+        Assert.Equal(expected, CommandProof.OnlyShows(command));
 }

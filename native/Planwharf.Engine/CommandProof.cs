@@ -29,6 +29,25 @@ public static class CommandProof
     // Only redirections that leave the exit code alone.
     static readonly Regex Redirect = new(@"\s+(?:2>&1|(?:[12]|&)?>>?\s*[^\s&|;<>]+)\s*$", RegexOptions.CultureInvariant);
 
+    static readonly Regex Shows = new(
+        @"^(?:git (?:log|status|show|diff|merge-base|rev-parse|branch(?= --show-current$| --list\b| -a$|$)|stash list|remote -v)(?:\s.*)?|(?:cat|ls|pwd|head|tail|wc)(?:\s.*)?|\S+ (?:--version|-v|-V))$",
+        RegexOptions.CultureInvariant);
+    // With one of these, git answers a question through its exit code, so the command is a check.
+    static readonly Regex Asks = new(@"\s(?:--exit-code|--check|--quiet|-q|--is-ancestor|--verify)(?=\s|=|$)", RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// A command that only shows something, such as "git log -5" or "node --version", and tests nothing.
+    /// Text that cannot be read with certainty is not one.
+    /// </summary>
+    public static bool OnlyShows(string? command)
+    {
+        var text = (command ?? "").Trim();
+        var note = FolderNote.Match(text);
+        var parts = Split(note.Success ? text[..note.Index] : text);
+        return parts is not null && parts.Any(part => Folder(part.Text) is null) &&
+            parts.All(part => part.Before is "" or "&&" && (Folder(part.Text) is not null || (Shows.IsMatch(part.Text) && !Asks.IsMatch(part.Text))));
+    }
+
     public static Relation Relate(string? ran, string? check)
     {
         ran = (ran ?? "").Trim();
