@@ -1091,6 +1091,41 @@ public sealed class ExecutionTests
         Assert.Contains("Worktree creation failed: disk full", Text(res["summary"]));
     }
 
+    // One graphics card (owner's computer): two parallel parts on local models run one after the other.
+    [Theory]
+    [InlineData("local", 1)]
+    [InlineData("codex", 2)]
+    public void OnlyOneLocalWorkerRunsAtATime(string provider, int started)
+    {
+        var spawned = new List<string>();
+        var row = new JsonObject();
+        var models = new List<JsonObject> {
+            Obj($$"""{"id":"a","provider":"{{provider}}","adapter":"claude","cli":"a","enabled":true,"available":true}"""),
+            Obj($$"""{"id":"b","provider":"{{provider}}","adapter":"claude","cli":"b","enabled":true,"available":true}""")
+        };
+        var bridge = Execution.CreateExecutionBridge(new ExecutionOptions
+        {
+            Store = new JsonObject(), Attempts = AttemptEngine.Create(new AttemptIo()), Directory = "synthetic", Files = new MemoryFiles(), Models = () => models,
+            RowFor = (_, _) => row, Inspect = _ => Obj("""{"git":false,"dirty":[]}"""), Now = () => "2026-01-01T00:00:00.000Z",
+            LeadId = () => "lead", SessionId = "s", NewId = () => "stable", IsProcessAlive = _ => true, Persist = () => { },
+            SpawnWorker = info => { spawned.Add(Text(info["modelId"])); return new JsonObject { ["pid"] = 100 + spawned.Count }; }
+        });
+        var first = Obj("""{"slice":"Build1","modelId":"a","scope":["src"],"dependsOn":[]}""");
+        var second = Obj("""{"slice":"Build2","modelId":"b","scope":["docs"],"dependsOn":[]}""");
+        var mega = bridge.Propose(ProposalItem(), ProposalJob(), [first, second]);
+        bridge.Approve("p", Text(mega["id"]));
+        bridge.Advance(ProposalItem(), ProposalJob(), [first, second]);
+        Assert.Equal(started, spawned.Count);
+        var waiting = bridge.Data.SubTasks.OfType<JsonObject>().Where(sub => Text(sub["status"]) == "PENDING").ToList();
+        Assert.Equal(2 - started, waiting.Count);
+        if (waiting.Count == 0) return;
+        Assert.Contains("local model is busy", Text(waiting[0]["waitingFor"]));
+
+        bridge.Data.SubTasks.OfType<JsonObject>().First(sub => Text(sub["status"]) == "RUNNING")["status"] = "COMPLETE";
+        bridge.Advance(ProposalItem(), ProposalJob(), [first, second]);
+        Assert.Equal(2, spawned.Count);
+    }
+
     [Fact]
     public void AuditSubTaskRoleRecordedAsReview()
     {

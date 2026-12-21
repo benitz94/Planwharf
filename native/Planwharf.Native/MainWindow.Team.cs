@@ -122,6 +122,20 @@ public sealed partial class MainWindow
         tools.Children.Add(look);
         side.Children.Add(tools);
 
+        if (!team.Providers.Any(provider => provider.Id == LocalModels.ProviderId))
+        {
+            var local = Look.Section("chip", Palette.Accent, Palette.AccentSoft, Strings.T("Models on this computer"), Strings.T("For a model Magnitude runs on this computer, such as Qwen4. It has no quota and costs nothing. Start Magnitude first."));
+            var find = Look.Button(Strings.T("Connect the local models"), "plug", Look.Kind.Small);
+            find.HorizontalAlignment = HorizontalAlignment.Left;
+            find.Click += async (_, _) => await TeamDoAsync(async () =>
+            {
+                await api!.AddLocalModelsAsync();
+                await api.RefreshModelsAsync();
+            }, Strings.T("Local models connected. They are on the bench: press Build on the one you want."));
+            local.Children.Add(find);
+            side.Children.Add(local);
+        }
+
         var connect = Look.Section("plug", Palette.Lead, Palette.LeadSoft, Strings.T("Connect a model by API"), Strings.T("For a model you reach through an API, such as DeepSeek or Kimi. The key stays in an environment variable on this computer; Planwharf stores only the variable\u0027s name."));
         var fold2 = Fold(Strings.T("Add an API connection"), ConnectionForm());
         fold2.IsExpanded = false;
@@ -224,7 +238,8 @@ public sealed partial class MainWindow
 
     Control Member(TeamModel model, string? leadId)
     {
-        var status = !model.Available ? Strings.T("not available now") + (model.UnavailableReason != null ? ": " + model.UnavailableReason[..Math.Min(140, model.UnavailableReason.Length)] : "") + (model.RetrySoon ? Strings.T(" (tried again in a few minutes)") : "")
+        var isLocal = model.ProviderId == LocalModels.ProviderId;
+        var status = model.Available && isLocal ? Strings.T("on this computer, no quota") : !model.Available ? Strings.T("not available now") + (model.UnavailableReason != null ? ": " + model.UnavailableReason[..Math.Min(140, model.UnavailableReason.Length)] : "") + (model.RetrySoon ? Strings.T(" (tried again in a few minutes)") : "")
             : model.FiveHourLeft != null || model.WeeklyLeft != null
                 ? string.Join(" · ", new[] { model.FiveHourLeft is { } f ? Strings.Format("5h {0}%", f) : "", model.WeeklyLeft is { } w ? Strings.Format("week {0}%", w) : "" }.Where(part => part.Length > 0)) + Strings.T(" left") + (model.LowQuota ? Strings.T(" \u00B7 under its limit") : "")
             : model.QuotaLeft is { } left ? Strings.Format("{0}% quota left", left) + (model.LowQuota ? Strings.T(" \u00B7 under its limit") : "") : Strings.T("quota not reported");
@@ -243,7 +258,7 @@ public sealed partial class MainWindow
         }
         chips.Children.Add(RoleChip(model, Strings.T("Build"), "worker", model.Build, model.CanBuild, Strings.T("Writes the code and tests.")));
         chips.Children.Add(RoleChip(model, Strings.T("Verify"), "verifier", model.Verify, model.CanVerify, Strings.T("Checks the work independently and fixes what fails.")));
-        if (!model.Bench) chips.Children.Add(NoLimitChip(model));
+        if (!model.Bench && !isLocal) chips.Children.Add(NoLimitChip(model));
         if (!model.Bench)
         {
             var bench = Look.Chip(Strings.T("Bench"), null, Palette.Muted, Palette.Surface2, false);
@@ -281,8 +296,9 @@ public sealed partial class MainWindow
         tools.PropertyChanged += (_, change) => { if (change.Property == Expander.IsExpandedProperty) folds[toolsKey] = tools.IsExpanded; };
         if (!model.Bench)
         {
-            var detailsPanel = new StackPanel { Spacing = 6, Children = { LimitEditor(model), tools } };
-            var fold = Fold(Strings.T("Limit and tools"), detailsPanel);
+            var detailsPanel = new StackPanel { Spacing = 6, Children = { tools } };
+            if (!isLocal) detailsPanel.Children.Insert(0, LimitEditor(model));
+            var fold = Fold(Strings.T(isLocal ? "Tools" : "Limit and tools"), detailsPanel);
             var foldKey = "details:" + toolsProject + ":" + model.Id;
             fold.IsExpanded = folds.TryGetValue(foldKey, out var foldOpen) && foldOpen;
             fold.Toggled += opened => folds[foldKey] = opened;
@@ -375,7 +391,8 @@ public sealed partial class MainWindow
         var chip = Look.Chip(label, icon, color, soft, on);
         chip.IsEnabled = model.Available && eligible;
         ToolTip.SetTip(chip, help);
-        chip.Click += async (_, _) => await TeamDoAsync(() => api!.SetRolesAsync(projectId!, model.Id, new Dictionary<string, bool> { [role] = !on }), Strings.T("Team updated."));
+        chip.Click += async (_, _) => await TeamDoAsync(() => api!.SetRolesAsync(projectId!, model.Id, new Dictionary<string, bool> { [role] = !on }),
+            Strings.T(role == "verifier" && !on && model.ProviderId == LocalModels.ProviderId ? "Team updated. A small local model may miss mistakes when it checks the work." : "Team updated."));
         return chip;
     }
 }

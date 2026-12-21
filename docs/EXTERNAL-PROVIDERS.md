@@ -1,5 +1,17 @@
 # External API and CLI connections
 
+## Models on this computer
+
+A model that [Magnitude](https://github.com/magnitudedev/magnitude) serves on this computer, such as Qwen4, can build with no quota and no cost.
+
+1. Start Magnitude: `magnitude serve`.
+2. In **Team**, under **Models on this computer**, press **Connect the local models**. They come in on the bench.
+3. Press **Build** on the one you want.
+
+The worker is the Claude Code CLI (it must be installed, no Claude account is used) pointed at `http://127.0.0.1:10100`, with its own settings folder. Only an address on this computer is accepted. A local model never leads: one graphics card cannot plan and build at once. It can verify, but a small model may miss mistakes. Only one local worker runs at a time; the next one waits. Before each step Planwharf checks that Magnitude answers and that the model has a context of at least 49,152 tokens; if not, the step says so with the command that fixes it (`magnitude models context <model> 65536`).
+
+## Models reached through an API
+
 In **Team**, open **Connect a model by API** and enter a name, the API address, its type (OpenAI-compatible or Anthropic Messages), the name of the environment variable holding the key, and the exact model IDs. Planwharf derives the provider ID from the name. Saving adds the provider to **AI tools** and its models to the bench, without making inference requests. Configured CLI connections (`configured-cli`) have no form in the chat view: add them to `provider-connections.json` with the fields listed below, then restart Planwharf. Connections persist in `provider-connections.json` beside the notebook's orchestrator state; the shipped `models.json` is unchanged. Existing connection IDs cannot be overwritten through this form.
 
 ## Claude Code subscription CLI

@@ -1436,6 +1436,13 @@ public sealed partial class ExecutionBridge
                 JsonValue.Create($"Enable the exact worker {assigned}, verify its remaining quota, and resume.");
             return;
         }
+        // One graphics card: a second local worker, of any project, starts when the first has finished.
+        if (LocalModels.Is(worker) && Data.SubTasks.OfType<JsonObject>().Any(other => !ReferenceEquals(other, sub)
+            && Execution.Text(other["status"]) == "RUNNING" && Execution.Text(other["provider"]) == LocalModels.ProviderId))
+        {
+            var busy = Strings.T("The local model is busy with another step: this one starts when it finishes.");
+            sub["status"] = "PENDING"; sub["waitingFor"] = busy; mega["nextAction"] = busy; return;
+        }
         var previousWaiting = Execution.Text(sub["waitingFor"]);
         sub["waitingFor"] = null;
         if (!JsonNode.DeepEquals(worker["provider"], sub["proposedProvider"]) || !JsonNode.DeepEquals(worker["cli"], sub["proposedCli"]))

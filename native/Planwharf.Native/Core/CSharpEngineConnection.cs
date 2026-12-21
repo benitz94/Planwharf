@@ -561,6 +561,7 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
     {
         if (provider is null) return new JsonObject { ["ok"] = false, ["reason"] = "Provider does not support model discovery." };
         var adapterId = Text(provider["adapter"]) is { Length: > 0 } a ? a : Text(provider["id"]);
+        if (LocalModels.Is(provider)) return await LocalModels.DiscoverAsync(provider).ConfigureAwait(false);
         if (adapterId == "claude")
             return await DiscoverClaudeModelsAsync(provider).ConfigureAwait(false);
         var adapter = ProviderAdapters.AdapterFor(provider);
@@ -994,6 +995,9 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
         }
 
         var providerId = Text(provider["id"]);
+        // Nothing is saved while the local server is off: the owner reads what to start.
+        if (LocalModels.Is(provider) && await LocalModels.DiscoverAsync(provider, ct).ConfigureAwait(false) is { } local && local["ok"]?.GetValue<bool>() != true)
+            throw StatusError(400, Text(local["reason"]));
         return await InWriteQueueAsync(async () =>
         {
             CatalogResult extra;
@@ -1171,7 +1175,8 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
             {
                 var adapterId = Text(provider["adapter"]) is { Length: > 0 } a ? a : Text(provider["id"]);
                 Task<JsonObject?>? reading = null;
-                if (adapterId == "claude" && ProviderAdapters.FetchImpl is null)
+                if (LocalModels.Is(provider)) quota = LocalModels.Quota();
+                else if (adapterId == "claude" && ProviderAdapters.FetchImpl is null)
                     reading = ReadClaudeQuotaWithHttpAsync(provider, ct)!;
                 else if (ProviderAdapters.AdapterFor(provider) is { } adapter)
                     reading = adapter.QuotaAsync(provider, ct)!;

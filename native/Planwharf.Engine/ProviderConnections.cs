@@ -18,6 +18,12 @@ public static class ProviderConnections
         if (!ExternalAdapters.Match(id ?? "", "^[a-z][a-z0-9-]{0,63}$") || label == null || Trim(label).Length == 0 || label.Length > 100)
             throw ExternalAdapters.Error("Use a unique lowercase provider ID and a label.");
         var adapter = ExternalAdapters.Text(obj["adapter"]);
+        if (adapter == "local")
+        {
+            if (id != LocalModels.ProviderId) throw ExternalAdapters.Error("The models on this computer use the connection ID " + LocalModels.ProviderId + ".");
+            return LocalModels.Provider(ExternalAdapters.Text(obj["baseUrl"]));
+        }
+        if (id == LocalModels.ProviderId) throw ExternalAdapters.Error("The ID " + LocalModels.ProviderId + " is for the models on this computer.");
         if (adapter is not ("api" or "configured-cli")) throw ExternalAdapters.Error("Unsupported connection adapter.");
         if (obj["modelIds"] is not JsonArray models || models.Count is < 1 or > 100 ||
             models.Any(node => ExternalAdapters.Text(node) is not string text || text.Length is < 1 or > 200 ||

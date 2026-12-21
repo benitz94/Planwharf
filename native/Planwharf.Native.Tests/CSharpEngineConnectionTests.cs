@@ -1015,6 +1015,56 @@ public sealed partial class CSharpEngineConnectionTests : IDisposable
         Assert.Equal("Model ID already exists.", takenErr.Message);
     }
 
+    // Job 81: a local server that is off saves nothing; once it answers, its models come in on the bench, without a role.
+    [Fact]
+    public async Task Local_models_connect_only_when_their_server_answers_and_start_on_the_bench()
+    {
+        var appRoot = CreateAppRoot(new JsonObject { ["schema"] = 3, ["providers"] = new JsonArray() });
+        await using var engine = new CSharpEngineConnection(Path.Combine(_root, "local-models"))
+        {
+            AppRootOverride = appRoot, RefreshModelsOverride = false,
+            DiscoverModels = provider => Planwharf.Engine.LocalModels.DiscoverAsync(provider!)
+        };
+        await engine.StartAsync("test", TimeSpan.FromSeconds(5));
+        var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        probe.Start();
+        var address = "http://127.0.0.1:" + ((System.Net.IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
+        var input = new JsonObject { ["id"] = "local", ["label"] = "Local", ["adapter"] = "local", ["baseUrl"] = address };
+        var off = await Assert.ThrowsAsync<EngineStatusException>(() => engine.AddConnectionAsync(input));
+        Assert.Contains("magnitude serve", off.Message);
+        Assert.False(File.Exists(Path.Combine(engine.AttemptsFolder, "provider-connections.json")));
+
+        using var server = new System.Net.HttpListener();
+        server.Prefixes.Add(address + "/");
+        server.Start();
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                while (true)
+                {
+                    var call = await server.GetContextAsync();
+                    await call.Response.OutputStream.WriteAsync("""{"data":[{"id":"local:qwen:1","name":"Qwen4 35B","context_length":65536}]}"""u8.ToArray());
+                    call.Response.Close();
+                }
+            }
+            catch (Exception) { /* the test closed the server */ }
+        });
+        await engine.AddConnectionAsync(input);
+        await engine.ProviderModels!.RefreshAsync(true, "local");
+        var model = Assert.Single(engine.Orchestrator.Roster().OfType<JsonObject>(), m => (string?)m["id"] == "local:local:qwen:1");
+        Assert.True(model["available"]!.GetValue<bool>());
+        Assert.All(model["roles"]!.AsObject(), role => Assert.False(role.Value!.GetValue<bool>()));
+        Assert.False(model["roleEligibility"]!["orchestrator"]!.GetValue<bool>());
+        Assert.True(model["roleEligibility"]!["worker"]!.GetValue<bool>());
+        var pool = Assert.Single(await engine.FetchPlansAsync(), p => (string?)p!["id"] == "Local");
+        Assert.False(pool!["readable"]!.GetValue<bool>());
+        Assert.Null(pool["planStatus"]);
+        Assert.Equal(address, (string?)engine.Orchestrator.ModelCatalog.OfType<JsonObject>().Single(m => (string?)m["id"] == "local:local:qwen:1")["providerConfig"]!["baseUrl"]);
+        server.Close();
+    }
+
     [Fact]
     public async Task Orchestrator_options_wire_ReadPlan_CompleteTasks_and_KeepWorkPlan()
     {

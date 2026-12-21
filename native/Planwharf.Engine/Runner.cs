@@ -2060,6 +2060,23 @@ public static class Runner
         };
         foreach (var arg in spec.Args) psi.ArgumentList.Add(arg);
         var env = ProviderRuntime.WithAccount(ProviderAdapters.ProviderEnvironment(spec.Provider), string.IsNullOrEmpty(spec.Adapter) ? spec.Provider : spec.Adapter, opts.Model);
+        if (LocalModels.Is(opts.Model))
+        {
+            var (problem, room) = LocalModels.ReadyAsync(opts.Model!).GetAwaiter().GetResult();
+            if (problem != null)
+            {
+                Console.Error.WriteLine(problem);
+                SaveDiagnostic(problem, null);
+                PatchStatus(opts.Result, "FAILED", new JsonObject
+                {
+                    ["worker"] = opts.Worker,
+                    ["attempt"] = opts.Attempt,
+                    ["reason"] = problem
+                });
+                return 1;
+            }
+            LocalModels.Apply(env, opts.Model!, room);
+        }
         foreach (var (k, v) in env)
         {
             if (v != null) psi.Environment[k] = v;
