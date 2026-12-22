@@ -130,6 +130,7 @@ public static class CheckOutcomes
         entries.RemoveAll(entry => string.IsNullOrWhiteSpace(Text(entry["command"])) &&
             Text(entry["rawEvidence"]?["protocol"]) == "plain" &&
             attemptsWithCommands.Contains(Text(entry["attemptId"]) ?? ""));
+        PassExpectedFailures(entries);
         var supersededSynthetic = SupersededSyntheticAttempts(entries);
         var verified = VerifiedFrom(entries);
         var commands = new JsonArray();
@@ -191,6 +192,19 @@ public static class CheckOutcomes
             ["entries"] = new JsonArray(entries.Cast<JsonNode?>().ToArray()),
             ["commands"] = commands
         };
+    }
+
+    // A command that had to fail, and really ended with the exit code its worker says is the right one, passed.
+    static void PassExpectedFailures(List<JsonObject> entries)
+    {
+        foreach (var claim in entries.Where(entry => Text(entry["provenance"]) == Reported && Text(entry["outcome"]) == Passed && !string.IsNullOrWhiteSpace(Text(entry["attemptId"]))).ToList())
+        {
+            if (CommandProof.ExpectedFailure(Text(claim["command"]), Text(claim["rawEvidence"]?["evidence"])) is not { } code) continue;
+            foreach (var run in entries.Where(entry => Text(entry["provenance"]) == Observed && Text(entry["outcome"]) == Failed &&
+                Integer(entry["exitCode"]) == code && Text(entry["attemptId"]) == Text(claim["attemptId"]) &&
+                CommandProof.Relate(Text(entry["command"]), Text(claim["command"])) == CommandProof.Relation.IsCheck).ToList())
+                run["outcome"] = Passed;
+        }
     }
 
     // A check that failed and, after a fix, ran again and passed in the same attempt: its last run counts, as it already

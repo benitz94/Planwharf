@@ -66,6 +66,10 @@ public static class ActivityEvidence
     // Each block becomes the item event that --json would have written, with the command unwrapped from its shell,
     // so a worker's "npm test" meets the "npm test" it really ran. The rest of the log is kept before the commands,
     // so the bounded tail keeps the commands. A log with no such block is returned unchanged.
+    // Codex can start a command before the one before it ended, and an end line does not name its command
+    // (owner's attempt-261, 22 December 2026: two right commands read as failed). Its ends came in the order of the
+    // starts, so each one closes the oldest command still open. If one day they do not, a failure is still counted,
+    // under the name of a command that ran beside it.
     static readonly Regex CodexRan = new(@"^(.*) in ((?:/|[A-Za-z]:\\).*)$", Js);
     static readonly Regex CodexStatus = new(@"^\s*(?:(succeeded)|exited (-?\d+)) in [^:]*:\s*$", Js);
     static readonly Regex CodexSection = new(@"^(?:exec|codex|thinking|user|tokens used|file update|apply_patch|mcp)\s*$", Js);
@@ -73,6 +77,7 @@ public static class ActivityEvidence
     // Codex uses no quotes around one plain word, and double quotes around a command that has single ones
     // (owner's attempt-253, 22 December 2026).
     static readonly Regex ShellWrappedOther = new(@"^(?:/usr)?(?:/bin/)?(?:bash|zsh|sh) -l?c (?:([^\s'""\\$`;&|<>()]+)|""((?:[^""\\]|\\[\s\S])*)"")$", Js);
+    static readonly Regex ShellStart = new(@"^(?:/usr)?(?:/bin/)?(?:bash|zsh|sh) -l?c ", Js);
     static readonly Regex DoubleQuoteEscape = new(@"\\([""\\$`])", Js);
 
     public static string UnwrapShell(string command)
@@ -165,14 +170,29 @@ public static class ActivityEvidence
         var lines = (log ?? "").Split('\n');
         var rest = new List<string>();
         var commands = new List<string>();
+        // The commands that started and have not ended. One written on several lines keeps its place as null: it is not read.
+        var open = new Queue<string?>();
         for (var i = 0; i < lines.Length; i++)
         {
-            var status = i + 2 < lines.Length ? CodexStatus.Match(lines[i + 2].TrimEnd('\r')) : Match.Empty;
-            var ran = i + 1 < lines.Length ? CodexRan.Match(lines[i + 1].TrimEnd('\r')) : Match.Empty;
-            if (lines[i].TrimEnd('\r').Trim() != "exec" || !ran.Success || !status.Success) { rest.Add(lines[i]); continue; }
+            var line = lines[i].TrimEnd('\r');
+            if (line.Trim() == "exec" && i + 1 < lines.Length)
+            {
+                var ran = CodexRan.Match(lines[i + 1].TrimEnd('\r'));
+                if (ran.Success) { open.Enqueue(ran.Groups[1].Value); i++; continue; }
+                if (ShellStart.IsMatch(lines[i + 1])) open.Enqueue(null);
+            }
+            // The model speaks again when its commands have ended: one with no end line must not take the next one's.
+            else if (line.TrimEnd() is "codex" or "thinking" or "tokens used")
+            {
+                rest.AddRange(open.OfType<string>());
+                open.Clear();
+            }
+            var status = open.Count > 0 ? CodexStatus.Match(line) : Match.Empty;
+            if (!status.Success || open.Dequeue() is not { } command) { rest.Add(lines[i]); continue; }
             var output = new List<string>();
-            var next = i + 3;
-            for (; next < lines.Length && !CodexSection.IsMatch(lines[next].TrimEnd('\r')); next++) output.Add(lines[next].TrimEnd('\r'));
+            var next = i + 1;
+            for (; next < lines.Length && !CodexSection.IsMatch(lines[next].TrimEnd('\r')) &&
+                (open.Count == 0 || !CodexStatus.IsMatch(lines[next].TrimEnd('\r'))); next++) output.Add(lines[next].TrimEnd('\r'));
             var text = string.Join("\n", output).Trim('\n');
             if (text.Length > 4000) text = text[^4000..];
             var code = status.Groups[1].Success ? 0 : long.Parse(status.Groups[2].Value, NumberStyles.Integer, CultureInfo.InvariantCulture);
@@ -182,13 +202,14 @@ public static class ActivityEvidence
                 ["item"] = new JsonObject
                 {
                     ["type"] = "command_execution",
-                    ["command"] = UnwrapShell(ran.Groups[1].Value),
+                    ["command"] = UnwrapShell(command),
                     ["aggregated_output"] = text,
                     ["exit_code"] = code
                 }
             }.ToJsonString());
             i = next - 1;
         }
+        rest.AddRange(open.OfType<string>());
         return commands.Count == 0 ? log : string.Join("\n", rest.Concat(commands));
     }
 
