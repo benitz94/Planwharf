@@ -130,7 +130,7 @@ public class LocalModelsTests
         seen = null;
         var off = await Runner.AskOrchestratorAsync(info, processRunner: start => { seen = start; throw new InvalidOperationException("stop here"); });
         Assert.Null(seen);
-        Assert.Contains("magnitude serve", off.Answer);
+        Assert.Contains("Turn them on in Team", off.Answer);
     }
 
     [Fact]
@@ -147,7 +147,7 @@ public class LocalModelsTests
         server.Dispose();
         await catalog.RefreshAsync(true);
         Assert.False(models[0]["available"]!.GetValue<bool>());
-        Assert.Contains("magnitude serve", (string?)models[0]["unavailableReason"]);
+        Assert.Contains("Turn them on in Team", (string?)models[0]["unavailableReason"]);
     }
 
     [Fact]

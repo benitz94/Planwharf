@@ -4,9 +4,11 @@
 
 A model that [Magnitude](https://github.com/magnitudedev/magnitude) serves on this computer, such as Qwen4, can lead, build and verify with no quota and no cost.
 
-1. Start Magnitude: `magnitude serve`.
-2. In **Team**, under **Models on this computer**, press **Connect the local models**. They come in on the bench.
+1. Install Magnitude and download a model with it.
+2. In **Team**, under **Models on this computer**, press **Turn on**. Planwharf starts Magnitude, waits for it and connects its models; they come in on the bench. If Magnitude is already on, press **Connect the local models**.
 3. Press **Lead**, **Build** or **Verify** on the one you want, as for any other model.
+
+The section always says how Magnitude is: **On, ready to work**, **Starting** or **Off**. **Turn off** frees the graphics card; it is refused while a local model works on a step. Magnitude stays on when Planwharf closes. If you set it up as a background service, Planwharf turns that service on and off, and it starts again when you next sign in. A Magnitude app that is open is yours to quit.
 
 Planwharf runs it through the Claude Code CLI (it must be installed, no Claude account is used) pointed at `http://127.0.0.1:10100`, with its own settings folder. Only an address on this computer is accepted. How well it leads or verifies depends on the model and on your computer: a small one may plan less well or miss mistakes. It takes over from another lead only if you gave it the **Lead** role. Only one local worker runs at a time; the next one waits. Before each step Planwharf checks that Magnitude answers and that the model has a context of at least 49,152 tokens; if not, the step says so with the command that fixes it (`magnitude models context <model> 65536`).
 

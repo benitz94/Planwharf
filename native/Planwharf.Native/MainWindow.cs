@@ -275,6 +275,7 @@ public sealed partial class MainWindow : Window
         foreach (var (name, button) in sideButtons) button.IsChecked = name == mode;
         if (mode == "files" && projectId != null && !repoRaw.ContainsKey(projectId)) _ = LoadRepoAsync(projectId, CurrentWorkId(), false);
         if (mode == "usage") _ = LoadProviderStatusAsync();
+        if (mode == "team") _ = LoadLocalStateAsync();
         if (mode == "pulls" && pullPayload == null) _ = LoadPullsAsync(false);
         if (mode == "decisions" && decisionsPayload == null) _ = LoadDecisionsAsync(false);
         if (mode == "logs") OnLogsOpened();
@@ -296,6 +297,7 @@ public sealed partial class MainWindow : Window
         {
             Show(await api.SnapshotAsync(readOnly, projectId));
             await RefreshPhoneStatusAsync();
+            if (sideMode == "team") _ = LoadLocalStateAsync();
             if (sideMode == "pulls" && pullPayload?["fixing"] is JsonArray { Count: > 0 } && ticks % 2 == 0) _ = LoadPullsAsync(false);
         }
         catch (Exception error) { hint.Text = Strings.T("Planwharf is not answering: ") + error.Message; }
@@ -1291,7 +1293,7 @@ public sealed partial class MainWindow : Window
         var row = (snapshot["projects"] as JsonArray ?? []).OfType<JsonObject>().FirstOrDefault(item => item["id"]?.GetValue<string>() == projectId);
         var folder = row?["folder"]?.GetValue<string>() ?? "";
         var sig = sideMode + projectId + (view?.SavingMode ?? "") + folder + projectsRoot + (sideMode == "settings" ? SettingsSignature() : "") + team.LeadId + string.Join(",", team.Models.Select(m => m.Id + m.Build + m.Verify + m.Review + m.QuotaLeft + m.Available + m.Bench + m.Enabled + m.UnavailableReason)) + string.Join(",", team.Providers);
-        if (sideMode == "team") sig += snapshot["projectToolSettings"]?[projectId ?? ""]?.ToJsonString();
+        if (sideMode == "team") sig += localState + localSwitching + snapshot["projectToolSettings"]?[projectId ?? ""]?.ToJsonString();
         var progress = sideMode == "progress" && projectId != null ? PanelViews.Progress(snapshot, projectId, view?.Status ?? "") : null;
         var usage = sideMode == "usage" ? PanelViews.Usage(snapshot) : null;
         var raw = projectId != null && repoRaw.TryGetValue(projectId, out var found) ? found : (null, null);

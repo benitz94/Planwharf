@@ -63,6 +63,18 @@ public static class TeamViews
     static string S(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : "";
     static bool B(JsonNode? node) => node is JsonValue value && value.TryGetValue<bool>(out var flag) && flag;
 
+    // What a new look at every company found: the new models by name, and who did not answer.
+    public static string LookResult(TeamView before, JsonNode after)
+    {
+        var known = before.Models.Where(model => !model.NotOffered).Select(model => model.Id).ToHashSet();
+        var fresh = Team(after).Models.Where(model => !model.NotOffered && !known.Contains(model.Id)).Select(model => model.Label).Distinct().ToList();
+        var said = fresh.Count > 0 ? Strings.Format("New models: {0}. They are in Team.", string.Join(", ", fresh))
+            : Strings.T("No new models. A model that just came out may need the latest version of its AI tool.");
+        var silent = (after["providerModels"]?["providers"] as JsonArray ?? []).OfType<JsonObject>()
+            .Where(row => S(row["status"]) == "unread" && S(row["providerId"]) != LocalModels.ProviderId).Select(row => S(row["label"]) is { Length: > 0 } label ? label : S(row["providerId"])).ToList();
+        return silent.Count > 0 ? said + " " + Strings.Format("Not checked: {0}.", string.Join(", ", silent)) : said;
+    }
+
     public static int? QuotaLeft(JsonNode snapshot, JsonObject model)
     {
         var pool = S(model["quotaPoolId"]) is { Length: > 0 } id ? id : S(model["plan"]);

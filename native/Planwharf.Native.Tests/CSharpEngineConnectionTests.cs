@@ -1032,7 +1032,7 @@ public sealed partial class CSharpEngineConnectionTests : IDisposable
         probe.Stop();
         var input = new JsonObject { ["id"] = "local", ["label"] = "Local", ["adapter"] = "local", ["baseUrl"] = address };
         var off = await Assert.ThrowsAsync<EngineStatusException>(() => engine.AddConnectionAsync(input));
-        Assert.Contains("magnitude serve", off.Message);
+        Assert.Contains("Turn them on in Team", off.Message);
         Assert.False(File.Exists(Path.Combine(engine.AttemptsFolder, "provider-connections.json")));
 
         using var server = new System.Net.HttpListener();

@@ -16,7 +16,7 @@ public static class LocalModels
     // With less, Claude Code spends its turns compacting the conversation (owner's trial, 20 December 2026).
     public const int SmallestContext = 49152;
     const int OutputTokens = 16000;
-    const string NotAnswering = "The local models do not answer at {0}. Start Magnitude (magnitude serve), then look for models again.";
+    const string NotAnswering = "The local models do not answer at {0}. Turn them on in Team, under Models on this computer.";
     static readonly HttpClient Http = new(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(5) };
 
     static string S(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : "";
