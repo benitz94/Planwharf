@@ -1629,6 +1629,18 @@ public static class Runner
         foreach (var arg in spec.Args) psi.ArgumentList.Add(arg);
         // Like engine/runner.cjs: a model of a second account runs with that account's settings folder.
         var env = ProviderRuntime.WithAccount(ProviderAdapters.ProviderEnvironment(spec.Provider), string.IsNullOrEmpty(spec.Adapter) ? spec.Provider : spec.Adapter, info["model"] as JsonObject);
+        var local = LocalModels.Is(info["model"] as JsonObject);
+        if (local)
+        {
+            var localModel = (JsonObject)info["model"]!;
+            var (problem, room) = await LocalModels.ReadyAsync(localModel).ConfigureAwait(false);
+            if (problem != null)
+            {
+                CleanupPhoneScratch();
+                return new AskOrchestratorResult(problem, "", 0, ProviderDiagnostics.DiagnoseProvider(localModel, problem), "launch", problem);
+            }
+            LocalModels.Apply(env, localModel, room);
+        }
         foreach (var (k, v) in env)
         {
             if (v != null) psi.Environment[k] = v;
@@ -1766,6 +1778,8 @@ public static class Runner
 
         var silenceMs = info["purpose"]?.ToString() == "phone" ? 45000 : !string.IsNullOrEmpty(cwd) ? 180000 : 90000;
         var hardMs = info["purpose"]?.ToString() == "phone" ? 45000 : !string.IsNullOrEmpty(cwd) ? 900000 : 300000;
+        // The first answer waits for the model to load, and a computer reads a long prompt more slowly than a company.
+        if (local) (silenceMs, hardMs) = (900000, 1800000);
 
         void KillLead()
         {

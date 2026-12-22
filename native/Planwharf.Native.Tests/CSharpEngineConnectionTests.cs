@@ -1056,8 +1056,15 @@ public sealed partial class CSharpEngineConnectionTests : IDisposable
         var model = Assert.Single(engine.Orchestrator.Roster().OfType<JsonObject>(), m => (string?)m["id"] == "local:local:qwen:1");
         Assert.True(model["available"]!.GetValue<bool>());
         Assert.All(model["roles"]!.AsObject(), role => Assert.False(role.Value!.GetValue<bool>()));
-        Assert.False(model["roleEligibility"]!["orchestrator"]!.GetValue<bool>());
+        Assert.True(model["roleEligibility"]!["orchestrator"]!.GetValue<bool>());
+        var api = await engine.Orchestrator.SnapshotAsync();
+        Assert.DoesNotContain("local:local:qwen:1", api.LeadBackups);
+        Assert.DoesNotContain("local:local:qwen:1", api.LeadBackupsAtLimit);
         Assert.True(model["roleEligibility"]!["worker"]!.GetValue<bool>());
+        // The owner can choose it as lead, as the lead menu does.
+        Assert.True(engine.Orchestrator.SetModelRoles("local:local:qwen:1", new JsonObject { ["orchestrator"] = true })["ok"]!.GetValue<bool>());
+        Assert.True(engine.Orchestrator.SetOrchestrator("local:local:qwen:1")["ok"]!.GetValue<bool>());
+        Assert.Equal("local:local:qwen:1", (string?)engine.Orchestrator.LeadModel()?["id"]);
         var pool = Assert.Single(await engine.FetchPlansAsync(), p => (string?)p!["id"] == "Local");
         Assert.False(pool!["readable"]!.GetValue<bool>());
         Assert.Null(pool["planStatus"]);

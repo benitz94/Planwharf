@@ -1216,7 +1216,7 @@ public sealed partial class Orchestrator
                 {
                     var id = Text(item["id"]);
                     return !string.IsNullOrEmpty(id) && id != currentLeadId && !leadBackups.Contains(id)
-                        && LeadAllowed(id) && ModelRoles.RoleEligibility(item)["orchestrator"]
+                        && LeadAllowed(id) && LocalModels.MayTakeOver(item) && ModelRoles.RoleEligibility(item)["orchestrator"]
                         && !Truthy(item["creditsNeeded"]) && !Truthy(item["neverUsable"])
                         && (!LeadUsable(item, plansLive) || CoreIsLowQuota(item))
                         && OrchestratorTeamModels.CanOrchestrate(WithOrchestratorRole(WithoutQuota(item)));
@@ -1295,7 +1295,7 @@ public sealed partial class Orchestrator
     bool LeadUsable(JsonObject model, JsonArray plansLive)
     {
         var id = Text(model["id"]);
-        if (!LeadAllowed(id)) return false;
+        if (!LeadAllowed(id) || !LocalModels.MayTakeOver(model)) return false;
         if (!ModelRoles.RoleEligibility(model)["orchestrator"]) return false;
         if (!OrchestratorTeamModels.CanOrchestrate(WithOrchestratorRole(model))) return false;
         if (Truthy(ModelPolicy.UsagePolicy(model, plansLive)["blocked"])) return false;
