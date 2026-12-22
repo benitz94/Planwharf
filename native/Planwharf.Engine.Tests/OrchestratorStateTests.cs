@@ -1581,6 +1581,46 @@ public class OrchestratorStateTests
         finally { try { Directory.Delete(dir, true); } catch { } }
     }
 
+    // Owner's diary, 22 December 2026: each session copied the whole 10 MB execution, and one reading took 5 to 8 seconds.
+    // The memory asked for is measured, not the time, so a slow computer does not fail this.
+    [Fact]
+    public void Snapshot_DoesNotCopyTheWholeExecutionForEachSession()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "planwharf-state-copies-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var state = OrchestratorState.Load(dir, new OrchestratorStateCollaborators(Now: () => "2026-12-22T17:00:00.000Z", SessionId: "copies"));
+            var megas = new JsonArray();
+            var subs = new JsonArray();
+            var results = new JsonArray();
+            for (var i = 0; i < 20; i++)
+            {
+                megas.Add((JsonNode)new JsonObject { ["id"] = "mega-" + i, ["projectId"] = "alpha", ["taskId"] = "job-" + i });
+                subs.Add((JsonNode)new JsonObject { ["id"] = "sub-" + i, ["megaTaskId"] = "mega-" + i, ["title"] = "Build", ["status"] = "COMPLETE" });
+                results.Add((JsonNode)new JsonObject { ["attemptId"] = "attempt-" + i, ["megaTaskId"] = "mega-" + i, ["subTaskId"] = "sub-" + i, ["provider"] = "codex", ["cli"] = "gpt-x", ["status"] = "FAILED" });
+            }
+            for (var i = 0; i < 5000; i++) megas.Add((JsonNode)new JsonObject { ["id"] = "old-" + i, ["projectId"] = "beta", ["checks"] = new JsonArray(1, 2, 3, 4, 5, 6, 7, 8) });
+            state.Store["execution"] = new JsonObject { ["megaTasks"] = megas, ["subTasks"] = subs, ["results"] = results };
+            var plan = new NotebookPlan([new NotebookProject("alpha", "Alpha")]);
+            state.Snapshot(plan);
+
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            state.Store["execution"]!.DeepClone();
+            var oneCopy = GC.GetAllocatedBytesForCurrentThread() - before;
+            before = GC.GetAllocatedBytesForCurrentThread();
+            var snapshot = state.Snapshot(plan);
+            var reading = GC.GetAllocatedBytesForCurrentThread() - before;
+
+            var sessions = Assert.Single(snapshot.Projects).ActivitySessions;
+            Assert.Equal(20, sessions.Count);
+            Assert.All(sessions, session => Assert.Equal(session.AttemptId!.Replace("attempt", "job"), session.JobId));
+            Assert.All(sessions, session => Assert.Equal("FAILED", session.RecordedResultStatus));
+            Assert.True(reading < 6 * oneCopy, $"One reading asked for {reading / (double)oneCopy:0.0} copies of the execution.");
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
     [Fact]
     public async Task ActivitySessionPageAsync_PaginatesCurrentAndRejectsInvalidPages()
     {

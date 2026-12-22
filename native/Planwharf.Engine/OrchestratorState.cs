@@ -1924,7 +1924,7 @@ public sealed class OrchestratorState
                 ["projectId"] = projectId,
                 ["row"] = record,
                 ["part"] = part,
-                ["execution"] = ObjectOrEmpty(_store["execution"]),
+                ["execution"] = ExecutionOf(record, part),
                 ["historical"] = item.Historical,
                 ["index"] = item.Index,
                 ["tail"] = tail
@@ -2378,6 +2378,21 @@ public sealed class OrchestratorState
         };
     }
 
+    // The work, the step and the result that one session is about. A copy of the whole execution for each session made one
+    // reading of the state take 5 to 8 seconds (owner's diary, 22 December 2026: 10 MB, up to 24 sessions a project).
+    private JsonObject ExecutionOf(JsonObject row, JsonObject part)
+    {
+        var execution = _store["execution"] as JsonObject;
+        JsonArray Rows(string list, string key, string? value) => string.IsNullOrEmpty(value) ? [] :
+            new JsonArray((execution?[list] as JsonArray ?? []).OfType<JsonObject>().Where(item => StringOrNull(item[key]) == value).Select(item => (JsonNode?)item.DeepClone()).ToArray());
+        return new JsonObject
+        {
+            ["megaTasks"] = Rows("megaTasks", "id", StringOrNull(part["megaTaskId"]) ?? StringOrNull(row["megaTaskId"])),
+            ["subTasks"] = Rows("subTasks", "id", StringOrNull(part["subTaskId"])),
+            ["results"] = Rows("results", "attemptId", StringOrNull(part["attemptId"]))
+        };
+    }
+
     private ActivitySession? SessionFor(string projectId, JsonObject row, JsonObject part, bool historical, int index)
     {
         var session = ActivitySessions.AssignmentSession(new JsonObject
@@ -2385,7 +2400,7 @@ public sealed class OrchestratorState
             ["projectId"] = projectId,
             ["row"] = (JsonObject)row.DeepClone(),
             ["part"] = (JsonObject)part.DeepClone(),
-            ["execution"] = ObjectOrEmpty(_store["execution"]),
+            ["execution"] = ExecutionOf(row, part),
             ["historical"] = historical,
             ["index"] = index,
             ["tail"] = ActivitySessions.ReadRecordedTail(StringOrNull(part["logPath"]), _dir)
@@ -2759,8 +2774,10 @@ public sealed class OrchestratorState
         if (_collaborators.RestoreUnavailableModels is not null) _collaborators.RestoreUnavailableModels();
         else RestoreUnavailableModels();
         Step("reading quota");
+        var quotaAt = clock.ElapsedMilliseconds;
         if (_collaborators.RefreshPlans is not null)
             await _collaborators.RefreshPlans(false, cancellationToken).ConfigureAwait(false);
+        if (clock.ElapsedMilliseconds - quotaAt > 1000) Diary.Log($"tick: the quota took {clock.ElapsedMilliseconds - quotaAt} ms");
         Step("quota read");
         cancellationToken.ThrowIfCancellationRequested();
         var plan = _collaborators.ReadPlan is null ? new NotebookPlan([])
