@@ -614,6 +614,7 @@ public static class Strings
         "Local models turned off.",
         "A local model must be on this computer, such as {0}.",
         "The local server returned no model list.",
+        "The local models are not ready yet. If they were just turned on, wait a moment.",
         "The local models do not answer at {0}. Turn them on in Team, under Models on this computer.",
         "The local server no longer has the model {0}. Look for models again in Team.",
         "The local model {0} has a context of {1} tokens, too small to build. Raise it with: magnitude models context {0} 65536",

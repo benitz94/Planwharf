@@ -93,6 +93,10 @@ public static class LocalModels
                     ["orchestratorEligible"] = true, ["workerEligible"] = true,
                     ["capabilities"] = new JsonObject { ["canCode"] = true, ["canUseTools"] = true, ["canOrchestrate"] = true, ["canResearch"] = false }
                 });
+            // Just turned on, the server answers before it has read its models. Taken as its real list, that made the
+            // local models disappear from Team until the next look (owner, 22 December 2026).
+            if (models.Count == 0)
+                return new JsonObject { ["ok"] = false, ["offline"] = true, ["reason"] = Strings.T("The local models are not ready yet. If they were just turned on, wait a moment.") };
             return new JsonObject { ["ok"] = true, ["models"] = models };
         }
         catch (Exception error) when (error is HttpRequestException or OperationCanceledException or JsonException or InvalidOperationException)

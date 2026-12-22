@@ -76,7 +76,11 @@ public static class LocalServer
                 while (clock.Elapsed < wait)
                 {
                     await Task.Delay(300, cancellationToken).ConfigureAwait(false);
-                    if (await StateAsync(cancellationToken).ConfigureAwait(false) == On) return On;
+                    if (await StateAsync(cancellationToken).ConfigureAwait(false) == On)
+                    {
+                        await WaitForModelsAsync(wait - clock.Elapsed, cancellationToken).ConfigureAwait(false);
+                        return On;
+                    }
                     if (started is { HasExited: true } && Servers().Count == 0)
                         throw new InvalidOperationException(Strings.Format("Magnitude stopped as soon as it started: {0}", LastWords()));
                 }
@@ -84,6 +88,23 @@ public static class LocalServer
             return Starting;
         }
         finally { Switch.Release(); }
+    }
+
+    // It answers a little before its models are listed. A server without any model is still on, so the wait is short.
+    static async Task WaitForModelsAsync(TimeSpan left, CancellationToken cancellationToken)
+    {
+        var clock = Stopwatch.StartNew();
+        var longest = left < TimeSpan.FromSeconds(15) ? left : TimeSpan.FromSeconds(15);
+        var seen = 0;
+        while (clock.Elapsed < longest)
+        {
+            var found = await LocalModels.DiscoverAsync(new JsonObject { ["baseUrl"] = BaseAddress }, cancellationToken).ConfigureAwait(false);
+            var count = (found["models"] as JsonArray)?.Count ?? 0;
+            // The same number twice: the list is no longer growing.
+            if (count > 0 && count == seen) return;
+            seen = count;
+            await Task.Delay(300, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     public static async Task TurnOffAsync(TimeSpan wait, CancellationToken cancellationToken = default)

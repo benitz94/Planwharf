@@ -42,13 +42,17 @@ public sealed class LocalServerTests : IDisposable
         Assert.Contains("not installed", error.Message);
     }
 
+    static string Models(string rows) => "{\"object\":\"list\",\"data\":[" + rows.Trim() + "]}";
+
     // A real program that answers /health, started and stopped as Magnitude is.
     [Fact]
     public async Task It_turns_on_stays_on_and_turns_off()
     {
         if (!OperatingSystem.IsLinux()) return;
         Install($"""
-            mkdir -p "{_home}/web" && : > "{_home}/web/health"
+            mkdir -p "{_home}/web/inference/v1" && : > "{_home}/web/health"
+            echo '{Models("")}' > "{_home}/web/inference/v1/models"
+            (sleep 2; echo '{Models(""" {"id":"qwen"} """)}' > "{_home}/web/inference/v1/models") &
             python3 -m http.server {_port} --bind 127.0.0.1 --directory "{_home}/web" &
             child=$!
             trap 'kill $child; echo stopped > "{_home}/stopped"; exit 0' TERM
@@ -58,6 +62,9 @@ public sealed class LocalServerTests : IDisposable
         try
         {
             Assert.Equal(LocalServer.On, await LocalServer.TurnOnAsync(TimeSpan.FromSeconds(20)));
+            // On means its models are there too: read too early, the list was empty and they left Team (22 December 2026).
+            var found = await LocalModels.DiscoverAsync(new JsonObject { ["baseUrl"] = "http://127.0.0.1:" + _port });
+            Assert.Single(found["models"]!.AsArray());
             Assert.Equal(LocalServer.On, await LocalServer.StateAsync());
             Assert.Equal(LocalServer.On, await LocalServer.TurnOnAsync(TimeSpan.FromSeconds(1)));
         }
