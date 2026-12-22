@@ -336,7 +336,7 @@ public class StepOutcomesTests : IDisposable
     }
 
     [Theory]
-    [InlineData("first", "first", 0)]
+    [InlineData("first", "first", null)]
     [InlineData(null, null, 0)]
     [InlineData("first", "second", null)]
     public void StepOutcomeRecord_UnidentifiedOrReportedRetryCannotClearFailure(

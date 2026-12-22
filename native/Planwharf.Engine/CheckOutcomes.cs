@@ -17,6 +17,8 @@ public static class CheckOutcomes
     public const string Observed = "observed";
     public const string Reported = "reported";
     public const int SchemaVersion = 1;
+    /// <summary>Marks the evidence of the step that checks the whole work independently.</summary>
+    public const string Verification = "verification";
 
     static readonly Regex NotRunSignal = new(
         @"\b(not[_ -]run|not[_ -]executed|did[_ -]not[_ -]run|command[_ -]not[_ -]found|enoent|launch[- ]fail(?:ure|ed)|spawn[- ](?:error|failed)|failed to (?:start|launch|spawn)|is not recognized as (?:an internal|the name|a name))\b|\bexit(?:ed)?(?:\s+with)?(?:[ _-]*(?:code|status))?\s*[""']?\s*[:=]?\s*127\b|:\s*not found\b",
@@ -115,7 +117,8 @@ public static class CheckOutcomes
     /// <summary>
     /// Evidence must be in chronological attempt order. IDs are opaque and are never sorted.
     /// Every entry is retained; commands contains the effective result after resolving retries.
-    /// Only a distinct identified attempt with an observed pass can clear an earlier adverse result.
+    /// Only an observed pass can clear an earlier adverse result: of another identified attempt, or of the same one
+    /// when it ran the same command again later.
     /// </summary>
     public static JsonObject Aggregate(IEnumerable<JsonObject> evidence)
     {
@@ -128,6 +131,7 @@ public static class CheckOutcomes
             Text(entry["rawEvidence"]?["protocol"]) == "plain" &&
             attemptsWithCommands.Contains(Text(entry["attemptId"]) ?? ""));
         var supersededSynthetic = SupersededSyntheticAttempts(entries);
+        var verified = VerifiedFrom(entries);
         var commands = new JsonArray();
         var groups = entries.Select((entry, index) => (Entry: entry, Index: index))
             .Where(item => !IsSupersededSynthetic(item.Entry, supersededSynthetic))
@@ -138,7 +142,7 @@ public static class CheckOutcomes
             JsonObject? effective = null;
             foreach (var attempt in group.GroupBy(item => Text(item.Entry["attemptId"]) ?? "", StringComparer.Ordinal))
             {
-                var candidate = attempt.Select(item => item.Entry).OrderByDescending(EvidenceRank).First();
+                var candidate = AfterReruns(attempt.Select(item => item.Entry).ToList()).OrderByDescending(EvidenceRank).First();
                 var identifiedRetryPass = !string.IsNullOrWhiteSpace(attempt.Key) && effective != null &&
                     !string.IsNullOrWhiteSpace(Text(effective["attemptId"])) &&
                     Text(effective["attemptId"]) != attempt.Key && IsObservedPass(candidate);
@@ -162,7 +166,10 @@ public static class CheckOutcomes
             var onlyShown = Text(command["outcome"]) == Passed && !IsObservedPass(command) && CommandProof.OnlyShows(Text(command["command"]));
             var onlyReport = Text(command["outcome"]) == Failed && CommandProof.OnlyWritesReport(Text(command["command"]),
                 Text(command["rawEvidence"]?["output"]), Text(command["attemptId"]));
-            command["required"] = !onlyShown && !onlyReport && group.Any(item => Flag(item.Entry, "required"));
+            // What a builder only says it ran is no proof, and it is not needed once the independent check of the whole
+            // work really ran and passed. A failure is never set aside this way.
+            var checkedLater = Text(command["outcome"]) == Passed && !IsObservedPass(command) && group.Last().Index < verified;
+            command["required"] = !onlyShown && !onlyReport && !checkedLater && group.Any(item => Flag(item.Entry, "required"));
             command["runtime"] = group.Any(item => Flag(item.Entry, "runtime"));
             command["evidenceIndexes"] = new JsonArray(group.Select(item => (JsonNode?)JsonValue.Create(item.Index)).ToArray());
             commands.Add((JsonNode)command);
@@ -184,6 +191,34 @@ public static class CheckOutcomes
             ["entries"] = new JsonArray(entries.Cast<JsonNode?>().ToArray()),
             ["commands"] = commands
         };
+    }
+
+    // A check that failed and, after a fix, ran again and passed in the same attempt: its last run counts, as it already
+    // does for a Claude worker. The verifier is told to fix what fails, and then its own fix read as "Tests failed"
+    // (owner's attempt-255, 22 December 2026). Words alone clear nothing.
+    static IEnumerable<JsonObject> AfterReruns(List<JsonObject> runs)
+    {
+        if (string.IsNullOrWhiteSpace(Text(runs[0]["attemptId"])) || string.IsNullOrWhiteSpace(Text(runs[0]["normalizedCommand"]))) return runs;
+        var last = runs.FindLastIndex(run => Text(run["provenance"]) == Observed);
+        return last >= 0 && IsObservedPass(runs[last]) ? runs.Where((run, i) => i >= last || Text(run["provenance"]) != Observed) : runs;
+    }
+
+    // The index of the first entry of the last independent check, when that check stands on its own: it really ran
+    // something that tests, and nothing it ran or named is unmet. Otherwise -1.
+    static int VerifiedFrom(List<JsonObject> entries)
+    {
+        static bool Verifies(JsonObject entry) => entry["rawEvidence"] is JsonObject raw && Flag(raw, Verification);
+        var attemptId = Text(entries.LastOrDefault(Verifies)?["attemptId"]);
+        if (string.IsNullOrWhiteSpace(attemptId)) return -1;
+        var own = entries.Where(entry => Text(entry["attemptId"]) == attemptId).ToList();
+        if (!own.Any(entry => IsObservedPass(entry) && Flag(entry, "required") && !CommandProof.OnlyLooks(Text(entry["command"])))) return -1;
+        var alone = Aggregate(own.Select(entry =>
+        {
+            var copy = (JsonObject)entry.DeepClone();
+            (copy["rawEvidence"] as JsonObject)?.Remove(Verification);
+            return copy;
+        }));
+        return Text(alone["outcome"]) == Passed ? entries.IndexOf(own[0]) : -1;
     }
 
     // The last observed run of the reported check at entries[index], if it passed.

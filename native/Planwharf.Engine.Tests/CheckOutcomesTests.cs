@@ -258,8 +258,57 @@ public class CheckOutcomesTests
         Assert.Equal(CheckOutcomes.Passed, CheckOutcomes.Deserialize(CheckOutcomes.Serialize(result))["outcome"]!.GetValue<string>());
     }
 
+    static JsonObject Verifying(JsonObject entry) { entry[CheckOutcomes.Verification] = true; return entry; }
+
+    // The owner's attempts 254 to 257, 22 December 2026: the work was good and was sent back twice.
+    [Fact]
+    public void A_check_that_failed_was_fixed_and_passed_again_and_a_builders_words_do_not_hold_verified_work_back()
+    {
+        const string tests = "PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s prova-qwen-2 -p 'test_*.py'";
+        const string run = "PYTHONDONTWRITEBYTECODE=1 python3 prova-qwen-2/spese.py prova-qwen-2/spese.csv";
+        var first = CheckOutcomes.Aggregate([
+            Evidence("python3 /p/prova-qwen-2/spese.py /p/prova-qwen-2/spese.csv", 0, attempt: "attempt-254"),
+            Evidence("python3 -m unittest discover -s /p/prova-qwen-2 -p 'test_*.py'", null, "reported", attempt: "attempt-254"),
+            Evidence("python3 /p/prova-qwen-2/spese.py /tmp/nonexistent-xyz.csv", null, "reported", attempt: "attempt-254"),
+            Verifying(Evidence("ls -la prova-qwen-2 && cat prova-qwen-2/spese.py", 0, attempt: "attempt-255")),
+            Verifying(Evidence(tests, 0, attempt: "attempt-255")),
+            Verifying(Evidence(tests, 1, attempt: "attempt-255")),
+            Verifying(Evidence(tests, 0, attempt: "attempt-255")),
+            Verifying(Evidence(run, 0, attempt: "attempt-255")),
+            Verifying(Evidence(tests, null, "reported", attempt: "attempt-255"))]);
+        Assert.Equal(CheckOutcomes.Passed, first["outcome"]!.GetValue<string>());
+        Assert.False(CheckOutcomes.HasUnmetRequiredChecks(first));
+        Assert.False(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Deserialize(CheckOutcomes.Serialize(first))));
+        Assert.Contains(first["entries"]!.AsArray(), entry => entry!["outcome"]!.GetValue<string>() == CheckOutcomes.Failed);
+
+        var second = CheckOutcomes.Aggregate([
+            Evidence(tests, null, "reported", attempt: "attempt-256"),
+            Evidence("python3 prova-qwen-2/spese.py prova-qwen-2/spese.csv", null, "reported", attempt: "attempt-256"),
+            Evidence("python3 -c \"import subprocess,sys; print('check passed')\"", null, "reported", attempt: "attempt-256"),
+            Verifying(Evidence("find . -name AGENTS.md -print", 0, attempt: "attempt-257")),
+            Verifying(Evidence(tests, 0, attempt: "attempt-257")),
+            Verifying(Evidence(run, 0, attempt: "attempt-257"))]);
+        Assert.False(CheckOutcomes.HasUnmetRequiredChecks(second));
+    }
+
+    [Fact]
+    public void Work_is_still_held_back_when_its_check_proves_nothing()
+    {
+        var claim = Evidence("npm test", null, "reported", attempt: "build");
+        // Not an independent check, a check that only read files, one that failed, one with a claim of its own.
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([claim, Evidence("npm run lint", 0, attempt: "other")])));
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([claim, Verifying(Evidence("cat a.js && rg todo src", 0, attempt: "verify"))])));
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([claim, Verifying(Evidence("npm run lint", 0, attempt: "verify")), Verifying(Evidence("node t.js", 1, attempt: "verify"))])));
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([claim, Verifying(Evidence("npm run lint", 0, attempt: "verify")), Verifying(Evidence("node t.js", null, "reported", attempt: "verify"))])));
+        // A builder's failure stays until that command passes, and so does work built after the check.
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([Evidence("npm test", 1, attempt: "build"), Verifying(Evidence("npm run lint", 0, attempt: "verify"))])));
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([Verifying(Evidence("npm run lint", 0, attempt: "verify")), claim])));
+        // The last run is the one that counts, and words after a failure change nothing.
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([Evidence("npm test", 0, attempt: "a"), Evidence("npm test", 1, attempt: "a")])));
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([Evidence("npm test", 1, attempt: "a"), Evidence("npm test", null, "reported", attempt: "a")])));
+    }
+
     [Theory]
-    [InlineData("first", "first", 0)]
     [InlineData(null, null, 0)]
     [InlineData("first", "second", null)]
     public void Same_attempt_anonymous_or_reported_pass_cannot_clear_failure(string? first, string? second, int? exit)
