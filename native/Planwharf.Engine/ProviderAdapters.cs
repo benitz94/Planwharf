@@ -420,6 +420,30 @@ public static class ProviderAdapters
         return new JsonObject { ["ok"] = true, ["models"] = arr };
     }
 
+    static readonly Version KnownCodex = new(0, 162, 1);
+
+    // "codex-cli 0.170.0" gives 0.170.0; an older or unreadable one gives the version Planwharf was made with.
+    public static Version CodexVersion(string said)
+    {
+        var match = System.Text.RegularExpressions.Regex.Match(said, @"\b(\d+\.\d+\.\d+)\b");
+        return match.Success && Version.TryParse(match.Groups[1].Value, out var found) && found > KnownCodex ? found : KnownCodex;
+    }
+
+    static async Task<Version> CodexVersionAsync(CancellationToken ct)
+    {
+        try
+        {
+            if (ProviderRuntime.Executable("codex") is not { Length: > 0 } command) return KnownCodex;
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            limit.CancelAfter(4000);
+            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(command, "--version") { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true });
+            if (process == null) return KnownCodex;
+            try { return CodexVersion(await process.StandardOutput.ReadToEndAsync(limit.Token).ConfigureAwait(false)); }
+            catch (OperationCanceledException) { try { process.Kill(entireProcessTree: true); } catch { } return KnownCodex; }
+        }
+        catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException or IOException) { return KnownCodex; }
+    }
+
     public static async Task<JsonObject> DiscoverCodexAsync(JsonObject? provider, CancellationToken ct)
     {
         var home = provider?["settingsFolder"]?.ToString();
@@ -463,18 +487,21 @@ public static class ProviderAdapters
 
         try
         {
+            // The company lists only what this version of Codex can run: the installed one, so a new model is not missed.
+            var version = FetchImpl == null ? await CodexVersionAsync(cts.Token).ConfigureAwait(false) : KnownCodex;
+            var address = "https://chatgpt.com/backend-api/codex/models?client_version=" + version;
             HttpResponseMessage res;
             if (FetchImpl != null)
             {
-                var req = new HttpRequestMessage(HttpMethod.Get, "https://chatgpt.com/backend-api/codex/models?client_version=0.162.1");
+                var req = new HttpRequestMessage(HttpMethod.Get, address);
                 req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + token);
                 req.Headers.TryAddWithoutValidation("ChatGPT-Account-Id", accountId);
-                res = await FetchImpl("https://chatgpt.com/backend-api/codex/models?client_version=0.162.1", req).ConfigureAwait(false);
+                res = await FetchImpl(address, req).ConfigureAwait(false);
             }
             else
             {
                 using var client = new HttpClient();
-                using var req = new HttpRequestMessage(HttpMethod.Get, "https://chatgpt.com/backend-api/codex/models?client_version=0.162.1");
+                using var req = new HttpRequestMessage(HttpMethod.Get, address);
                 req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + token);
                 req.Headers.TryAddWithoutValidation("ChatGPT-Account-Id", accountId);
                 res = await client.SendAsync(req, cts.Token).ConfigureAwait(false);

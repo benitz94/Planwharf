@@ -74,6 +74,13 @@ public class LeadAllowedTests
         {
             window.Show(state);
             window.OpenSide("team");
+            window.ShowLocalState("off");
+            Assert.Contains("Off", Texts(window));
+            Assert.Contains("Turn on", Texts(window));
+            Assert.DoesNotContain("Connect the local models", Texts(window));
+            window.ShowLocalState("missing");
+            Assert.Contains("Get Magnitude", Texts(window));
+            window.ShowLocalState("on");
             Assert.Contains("Connect the local models", Texts(window));
 
             state["models"]!.AsArray().Insert(0, System.Text.Json.Nodes.JsonNode.Parse("""
@@ -88,8 +95,17 @@ public class LeadAllowedTests
             var texts = Texts(window);
             Assert.Contains("Local \u00B7 on this computer, no quota", texts);
             Assert.DoesNotContain("Connect the local models", texts);
+            Assert.Contains("On, ready to work", texts);
+            Assert.Contains("Turn off", texts);
+            Assert.DoesNotContain("Turn on", texts);
             Assert.Contains(TeamViews.Leads(TeamViews.Team(state)), model => model.Id == "local:qwen");
-            if (Environment.GetEnvironmentVariable("PLANWHARF_LOCAL_SHOT") is { Length: > 0 } shot) window.CaptureRenderedFrame()!.Save(shot);
+            if (Environment.GetEnvironmentVariable("PLANWHARF_LOCAL_SHOT") is { Length: > 0 } shot)
+            {
+                window.CaptureRenderedFrame()!.Save(shot);
+                Avalonia.LogicalTree.LogicalExtensions.GetLogicalDescendants(window).OfType<TextBlock>().First(text => text.Text == "Models on this computer").BringIntoView(new Avalonia.Rect(0, 0, 100, 400));
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                window.CaptureRenderedFrame()!.Save(shot + ".local.png");
+            }
         }
         finally { window.Close(); }
     }
@@ -115,5 +131,19 @@ public class LeadAllowedTests
             if (Environment.GetEnvironmentVariable("PLANWHARF_BARS_SHOT") is { Length: > 0 } shot) window.CaptureRenderedFrame()!.Save(shot);
         }
         finally { window.Close(); }
+    }
+
+    // Owner, 22 December 2026: the button names the new models of every company.
+    [Fact]
+    public void Looking_for_models_names_the_new_ones_and_who_did_not_answer()
+    {
+        static System.Text.Json.Nodes.JsonNode State(string models, string providers) => System.Text.Json.Nodes.JsonNode.Parse(
+            "{\"models\":[" + models + "],\"providerModels\":{\"providers\":[" + providers + "]}}")!;
+        const string old = """{"id":"claude:old","label":"Opus 5.5","available":true}""";
+        var before = TeamViews.Team(State(old, ""));
+        Assert.Equal("New models: Opus 5.6, GPT-6.3 Astra. They are in Team. Not checked: Grok.", TeamViews.LookResult(before, State(
+            old + """,{"id":"claude:new","label":"Opus 5.6","available":true},{"id":"codex:new","label":"GPT-6.3 Astra","available":true}""",
+            """{"providerId":"claude","label":"Claude","status":"current"},{"providerId":"grok","label":"Grok","status":"unread"},{"providerId":"local","label":"Local","status":"unread"}""")));
+        Assert.StartsWith("No new models.", TeamViews.LookResult(before, State(old, "")));
     }
 }

@@ -16,7 +16,7 @@ public static class LocalModels
     // With less, Claude Code spends its turns compacting the conversation (owner's trial, 20 December 2026).
     public const int SmallestContext = 49152;
     const int OutputTokens = 16000;
-    const string NotAnswering = "The local models do not answer at {0}. Start Magnitude (magnitude serve), then look for models again.";
+    const string NotAnswering = "The local models do not answer at {0}. Turn them on in Team, under Models on this computer.";
     static readonly HttpClient Http = new(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(5) };
 
     static string S(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : "";
@@ -29,6 +29,30 @@ public static class LocalModels
     // the Lead role: being connected is not enough.
     public static bool MayTakeOver(JsonObject? model) => !Is(model)
         || model!["roles"]?["orchestrator"] is JsonValue role && role.TryGetValue<bool>(out var on) && on;
+
+    // How hard the parts are that this model gets right, learned by using it (owner, 22 December 2026): it starts with
+    // light parts, goes up after three good ones in a row and down after two bad ones in its last five. After a fall it
+    // needs twice as many, so it does not go up and down all the time. First is false when even light parts go wrong.
+    public static (string Tier, bool First) Learned(IEnumerable<JsonObject> outcomes, string modelId)
+    {
+        int level = 0, inARow = 0, needed = 3;
+        var last = new Queue<bool>();
+        foreach (var row in outcomes)
+        {
+            // A change of model or a refusal says nothing about the quality of the work.
+            if (S(row["model"]) != modelId || S(row["role"]) != "Build" || row["switch"]?.GetValue<bool>() == true || row["refusal"] is not null) continue;
+            var good = row["ownFixed"] is JsonValue own && own.TryGetValue<int>(out var touched) ? touched == 0 : row["accepted"]?.GetValue<bool>() == true;
+            var size = S(row["size"]) switch { "light" => 0, "heavy" => 2, _ => 1 };
+            // An easier part done well does not show that harder ones would be; a harder one gone wrong was not its job.
+            if (good ? size < level : size > Math.Max(level, 0)) continue;
+            last.Enqueue(good);
+            if (last.Count > 5) last.Dequeue();
+            inARow = good ? inARow + 1 : 0;
+            if (inARow >= needed && level < 2) { level++; inARow = 0; last.Clear(); }
+            else if (last.Count(ok => !ok) >= 2 && level > -1) { level--; inARow = 0; needed = 6; last.Clear(); }
+        }
+        return (level switch { 2 => "premium", 1 => "default", _ => "light" }, level >= 0);
+    }
 
     public static string Address(JsonObject? item)
     {

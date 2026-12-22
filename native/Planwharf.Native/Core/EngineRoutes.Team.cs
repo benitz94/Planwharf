@@ -32,6 +32,8 @@ public static partial class EngineRoutes
         table["POST /api/accounts"] = AccountsPost;
         table["GET /api/skills"] = SkillsRoute;
         table["POST /api/providers/connections"] = ProviderConnectionsPost;
+        table["GET /api/local-models"] = LocalModelsGet;
+        table["POST /api/local-models"] = LocalModelsPost;
         table["GET /api/orchestrator/auto-switch"] = AutoSwitchGet;
         table["POST /api/orchestrator/auto-switch"] = AutoSwitchPost;
         table["POST /api/catalog/settings"] = CatalogSettings;
@@ -144,6 +146,29 @@ public static partial class EngineRoutes
         }
         var snapshot = await services.Orchestrator.SnapshotAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
         return TickReply(snapshot, services);
+    }
+
+    // The program that serves the models of this computer: how it is, and its switch.
+    static async Task<EngineReply> LocalModelsGet(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken) =>
+        Ok(new JsonObject { ["ok"] = true, ["state"] = await LocalServer.StateAsync(cancellationToken).ConfigureAwait(false) });
+
+    static async Task<EngineReply> LocalModelsPost(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
+    {
+        var input = ReadJson(request) as JsonObject;
+        if (input is null || !IsBool(input["on"], out var on) || !OnlyKeys(input, "on")) throw new RouteFailure(400, "Say whether to turn the local models on or off.");
+        if (!on && LocalServer.Working(services.Orchestrator.Store))
+            throw new RouteFailure(400, Strings.T("A local model is working on a step. Wait for it to finish, or stop the crew first."));
+        try
+        {
+            var state = LocalServer.Off;
+            if (on) state = await LocalServer.TurnOnAsync(TimeSpan.FromSeconds(60), cancellationToken).ConfigureAwait(false);
+            else await LocalServer.TurnOffAsync(TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
+            return Ok(new JsonObject { ["ok"] = true, ["state"] = state });
+        }
+        catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception or IOException or UnauthorizedAccessException)
+        {
+            throw new RouteFailure(400, error.Message);
+        }
     }
 
     static Task<EngineReply> SkillsRoute(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)

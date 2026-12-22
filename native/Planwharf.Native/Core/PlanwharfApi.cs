@@ -142,6 +142,10 @@ public sealed class PlanwharfApi
     // The models Magnitude serves on this computer.
     public Task<JsonNode?> AddLocalModelsAsync() => PostAsync("/api/providers/connections", new { id = LocalModels.ProviderId, label = LocalModels.Label, adapter = "local", baseUrl = LocalModels.DefaultAddress });
 
+    // Whether the program that serves them is on: "on", "starting", "off" or "missing" (not installed).
+    public async Task<string> LocalStateAsync() => (await GetAsync("/api/local-models"))["state"]?.GetValue<string>() ?? "";
+    public async Task<string> SwitchLocalAsync(bool on) => (await PostAsync("/api/local-models", new { on }))?["state"]?.GetValue<string>() ?? "";
+
     // A model reached through an API. The key stays in an environment variable; only its name is stored.
     public Task<JsonNode?> AddConnectionAsync(string label, string baseUrl, string apiProtocol, string? authEnv, IReadOnlyList<string> modelIds, bool toolsEnabled)
     {

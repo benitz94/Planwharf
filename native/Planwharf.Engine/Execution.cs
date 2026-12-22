@@ -752,12 +752,13 @@ public sealed partial class ExecutionBridge
     }
 
     void RecordOutcome(JsonObject mega, JsonObject sub, JsonObject? part, JsonObject? result, bool accepted, int fixedFiles,
-        bool switched = false, string? refusal = null, JsonObject? checkOutcomes = null)
+        bool switched = false, string? refusal = null, JsonObject? checkOutcomes = null, int? ownFixed = null)
     {
         var record = new JsonObject { ["model"] = sub["assignedModelId"]?.DeepClone(), ["role"] = StepRole(sub),
             ["size"] = sub["size"]?.DeepClone(), ["kind"] = (sub["type"] ?? mega["kind"])?.DeepClone(),
             ["switch"] = switched, ["refusal"] = refusal, ["accepted"] = accepted, ["fixed"] = fixedFiles,
             ["startedAt"] = part?["startedAt"]?.DeepClone(), ["endedAt"] = sub["finishedAt"]?.DeepClone() ?? JsonValue.Create(Options.Now()) };
+        if (ownFixed is not null) record["ownFixed"] = ownFixed;
         if (result is not null)
             foreach (var key in new[] { "tests", "testsReported", "testsPassed" })
                 if (result.ContainsKey(key)) record[key] = result[key]?.DeepClone();
@@ -787,11 +788,19 @@ public sealed partial class ExecutionBridge
         Execution.AppendStepOutcome(Options.Directory, record, Options.Files);
     }
 
-    void RecordAccepted(JsonObject mega, JsonObject sub, JsonObject? part, JsonObject? result, bool accepted, int fixedFiles)
+    void RecordAccepted(JsonObject mega, JsonObject sub, JsonObject? part, JsonObject? result, bool accepted, int fixedFiles, int? ownFixed = null)
     {
         mega["recordedOutcomeSubIds"] ??= new JsonArray();
         mega["recordedOutcomeSubIds"]!.AsArray().Add(sub["id"]?.DeepClone());
-        RecordOutcome(mega, sub, part, result, accepted, fixedFiles);
+        RecordOutcome(mega, sub, part, result, accepted, fixedFiles, ownFixed: ownFixed);
+    }
+
+    // How many files of this build the check changed: a fix in another model's part, or a new test, is not its mistake.
+    static int? OwnFixed(JsonObject? build, JsonObject check)
+    {
+        static HashSet<string> Files(JsonObject? result) => (result?["filesChanged"] as JsonArray ?? []).Select(file => Execution.Text(file).Replace('\\', '/').TrimStart('.', '/')).Where(file => file.Length > 0).ToHashSet();
+        var made = Files(build);
+        return made.Count == 0 ? null : Files(check).Count(made.Contains);
     }
 
     void CollectDecisions(JsonObject mega, JsonObject result)
@@ -889,7 +898,7 @@ public sealed partial class ExecutionBridge
                 foreach (var build in SubTasks(mega).Where(s => StepRole(s) == "Build" && Execution.Text(s["status"]) == "COMPLETE"))
                 {
                     if (OutcomeRecorded(mega, build)) continue;
-                    RecordAccepted(mega, build, PartFor(mega, build), ResultFor(build), fixedFiles == 0, fixedFiles);
+                    RecordAccepted(mega, build, PartFor(mega, build), ResultFor(build), fixedFiles == 0, fixedFiles, OwnFixed(ResultFor(build), result));
                 }
             }
             else if (!SubTasks(mega).Any(s => StepRole(s) == "Verify")) RecordAccepted(mega, sub, part, result, true, 0);

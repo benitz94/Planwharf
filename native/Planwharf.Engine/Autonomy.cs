@@ -464,7 +464,7 @@ public static class Autonomy
             {
                 quota = ", " + JsNumber(leftVal) + "% quota left";
             }
-            else quota = ", quota not reported";
+            else quota = provider == LocalModels.ProviderId ? ", on this computer: no quota used" : ", quota not reported";
             return $"{id} ({label}, provider {provider}, {tier}{quota})";
         }
 
@@ -486,6 +486,8 @@ public static class Autonomy
         parts.Add("Files that every part would touch (project files such as .csproj or package.json, shared configuration) belong to one last integration part that depends on the others. A part may also change the files of the parts it depends on, once they are finished.");
         parts.Add("Each model has a weight: light, default or premium. Planwharf enforces it: a light part goes to a light model, a normal part to a default or light model, a heavy part to any model; a part given to a heavier model is moved to a lighter one when there is one. Strong models working at the same time drain their company's shared quota fast: keep premium models for heavy parts.");
         parts.Add("Spread the parts over different models and companies: each company has its own quota, and many parts on one company drain it and leave the others idle. Models of the same company are different models too. Planwharf moves a part to a less busy model of the same weight when one model or company has more than its share.");
+        if (builders.OfType<JsonObject>().Any(IsLocal))
+            parts.Add("A model of provider local runs on this computer and costs nothing. Planwharf gives it every part up to its weight, so cut out as light the small, clear parts that need no judgement, and write their instructions in full: exact files, what to change, how to check it. It works on one part at a time: do not make other parts wait for its parts without need.");
         parts.Add("Also name \"verify\": the model that checks the whole work at the end, allowed to verify, ideally from a company that built none of the parts.");
 
         var builderDescs = new List<string>();
@@ -689,6 +691,12 @@ public static class Autonomy
         ["heavy"] = ["premium", "default", "light"]
     };
 
+    // Free work first (owner, 22 December 2026): a model of this computer uses no quota, so it takes every part up to
+    // the weight its results earned (LocalModels.Learned), and is never given a harder one to spread the load.
+    static bool IsLocal(JsonObject model) => model["provider"] is JsonValue provider && provider.TryGetValue<string>(out var text) && text == LocalModels.ProviderId;
+    static bool LocalCan(JsonObject model, string size) => IsLocal(model) && model["first"]?.GetValueKind() != JsonValueKind.False && model["tier"] is JsonValue value && value.TryGetValue<string>(out var tier)
+        && Array.IndexOf(FITS["heavy"], tier) is >= 0 and var strength && strength <= (size switch { "light" => 2, "normal" => 1, _ => 0 });
+
     // After the weights, no model and no company takes more than its share of the parts while another
     // model of an allowed weight has room. The lead's choice stays when it is within its share.
     public static JsonObject SpreadParts(JsonArray? parts, JsonArray? builders)
@@ -709,10 +717,12 @@ public static class Autonomy
             var rawSize = part["size"] is JsonValue sizeValue && sizeValue.TryGetValue<string>(out var sizeText) ? sizeText : "";
             var size = SIZES.Contains(rawSize) ? rawSize : "normal";
             var named = part["model"] is JsonValue modelValue && modelValue.TryGetValue<string>(out var modelText) ? modelText : null;
-            var allowed = list.Where(model => model["tier"] is JsonValue tier && tier.TryGetValue<string>(out var tierText) && ALLOWED_TIERS[size].Contains(tierText)).ToList();
+            var allowed = list.Where(model => model["tier"] is JsonValue tier && tier.TryGetValue<string>(out var tierText) && ALLOWED_TIERS[size].Contains(tierText)
+                && (!IsLocal(model) || Id(model) == named)).ToList();
             var current = allowed.FirstOrDefault(model => Id(model) == named);
             var chosen = named;
-            if (allowed.Count > 1)
+            var free = list.Any(model => Id(model) == named && LocalCan(model, size));
+            if (allowed.Count > 1 && !free)
             {
                 var companies = allowed.Select(CompanyOf).Distinct().Count();
                 var modelShare = (int)Math.Ceiling((double)total / allowed.Count);
@@ -778,7 +788,11 @@ public static class Autonomy
                 var currentTier = current?["tier"]?.GetValue<string>();
                 var chosen = model;
 
-                if (current is null || currentTier is null || !ALLOWED_TIERS[size].Contains(currentTier))
+                if (builderList.Where(model => LocalCan(model, size)).OrderBy(model => load.GetValueOrDefault(model["id"]!.GetValue<string>())).FirstOrDefault() is { } local)
+                {
+                    if (current is null || !LocalCan(current, size)) chosen = local["id"]!.GetValue<string>();
+                }
+                else if (current is null || currentTier is null || !ALLOWED_TIERS[size].Contains(currentTier))
                 {
                     foreach (var tier in FITS[size])
                     {

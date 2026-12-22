@@ -117,25 +117,9 @@ public sealed partial class MainWindow
                 new TextBlock { Text = Strings.Format(provider.Models == 1 ? "{0} model" : "{0} models", provider.Models), Foreground = Palette.Muted, FontSize = 12 } } }, actions } }, false));
         }
         if (accountSignInCommand.Length > 0) tools.Children.Add(new SelectableTextBlock { Text = accountSignInCommand, TextWrapping = TextWrapping.Wrap, Foreground = Palette.Text });
-        var look = Look.Button(Strings.T("Look for models again"), "refresh", Look.Kind.Small);
-        look.HorizontalAlignment = HorizontalAlignment.Left;
-        look.Click += async (_, _) => await TeamDoAsync(() => api!.RefreshModelsAsync(), Strings.T("Model list updated."));
-        tools.Children.Add(look);
         side.Children.Add(tools);
 
-        if (!team.Providers.Any(provider => provider.Id == LocalModels.ProviderId))
-        {
-            var local = Look.Section("chip", Palette.Accent, Palette.AccentSoft, Strings.T("Models on this computer"), Strings.T("For a model Magnitude runs on this computer, such as Qwen4. It has no quota and costs nothing. Start Magnitude first."));
-            var find = Look.Button(Strings.T("Connect the local models"), "plug", Look.Kind.Small);
-            find.HorizontalAlignment = HorizontalAlignment.Left;
-            find.Click += async (_, _) => await TeamDoAsync(async () =>
-            {
-                await api!.AddLocalModelsAsync();
-                await api.RefreshModelsAsync();
-            }, Strings.T("Local models connected. They are on the bench: press Lead, Build or Verify on the one you want."));
-            local.Children.Add(find);
-            side.Children.Add(local);
-        }
+        side.Children.Add(LocalSection(team.Providers.Any(provider => provider.Id == LocalModels.ProviderId)));
 
         var connect = Look.Section("plug", Palette.Lead, Palette.LeadSoft, Strings.T("Connect a model by API"), Strings.T("For a model you reach through an API, such as DeepSeek or Kimi. The key stays in an environment variable on this computer; Planwharf stores only the variable\u0027s name."));
         var fold2 = Fold(Strings.T("Add an API connection"), ConnectionForm());
@@ -143,6 +127,111 @@ public sealed partial class MainWindow
         connect.Children.Add(fold2);
         side.Children.Add(connect);
     }
+
+    bool lookingForModels;
+
+    async Task LookForModelsAsync()
+    {
+        if (api == null || snapshot == null || lookingForModels) return;
+        var before = TeamViews.Team(snapshot);
+        lookingForModels = true; sideSig = null; Render();
+        try
+        {
+            actionError = null;
+            var after = await api.RefreshModelsAsync();
+            hint.Text = after == null ? Strings.T("Model list updated.") : TeamViews.LookResult(before, after);
+            hint.Foreground = Palette.Accent;
+        }
+        catch (Exception error) { ShowActionError(error.Message); }
+        finally { lookingForModels = false; }
+        sideSig = null;
+        await RefreshAsync(readOnly: false, queueAfterCurrent: true);
+    }
+
+    // The models this computer runs: how their program is, and one button to turn it on or off.
+    string localState = "";
+    bool localSwitching, localLoading;
+
+    Control LocalSection(bool connected)
+    {
+        var section = Look.Section("chip", Palette.Accent, Palette.AccentSoft, Strings.T("Models on this computer"),
+            Strings.T("For the models Magnitude runs on this computer, such as Qwen4. They have no quota and cost nothing."));
+        var (text, colour, soft) = localState switch
+        {
+            LocalServer.On => (Strings.T("On, ready to work"), Palette.Accent, Palette.AccentSoft),
+            LocalServer.Starting => (Strings.T("Starting…"), Palette.Warn, Palette.WarnSoft),
+            LocalServer.Off => (Strings.T("Off"), Palette.Muted, Palette.Surface2),
+            LocalServer.Missing => (Strings.T("Magnitude is not installed"), Palette.Muted, Palette.Surface2),
+            _ => (Strings.T("Checking…"), Palette.Muted, Palette.Surface2)
+        };
+        if (localSwitching) (text, colour, soft) = (localState == LocalServer.On ? Strings.T("Turning off…") : Strings.T("Starting…"), Palette.Warn, Palette.WarnSoft);
+        var status = Look.Badge(text, colour, soft);
+        status.HorizontalAlignment = HorizontalAlignment.Left;
+        section.Children.Add(status);
+        if (localSwitching) return section;
+
+        var buttons = new WrapPanel();
+        void Offer(string label, string icon, Look.Kind kind, Func<Task> press)
+        {
+            var button = Look.Button(label, icon, kind);
+            button.Margin = new Thickness(0, 0, 8, 0);
+            button.Click += async (_, _) => await press();
+            buttons.Children.Add(button);
+        }
+        if (localState == LocalServer.Off) Offer(Strings.T("Turn on"), "power", Look.Kind.Primary, () => SwitchLocalAsync(true, connected));
+        if (localState == LocalServer.On && !connected) Offer(Strings.T("Connect the local models"), "plug", Look.Kind.Primary, () => SwitchLocalAsync(true, false));
+        if (localState is LocalServer.On or LocalServer.Starting) Offer(Strings.T("Turn off"), "power", Look.Kind.Small, () => SwitchLocalAsync(false, connected));
+        if (localState == LocalServer.Missing) Offer(Strings.T("Get Magnitude"), "plug", Look.Kind.Small, () => OpenLink("https://magnitude.dev"));
+        if (buttons.Children.Count > 0) section.Children.Add(buttons);
+        return section;
+    }
+
+    async Task SwitchLocalAsync(bool on, bool connected)
+    {
+        if (api == null || localSwitching) return;
+        var before = localState;
+        localSwitching = true; Render();
+        var done = "";
+        try
+        {
+            actionError = null;
+            localState = await api.SwitchLocalAsync(on);
+            if (on && localState != LocalServer.On) done = Strings.T("The local models are still starting. Look here again in a minute.");
+            else
+            {
+                if (on && !connected) await api.AddLocalModelsAsync();
+                await api.RefreshModelsAsync();
+                done = !on ? Strings.T("Local models turned off.") : connected ? Strings.T("Local models turned on.")
+                    : Strings.T("Local models connected. They are on the bench: press Lead, Build or Verify on the one you want.");
+            }
+            hint.Text = done; hint.Foreground = Palette.Accent;
+        }
+        catch (Exception error) { if (localState.Length == 0) localState = before; ShowActionError(error.Message); }
+        finally { localSwitching = false; }
+        sideSig = null;
+        await RefreshAsync(readOnly: false, queueAfterCurrent: true);
+    }
+
+    async Task LoadLocalStateAsync()
+    {
+        if (api == null || localLoading || localSwitching) return;
+        localLoading = true;
+        try
+        {
+            var before = localState;
+            var now = await api.LocalStateAsync();
+            if (closed || localSwitching || now == before) return;
+            localState = now; Render();
+            // Turned on or off outside Planwharf: its models become available or not.
+            if (before.Length > 0 && now is LocalServer.On or LocalServer.Off && snapshot is { } state
+                && TeamViews.Team(state).Providers.Any(provider => provider.Id == LocalModels.ProviderId)) await api.RefreshModelsAsync();
+        }
+        catch (Exception) when (!closed) { /* The next refresh asks again. */ }
+        finally { localLoading = false; }
+    }
+
+    // For the window tests: the local models as the computer would report them.
+    public void ShowLocalState(string state) { localState = state; Render(); }
 
     // Team filters: by company, by weight and by state. "All" and "None" act on the models shown only.
     readonly Dictionary<string, string> teamFilter = new() { ["company"] = "", ["weight"] = "", ["state"] = "" };
@@ -155,6 +244,12 @@ public sealed partial class MainWindow
     Control FilterBar(TeamView team, IReadOnlyList<TeamModel> offered, IReadOnlyList<TeamModel> shown)
     {
         var section = Look.Section("research", Palette.Build, Palette.BuildSoft, Strings.T("Find models"));
+        // At the top, where the owner looks for a model that just came out (22 December 2026). It asks every company.
+        var look = Look.Button(lookingForModels ? Strings.T("Looking for models…") : Strings.T("Look for models again"), "refresh", Look.Kind.Small);
+        look.HorizontalAlignment = HorizontalAlignment.Left;
+        look.IsEnabled = !lookingForModels;
+        look.Click += async (_, _) => await LookForModelsAsync();
+        section.Children.Add(look);
         WrapPanel Choices(string key, params (string Value, string Text)[] options)
         {
             var row = new WrapPanel();
