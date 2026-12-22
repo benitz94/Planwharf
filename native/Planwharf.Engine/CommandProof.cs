@@ -120,6 +120,42 @@ public static class CommandProof
         return last.All(part => Folder(part.Text) is not null || wanted.Contains(part.Text)) ? Relation.IsCheck : Relation.ProvesPass;
     }
 
+    static readonly Regex RunsTests = new(@"^(?:--test|unittest|pytest|test|test:\S+|jest|vitest|mocha)$", RegexOptions.CultureInvariant);
+    static readonly Regex ChangesNoTest = new(@"^(?:-v+|-q+|-B|--verbose|--quiet|PYTHONDONTWRITEBYTECODE=1)$", RegexOptions.CultureInvariant);
+    static readonly Regex PicksTests = new(@"^(?:--filter|-k|-t|--testNamePattern|--test-name-pattern|-g|--grep)(?<value>=\S+)?$", RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Whether one run of tests holds all the tests of another: "unittest test_a" holds "unittest test_a.One", and
+    /// "dotnet test X" holds "dotnet test X --filter Y". Only the text is compared, and any other difference is a no.
+    /// </summary>
+    public static bool Covers(string? whole, string? part)
+    {
+        static (string? Folder, string Text)? Only(string? command)
+        {
+            if (Split(ActivityEvidence.UnwrapShell(command ?? "")) is not { } parts || parts.Any(item => item.Before is not ("" or "&&"))) return null;
+            var runs = parts.Where(item => Folder(item.Text) is null).ToList();
+            return runs.Count == 1 ? (parts.Select(item => Folder(item.Text)).LastOrDefault(dir => dir is not null), runs[0].Text) : null;
+        }
+        static List<string> Words(string text) => text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Where(word => !ChangesNoTest.IsMatch(word)).ToList();
+
+        if (Only(whole) is not { } all || Only(part) is not { } some) return false;
+        if (all.Folder is not null && some.Folder is not null && !SameFolder(all.Folder, some.Folder)) return false;
+        var (wide, narrow) = (Words(all.Text), Words(some.Text));
+        var runner = wide.FindIndex(RunsTests.IsMatch);
+        if (runner < 0 || narrow.Count < wide.Count) return false;
+        for (var i = 0; i < wide.Count; i++)
+        {
+            if (wide[i] == narrow[i]) continue;
+            if (i <= runner || wide[i].StartsWith('-') || !new[] { ".", "::", "/" }.Any(sign => narrow[i].StartsWith(wide[i].TrimEnd('/') + sign, StringComparison.Ordinal))) return false;
+        }
+        for (var i = wide.Count; i < narrow.Count; i++)
+        {
+            var picks = PicksTests.Match(narrow[i]);
+            if (!picks.Success || (!picks.Groups["value"].Success && ++i >= narrow.Count)) return false;
+        }
+        return true;
+    }
+
     static string? Folder(string part) => part.StartsWith("cd ", StringComparison.Ordinal) ? part[3..].Trim() : null;
 
     static bool SameFolder(string left, string right)
