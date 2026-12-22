@@ -275,9 +275,14 @@ public static class Autonomy
         var parts = new List<string>
         {
             $"Autonomous review of project {name}. The current MegaTask finished.",
-            $"Goal: {(Truthy(options, "goal") ? JsText(options, "goal") : "not recorded")}",
-            "Recorded results:"
+            $"Goal: {(Truthy(options, "goal") ? JsText(options, "goal") : "not recorded")}"
         };
+        if (Truthy(options, "asked"))
+        {
+            parts.Add(JsText(options, "asked"));
+            parts.Add("Judge the work against that request too: work that does something else is not done, even when its tests pass.");
+        }
+        parts.Add("Recorded results:");
 
         if (lines.Count > 0) parts.AddRange(lines);
         else parts.Add("- none recorded");
@@ -325,9 +330,10 @@ public static class Autonomy
         var parts = new List<string>
         {
             $"Autonomous review of project {JsText(options, "name")}. The current MegaTask stopped before the goal was met ({reason}).",
-            $"Goal: {(Truthy(options, "goal") ? JsText(options, "goal") : "not recorded")}",
-            "Recorded results:"
+            $"Goal: {(Truthy(options, "goal") ? JsText(options, "goal") : "not recorded")}"
         };
+        if (Truthy(options, "asked")) parts.Add(JsText(options, "asked"));
+        parts.Add("Recorded results:");
         if (lines.Count > 0) parts.AddRange(lines);
         else parts.Add("- none recorded");
         parts.Add("Inspect the project folder (files, git log, git diff) to see what is already done. Do not edit files.");
@@ -473,7 +479,8 @@ public static class Autonomy
             $"Autonomous planning for project {name}. Goal: {goal ?? "not recorded"}"
         };
 
-        if (!string.IsNullOrEmpty(quoted))
+        if (Truthy(options, "asked")) parts.Add(JsText(options, "asked"));
+        else if (!string.IsNullOrEmpty(quoted))
         {
             parts.Add($"You told the user in the chat, before this work started:\n<<<\n{quoted}\n>>>");
         }

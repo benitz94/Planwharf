@@ -120,6 +120,8 @@ public sealed class ExecutionOptions
     public Worktrees.GitRunner? Git { get; init; }
     public Func<string, string, string, string, string, int, Worktrees.Part?>? CreateWorktree { get; init; }
     public PlanFile? Plan { get; init; }
+    // The owner's own words behind the goal (OwnerRequest), for every worker of the job.
+    public Func<JsonObject, string>? OwnerRequest { get; init; }
     public Func<string, bool>? SafeGitWorkspace { get; init; }
 }
 
@@ -1550,7 +1552,9 @@ public sealed partial class ExecutionBridge
             : "";
         if (scope.Length > 0 && sub["scopeViolation"] is JsonArray { Count: > 0 } violations)
             scope += $"\nLast time this part was stopped for changing files outside its scope: {string.Join(", ", violations.Select(Execution.Text))}. Do not touch them: if the work needs them, say so in your result and stop.";
-        var detail = TakeoverText(sub) + $"{(job.ContainsKey("detail") ? job["detail"]?.ToString() ?? "null" : "undefined")}\n\nSubTask: {(sub.ContainsKey("detail") ? sub["detail"]?.ToString() ?? "null" : "undefined")}{scope}{(research ? "" : "\n\n" + NotABlocker)}\n\n" +
+        var asked = research ? "" : Options.OwnerRequest?.Invoke(item) ?? "";
+        if (asked.Length > 0) asked = "\n\n" + asked + "\nDo only the SubTask below; the request is there so that what you build is what was asked.";
+        var detail = TakeoverText(sub) + $"{(job.ContainsKey("detail") ? job["detail"]?.ToString() ?? "null" : "undefined")}{asked}\n\nSubTask: {(sub.ContainsKey("detail") ? sub["detail"]?.ToString() ?? "null" : "undefined")}{scope}{(research ? "" : "\n\n" + NotABlocker)}\n\n" +
             (research ? $"Source project (read only for research): {projectFolder ?? "null"}" : $"Project folder (work here): {folder ?? "null"}") +
             "\n\nDurable handoff:\n" + handoff.ToJsonString(Execution.Json);
         var request = (JsonObject)part.DeepClone();

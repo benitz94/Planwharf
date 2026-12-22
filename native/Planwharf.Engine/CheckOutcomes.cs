@@ -160,7 +160,9 @@ public static class CheckOutcomes
             // "git merge-base …" that the worker lists without an observed exit tests nothing, so it does not hold
             // finished work back (owner's attempt-248, 21 December 2026). A failure still does.
             var onlyShown = Text(command["outcome"]) == Passed && !IsObservedPass(command) && CommandProof.OnlyShows(Text(command["command"]));
-            command["required"] = !onlyShown && group.Any(item => Flag(item.Entry, "required"));
+            var onlyReport = Text(command["outcome"]) == Failed && CommandProof.OnlyWritesReport(Text(command["command"]),
+                Text(command["rawEvidence"]?["output"]), Text(command["attemptId"]));
+            command["required"] = !onlyShown && !onlyReport && group.Any(item => Flag(item.Entry, "required"));
             command["runtime"] = group.Any(item => Flag(item.Entry, "runtime"));
             command["evidenceIndexes"] = new JsonArray(group.Select(item => (JsonNode?)JsonValue.Create(item.Index)).ToArray());
             commands.Add((JsonNode)command);

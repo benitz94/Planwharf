@@ -82,8 +82,51 @@ public class CheckOutcomesTests
         Assert.Null(CheckOutcomes.FormatUnmetSummary(CheckOutcomes.Aggregate(entries.OfType<JsonObject>())));
     }
 
+    const string ReportPath = "/home/me/.config/Planwharf/data/.attempts-plan/results/attempt-253.json";
+    const string Quotes = "/bin/bash: -c: line 1: unexpected EOF while looking for matching `\"'";
+
+    // Owner's attempt-253, 22 December 2026: 29 tests passed, yet the lead sent the work back twice. "make" and a
+    // python one-liner were not recognized in their shell wrapper, and a slip while writing the report was a failed test.
+    [Fact]
+    public void Finished_work_is_not_held_back_by_its_shell_wrapper_or_by_a_slip_in_writing_the_report()
+    {
+        const string folder = " in /home/me/First_project/prova-qwen";
+        var tail = string.Join("\n",
+            "exec", "/bin/bash -lc make" + folder, " succeeded in 0ms:", "Ran 29 tests in 0.008s", "OK",
+            "exec", "/bin/bash -lc \"python3 -c 'import csv; p=\\\"out.csv\\\"; assert p'\"" + folder, " succeeded in 0ms:", "[]",
+            "exec", "/bin/bash -lc \"python3 -c 'import json; p=Path(\\\"" + ReportPath + "\\\"); p.write_text(\\\"l'output\\\")'\"" + folder, " exited 2 in 0ms:", Quotes,
+            "codex", "Done.");
+        var evidence = CheckOutcomes.ExtractCommands(ActivityEvidence.TechnicalEvidence(tail, new JsonObject { ["adapter"] = "codex" }), new JsonObject { ["attemptId"] = "attempt-253" }).OfType<JsonObject>().ToList();
+        Assert.Equal(3, evidence.Count);
+        evidence.Add(Evidence("make", provenance: "reported", attempt: "attempt-253"));
+        evidence.Add(Evidence("python3 -c 'import csv; p=\"out.csv\"; assert p'", provenance: "reported", attempt: "attempt-253"));
+        Assert.Null(CheckOutcomes.FormatUnmetSummary(CheckOutcomes.Aggregate(evidence)));
+    }
+
+    [Theory]
+    // Writing the report of this attempt went wrong: not a test.
+    [InlineData("python3 -c 'import json; open(\"" + ReportPath + "\",\"w\").write(x)'", "NameError: x", false)]
+    [InlineData("python3 -c 'write(\"" + ReportPath + "\", \"l'output\")", Quotes, false)]
+    // These still count: a test, a test beside the report, a test started by the script, another file.
+    [InlineData("npm test", "1 failing", true)]
+    [InlineData("npm test", Quotes, true)]
+    [InlineData("npm test && python3 -c 'open(\"" + ReportPath + "\",\"w\")'", "1 failing", true)]
+    [InlineData("python3 -c 'import subprocess; subprocess.run(t, check=True); open(\"" + ReportPath + "\",\"w\")'", "1 failing", true)]
+    [InlineData("python3 -c 'open(\"results/attempt-9.json\")'", "FileNotFoundError", true)]
+    public void Only_a_slip_in_writing_its_own_report_is_not_a_failed_check(string command, string output, bool blocks)
+    {
+        var failed = Evidence(command, exit: 1, status: "FAILED", attempt: "attempt-253");
+        failed["output"] = output;
+        var outcomes = CheckOutcomes.Aggregate([Evidence("make", exit: 0, attempt: "attempt-253"), failed]);
+        Assert.Equal(blocks, CheckOutcomes.HasUnmetRequiredChecks(outcomes));
+        Assert.Equal(blocks ? CheckOutcomes.Failed : CheckOutcomes.Passed, outcomes["outcome"]!.GetValue<string>());
+    }
+
     [Theory]
     [InlineData("/bin/bash -lc 'npm test'", "npm test")]
+    [InlineData("/bin/bash -lc make", "make")]
+    [InlineData("/bin/bash -lc \"node -e 'say(\\\"hi\\\")'\"", "node -e 'say(\"hi\")'")]
+    [InlineData("/bin/bash -lc \"a\" \"b\"", "/bin/bash -lc \"a\" \"b\"")]
     [InlineData("bash -lc 'echo '\\''hi'\\'''", "echo 'hi'")]
     [InlineData("npm test", "npm test")]
     public void A_shell_wrapper_is_removed_from_a_ran_command(string ran, string command) =>

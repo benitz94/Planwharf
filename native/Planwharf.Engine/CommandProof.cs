@@ -48,9 +48,30 @@ public static class CommandProof
             parts.All(part => part.Before is "" or "&&" && (Folder(part.Text) is not null || (Shows.IsMatch(part.Text) && !Asks.IsMatch(part.Text))));
     }
 
+    static readonly Regex Script = new(@"^(?:python3?|node) -(?:c|e) ", RegexOptions.CultureInvariant);
+    static readonly Regex StartsOthers = new(@"subprocess|os\.system|os\.popen|child_process|exec(?:File)?Sync", RegexOptions.CultureInvariant);
+    static readonly Regex ShellCouldNotRead = new(@"^\S*(?:bash|zsh|sh): .*(?:unexpected EOF while looking for matching|syntax error)", RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// A failed command that only tried to write this attempt's own report. The report was then written another way, or
+    /// the step has no result and fails for that, so the slip is not a failed test (owner's attempt-253, 22 December 2026:
+    /// 29 tests passed and the lead sent the work back). Either the shell could not read the line, so nothing of it ran,
+    /// or it is one script that starts no other program.
+    /// </summary>
+    public static bool OnlyWritesReport(string? command, string? output, string? attemptId)
+    {
+        var text = ActivityEvidence.UnwrapShell(command ?? "");
+        if (string.IsNullOrWhiteSpace(attemptId) || !text.Replace('\\', '/').Contains("/results/" + attemptId + ".json", StringComparison.Ordinal)) return false;
+        // A long command is saved with its end cut off, on a line of its own.
+        var oneLine = !text.Replace("\n[excerpt truncated]", "").Contains('\n');
+        return (oneLine && ShellCouldNotRead.IsMatch((output ?? "").Trim())) ||
+            (Script.IsMatch(text) && !StartsOthers.IsMatch(text) && Split(text) is { Count: 1 });
+    }
+
     public static Relation Relate(string? ran, string? check)
     {
-        ran = (ran ?? "").Trim();
+        // Records saved before a wrapper was understood still hold it.
+        ran = ActivityEvidence.UnwrapShell(ran ?? "");
         check = (check ?? "").Trim();
         if (ran.Length == 0 || check.Length == 0) return Relation.Unrelated;
         if (string.Equals(ran, check, StringComparison.Ordinal)) return Relation.IsCheck;
