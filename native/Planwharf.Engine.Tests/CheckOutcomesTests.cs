@@ -354,6 +354,52 @@ public class CheckOutcomesTests
         Assert.False(CheckOutcomes.HasUnmetRequiredChecks(second));
     }
 
+    // The owner's attempts 262 and 263, 22 December 2026: the verifier's own new tests found a defect, it fixed it, ran
+    // the whole suite and reported the first failure honestly. The work was sent back for that failure.
+    [Fact]
+    public void A_failed_part_of_the_tests_is_settled_by_a_later_run_of_all_of_them()
+    {
+        const string part = "python3 -B -m unittest test_spese.IndependentCategoryVerificationTests -v", all = "python3 -B -m unittest test_spese -v";
+        var said = Verifying(Evidence(part, null, "reported", attempt: "attempt-263"));
+        said["status"] = "FAILED";
+        said["evidence"] = "Before fix: four tests ran; Unicode case-insensitive matching failed. The final full suite passed after the fix.";
+        JsonObject[] work = [
+            Evidence("python3 -m unittest test_spese -v", null, "reported", attempt: "attempt-262"),
+            Verifying(Evidence("cat spese.py", 0, attempt: "attempt-263")),
+            Verifying(Evidence(part, 1, attempt: "attempt-263")),
+            Verifying(Evidence(all, 0, attempt: "attempt-263")),
+            Verifying(Evidence(all, null, "reported", attempt: "attempt-263")),
+            said];
+        var outcome = CheckOutcomes.Aggregate(work.Select(entry => (JsonObject)entry.DeepClone()));
+        Assert.Equal(CheckOutcomes.Passed, outcome["outcome"]!.GetValue<string>());
+        Assert.Null(CheckOutcomes.FormatUnmetSummary(CheckOutcomes.Deserialize(CheckOutcomes.Serialize(outcome))));
+        Assert.Contains(outcome["entries"]!.AsArray(), entry => entry!["outcome"]!.GetValue<string>() == CheckOutcomes.Failed);
+
+        // The whole run came first, or failed, or a failure was only told and never seen: still held back.
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([Evidence(all, 0, attempt: "a"), Evidence(part, 1, attempt: "a")])));
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([Evidence(part, 1, attempt: "a"), Evidence(all, 1, attempt: "a")])));
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([Evidence(all, 0, attempt: "attempt-263"), said])));
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([
+            Evidence(part, 1, attempt: "a"), Evidence(all, 0, attempt: "a"), Evidence(part, 1, attempt: "b")])));
+    }
+
+    [Theory]
+    [InlineData("python3 -m unittest test_a -v", "python3 -B -m unittest test_a.One.test_x", true)]
+    [InlineData("pytest tests", "pytest tests/test_a.py::test_x -q", true)]
+    [InlineData("cd native && dotnet test Engine.Tests", "dotnet test Engine.Tests --filter Name~X", true)]
+    [InlineData("npm test", "npm test", true)]
+    [InlineData("python3 -m unittest test_a.One", "python3 -m unittest test_a", false)]
+    [InlineData("python3 -m unittest test_a", "python3 -m unittest test_ab", false)]
+    [InlineData("pytest a.py", "pytest a.py b.py", false)]
+    [InlineData("go test", "go test ./...", false)]
+    [InlineData("dotnet test Engine.Tests", "dotnet test Engine.Tests -c Release", false)]
+    [InlineData("python3 app.py", "python3 app.py bad.csv", false)]
+    [InlineData("python3 app data", "python3 app data.x", false)]
+    [InlineData("npm test | tail", "npm test", false)]
+    [InlineData("cd a && npm test", "cd b && npm test", false)]
+    public void Only_a_run_that_holds_the_same_tests_covers_a_part(string all, string part, bool covers) =>
+        Assert.Equal(covers, CommandProof.Covers(all, part));
+
     [Fact]
     public void Work_is_still_held_back_when_its_check_proves_nothing()
     {

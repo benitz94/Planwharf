@@ -150,10 +150,11 @@ public static class CheckOutcomes
                 if (effective == null || identifiedRetryPass || EvidenceRank(candidate) > EvidenceRank(effective))
                     effective = candidate;
             }
+            // A failure that a later run of the same tests, or of more, settled.
+            var settled = Text(effective!["outcome"]) == Failed ? SettlingRun(entries, group.Select(item => item.Index).ToList()) : null;
             // A pass that was only reported is confirmed by the command that really ran, in the same or a later
             // attempt, when the worker wrote it differently (owner's attempt-243, 21 December 2026).
-            if (Text(effective!["outcome"]) == Passed && !IsObservedPass(effective) &&
-                ConfirmingRun(entries, group.Last().Index) is { } confirmed)
+            if ((settled ?? (Text(effective["outcome"]) == Passed && !IsObservedPass(effective) ? ConfirmingRun(entries, group.Last().Index) : null)) is { } confirmed)
             {
                 var text = effective["command"]?.DeepClone();
                 var normalized = effective["normalizedCommand"]?.DeepClone();
@@ -233,6 +234,23 @@ public static class CheckOutcomes
             return copy;
         }));
         return Text(alone["outcome"]) == Passed ? entries.IndexOf(own[0]) : -1;
+    }
+
+    // The verifier's new tests failed, it fixed the program, ran the whole suite and reported the first failure honestly:
+    // that failure sent good work back (owner's attempt-263, 22 December 2026). Every attempt that says this check failed
+    // must have really run it, and after its last failure a run that holds the same tests must have passed.
+    static JsonObject? SettlingRun(List<JsonObject> entries, List<int> group)
+    {
+        JsonObject? settling = null;
+        foreach (var attempt in group.Where(i => Text(entries[i]["outcome"]) == Failed).GroupBy(i => Text(entries[i]["attemptId"]) ?? ""))
+        {
+            var seen = attempt.Where(i => Text(entries[i]["provenance"]) == Observed).ToList();
+            if (string.IsNullOrWhiteSpace(attempt.Key) || seen.Count == 0) return null;
+            settling = entries.Skip(seen[^1] + 1).LastOrDefault(entry => IsObservedPass(entry) && !string.IsNullOrWhiteSpace(Text(entry["attemptId"])) &&
+                CommandProof.Covers(Text(entry["command"]), Text(entries[seen[^1]]["command"])));
+            if (settling is null) return null;
+        }
+        return settling;
     }
 
     // The last observed run of the reported check at entries[index], if it passed.
