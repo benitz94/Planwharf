@@ -978,6 +978,57 @@ public sealed class RunnerTests
         }
     }
 
+    // The owner's attempt-264, 22 December 2026: a local worker wrote 19 MB, delivered its result in the last line, and
+    // Planwharf had stopped listening after the first 8 MB. Nine minutes of good work were done again.
+    [Fact]
+    public void Run_keeps_the_result_at_the_end_of_a_very_long_output()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "pw-runner-long-" + Guid.NewGuid());
+        var folder = Path.Combine(tempDir, "proj");
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var resultPath = Path.Combine(tempDir, "res.txt");
+            var structuredPath = Path.Combine(tempDir, "res.json");
+            var jobFile = Path.Combine(tempDir, "job.json");
+            File.WriteAllText(jobFile, JsonSerializer.Serialize(new
+            {
+                linkedFolder = folder, folder, result = resultPath, attempt = "attempt-long", resultId = "R-long", subTaskId = "sub-long", megaTaskId = "mega-long",
+                structuredResultPath = structuredPath, exitPath = Path.Combine(tempDir, "res.exit.json"), worker = "LongWorker",
+                model = new { provider = "claude", adapter = "claude", cli = "claude-long", modelRouting = "configured", alwaysApprove = true }
+            }));
+            var note = new JsonObject { ["type"] = "stream_event", ["event"] = new JsonObject { ["type"] = "ping", ["text"] = new string('x', 4000) } }.ToJsonString() + "\n";
+            var long_ = new System.Text.StringBuilder();
+            while (long_.Length < 19_000_000) long_.Append(note);
+            long_.Append(new JsonObject { ["type"] = "system", ["subtype"] = "init", ["model"] = "claude-long" }.ToJsonString()).Append('\n');
+            long_.Append(new JsonObject
+            {
+                ["type"] = "result", ["subtype"] = "success", ["is_error"] = false, ["result"] = "Done.",
+                ["modelUsage"] = new JsonObject { ["claude-long"] = new JsonObject { ["inputTokens"] = 1, ["outputTokens"] = 1 } },
+                ["structured_output"] = new JsonObject
+                {
+                    ["resultId"] = "R-long", ["attemptId"] = "attempt-long", ["subTaskId"] = "sub-long", ["megaTaskId"] = "mega-long",
+                    ["status"] = "COMPLETE", ["summary"] = "Kept", ["filesChanged"] = new JsonArray(), ["tests"] = new JsonArray(),
+                    ["blockers"] = new JsonArray(), ["nextAction"] = "none"
+                }
+            }.ToJsonString()).Append('\n');
+            var script = Path.Combine(tempDir, "long.json");
+            File.WriteAllText(script, new JsonArray(new JsonObject { ["stdout"] = long_.ToString(), ["exitCode"] = 0 }).ToJsonString());
+
+            var code = Runner.Run(["node", "runner.cjs", "--job-file", jobFile], new StringWriter(), new StringWriter(), processRunner: psi => StartFake(script));
+
+            Assert.True(File.Exists(structuredPath), File.ReadAllText(resultPath));
+            Assert.Equal("Kept", JsonNode.Parse(File.ReadAllText(structuredPath))!["summary"]!.GetValue<string>());
+            Assert.Equal(0, code);
+            Assert.Contains("STATUS: COMPLETE", File.ReadAllText(resultPath));
+        }
+        finally
+        {
+            ProviderAdapters.ResetBuiltIns();
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
     [Fact]
     public void Run_structured_result_variants()
     {
