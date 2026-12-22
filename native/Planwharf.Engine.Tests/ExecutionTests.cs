@@ -1128,6 +1128,49 @@ public sealed class ExecutionTests
         Assert.Equal(2, spawned.Count);
     }
 
+    // Owner, 22 December 2026: with the local model at work in one project, the other project uses somebody else.
+    [Theory]
+    [InlineData(false, true, "b")]
+    [InlineData(false, false, "")]
+    [InlineData(true, true, "")]
+    public void AStepDoesNotWaitForALocalModelBusyInAnotherProject(bool sameProject, bool somebodyFree, string expected)
+    {
+        var spawned = new List<string>();
+        var row = new JsonObject();
+        var models = new List<JsonObject> {
+            Obj("""{"id":"a","provider":"local","adapter":"claude","cli":"a","enabled":true,"available":true}"""),
+            Obj("""{"id":"b","provider":"codex","adapter":"codex","cli":"b","enabled":true,"available":true}""")
+        };
+        IReadOnlyList<string> excluded = [];
+        var bridge = Execution.CreateExecutionBridge(new ExecutionOptions
+        {
+            Store = new JsonObject(), Attempts = AttemptEngine.Create(new AttemptIo()), Directory = "synthetic", Files = new MemoryFiles(), Models = () => models,
+            RowFor = (_, _) => row, Inspect = _ => Obj("""{"git":false,"dirty":[]}"""), Now = () => "2026-01-01T00:00:00.000Z",
+            LeadId = () => "lead", SessionId = "s", NewId = () => "stable", IsProcessAlive = _ => true, Persist = () => { },
+            Replacement = (_, exclude) => { excluded = exclude; return somebodyFree ? (JsonObject)models[1].DeepClone() : null; },
+            SpawnWorker = info => { spawned.Add(Text(info["modelId"])); return new JsonObject { ["pid"] = 100 + spawned.Count }; }
+        });
+        bridge.Data.MegaTasks.Add((JsonNode)new JsonObject { ["id"] = "busy", ["projectId"] = sameProject ? "p" : "other", ["status"] = "WAITING" });
+        bridge.Data.SubTasks.Add((JsonNode)new JsonObject { ["id"] = "busy-1", ["megaTaskId"] = "busy", ["status"] = "RUNNING", ["provider"] = "local" });
+        var build = Obj("""{"slice":"Build","modelId":"a","scope":["src"],"dependsOn":[]}""");
+        var mega = bridge.Propose(ProposalItem(), ProposalJob(), [build]);
+        bridge.Approve("p", Text(mega["id"]));
+        bridge.Advance(ProposalItem(), ProposalJob(), [build]);
+
+        var sub = bridge.Data.SubTasks.OfType<JsonObject>().First(s => JsonNode.DeepEquals(s["megaTaskId"], mega["id"]));
+        Assert.Equal(expected, string.Join(",", spawned));
+        if (expected.Length == 0)
+        {
+            Assert.Equal("PENDING", Text(sub["status"]));
+            Assert.Equal("a", Text(sub["assignedModelId"]));
+            Assert.Contains("local model is busy", Text(sub["waitingFor"]));
+            return;
+        }
+        Assert.Equal(["a"], excluded);
+        Assert.Equal("a", Text(sub["fallbackFrom"]));
+        Assert.Contains(bridge.Data.Timeline.OfType<JsonObject>(), e => e.ToJsonString().Contains("working on another project"));
+    }
+
     [Fact]
     public void AuditSubTaskRoleRecordedAsReview()
     {

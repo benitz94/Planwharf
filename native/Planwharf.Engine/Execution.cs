@@ -1427,6 +1427,9 @@ public sealed partial class ExecutionBridge
     // 2 December 2026: an hour of work reported BLOCKED only for CI on other systems).
     const string NotABlocker = "What you cannot do here is not a blocker: CI on other systems (the Windows, macOS and Linux runs on GitHub), a test the owner runs by hand, a push, a pull request or a merge. Do not stop or report BLOCKED for them. If your work is done and the checks you can run here pass, finish with status COMPLETE and list them in your summary under \"For the owner to check:\".";
 
+    JsonObject? LocalStepRunning(JsonObject except) => Data.SubTasks.OfType<JsonObject>().FirstOrDefault(other => !ReferenceEquals(other, except)
+        && Execution.Text(other["status"]) == "RUNNING" && Execution.Text(other["provider"]) == LocalModels.ProviderId);
+
     void Launch(JsonObject item, JsonObject job, JsonObject mega, JsonObject sub)
     {
         var projectId = Execution.Text(mega["projectId"]); var megaId = Execution.Text(mega["id"]);
@@ -1457,9 +1460,24 @@ public sealed partial class ExecutionBridge
                 JsonValue.Create($"Enable the exact worker {assigned}, verify its remaining quota, and resume.");
             return;
         }
-        // One graphics card: a second local worker, of any project, starts when the first has finished.
-        if (LocalModels.Is(worker) && Data.SubTasks.OfType<JsonObject>().Any(other => !ReferenceEquals(other, sub)
-            && Execution.Text(other["status"]) == "RUNNING" && Execution.Text(other["provider"]) == LocalModels.ProviderId))
+        // One graphics card: one local worker at a time, in all the projects. When another project has it, another model of
+        // the team takes this step (owner, 22 December 2026). In the same project, or with nobody else free, it waits.
+        if (LocalModels.Is(worker) && LocalStepRunning(sub) is { } running)
+        {
+            var elsewhere = Data.MegaTasks.OfType<JsonObject>().FirstOrDefault(m => JsonNode.DeepEquals(m["id"], running["megaTaskId"]));
+            // A Gold step and a research keep the model they were given.
+            var free = elsewhere is not null && Execution.Text(elsewhere["projectId"]) != projectId && sub["goldModel"] is null && Execution.Text(sub["type"]) != "RESEARCH"
+                ? Options.Replacement?.Invoke(sub, ModelsIn(projectId).Where(LocalModels.Is).Select(m => Execution.Text(m["id"])).ToArray()) : null;
+            if (free is not null && !LocalModels.Is(free) && (Options.WorkerEligible is null || Options.WorkerEligible(free, sub)))
+            {
+                var from = assigned; assigned = Execution.Text(free["id"]); worker = free;
+                SwitchModel(sub, free, from);
+                Event(projectId, "MODEL_USAGE_FALLBACK", Strings.Format("Switched from {0} to {1}: the local model is working on another project.", from, assigned),
+                    new JsonObject { ["megaTaskId"] = megaId, ["subTaskId"] = sub["id"]?.DeepClone(), ["fromModelId"] = from, ["modelId"] = assigned });
+                Options.Persist();
+            }
+        }
+        if (LocalModels.Is(worker) && LocalStepRunning(sub) is not null)
         {
             var busy = Strings.T("The local model is busy with another step: this one starts when it finishes.");
             sub["status"] = "PENDING"; sub["waitingFor"] = busy; mega["nextAction"] = busy; return;
