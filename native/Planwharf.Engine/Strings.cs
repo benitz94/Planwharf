@@ -625,6 +625,7 @@ public static class Strings
         "on this computer, no quota",
         "Team updated. A small local model may miss mistakes when it checks the work.",
         "The local model is busy with another step: this one starts when it finishes.",
+        "Reading this project\u0027s team\u2026",
         "Switched from {0} to {1}: the local model is working on another project.",
         "Connect a model by API",
         "For a model you reach through an API, such as DeepSeek or Kimi. The key stays in an environment variable on this computer; Planwharf stores only the variable's name.",

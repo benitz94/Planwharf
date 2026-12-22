@@ -118,7 +118,7 @@ public sealed partial class MainWindow
         if (view == null) return;
         var row = RowOf(view.Id);
         var goalReady = TeamViews.GoalReady(row, view.NextGoal, AskAt(view.Id), view.Work?.StartedAt);
-        var missing = view.Action == CrewAction.LetTheCrewDoIt ? TeamViews.Missing(snapshot!, view.Id, goalReady) : [];
+        var missing = TeamRead && view.Action == CrewAction.LetTheCrewDoIt ? TeamViews.Missing(snapshot!, view.Id, goalReady) : [];
         // Right after start Planwharf shows saved data while it checks the AI tools again.
         var checking = view.Action == CrewAction.LetTheCrewDoIt && Flag(snapshot?["modelsChecking"]);
         var stopping = view.Action is CrewAction.StopTheCrew or CrewAction.StopWork;
@@ -127,7 +127,8 @@ public sealed partial class MainWindow
         actionButton.IsVisible = view.Action != CrewAction.None;
         actionButton.Content = Look.Label(view.ActionText, stopping ? "stop" : view.Action switch { CrewAction.Approve => "check", CrewAction.Resume => "play", _ => "rocket" });
         Look.Paint(actionButton, stopping ? Look.Kind.Danger : Look.Kind.Primary);
-        actionButton.IsEnabled = !busy && missing.Count == 0 && !checking;
+        // Whether the crew can start depends on this project's team: wait until it is read.
+        actionButton.IsEnabled = !busy && missing.Count == 0 && !checking && (TeamRead || stopping);
         dropButton.IsVisible = view.Action == CrewAction.Resume;
         dropButton.IsEnabled = !busy;
         send.IsEnabled = !busy && Pending == null;
@@ -217,7 +218,7 @@ public sealed partial class MainWindow
         var text = input.Text?.Trim();
         if (api == null || string.IsNullOrEmpty(text) || projectId == null || Pending != null) return;
         if (await HandleCommandAsync(text)) { input.Text = ""; return; }
-        if (snapshot != null && TeamViews.Team(snapshot).LeadId == null) { hint.Text = Strings.T("Choose a lead first (Team panel)."); hint.Foreground = Palette.Warn; OpenSide("team"); return; }
+        if (snapshot != null && TeamRead && TeamViews.Team(snapshot).LeadId == null) { hint.Text = Strings.T("Choose a lead first (Team panel)."); hint.Foreground = Palette.Warn; OpenSide("team"); return; }
         // Antigravity cannot even answer without the OK.
         try { if (!await EnsureOkAsync(forLead: true)) return; }
         catch (Exception error) { hint.Text = error.Message; hint.Foreground = Palette.Danger; return; }
@@ -265,7 +266,7 @@ public sealed partial class MainWindow
         var sig = string.Join("|", items.Select(ThreadItemSig))
             + ":" + Strings.CurrentLanguage
             + Pending + Str(live?["draft"]).Length + ":" + Str(live?["thinking"]).Length + view.NextGoal + view.Action + view.ChatMode + view.SavingMode + Str(row?["folder"]) + Str(row?["goal"]) + TeamViews.GoalStarted(row)
-            + string.Join(",", TeamViews.Missing(snapshot!, view.Id, goalReady))
+            + TeamRead + string.Join(",", TeamViews.Missing(snapshot!, view.Id, goalReady))
             + (view.Work is { } w ? w.Title + w.Status + w.NextAction + w.Waiting + w.PlainSummary + w.PlainSummaryFrom + "|" + w.CheckOutcomes + "|" + string.Join(",", w.Steps.Select(s => s.ModelId + s.Status)) + w.Results.Count : "")
             + string.Join(",", team.Models.Select(m => m.Id + m.Build + m.Verify + m.Review + m.QuotaLeft))
             + string.Join("", card.Summary) + string.Join("", card.Usage) + card.Activity + string.Join(",", card.Alerts.Select(a => a.Id)) + card.Repo + card.Since + card.AutoApprove
@@ -282,7 +283,7 @@ public sealed partial class MainWindow
         var asked = items.OfType<AskItem>().Any();
         if (!asked)
         {
-            if (team.LeadId == null) thread.Children.Add(WelcomeCard());
+            if (team.LeadId == null && TeamRead) thread.Children.Add(WelcomeCard());
             thread.Children.Add(StartCard(view, row, goalReady));
         }
         // Finished work is history: it takes its place in the conversation instead of staying at the bottom.
