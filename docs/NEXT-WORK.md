@@ -1,7 +1,7 @@
 # The whole plan, in order
 
 > **In short, for the owner.** Planwharf is now one native app with its engine in C#. The next job
-> is **80**, Chat mode: you talk only with the lead; after it come jobs 81 to 96. Every job is in one
+> is **80**, Chat mode: you talk only with the lead; after it come jobs 82 to 96. Every job is in one
 > line in the table [The jobs at a glance](#the-jobs-at-a-glance), with what it does and its status.
 
 The owner only says: **"Read docs/NEXT-WORK.md and continue."** This file holds the whole plan:
@@ -56,11 +56,11 @@ jobs itself, one at a time, in the order below; each one is reviewed before it i
 Jobs are numbered in order; the porting jobs 01 to 04 come first. Each entry says its number, its
 status, what it does, and in brackets its phase and branch.
 
-### Where we are (17 December 2026)
+### Where we are (22 December 2026)
 
-- **Done:** jobs 01 to 60, 72, 74 (with 74a to 74d), 75 (with 75a and 75b; 75b part 3 is #311), 76, 77, 77a, 77c and 77d (#319), 78a (#324), 77b (#326), 78b (#327), 78c (#331), 78d (#339; with it job 78 is done), and 79 (#341).
-- **In progress:** job 80, split into 80a–80d. The 80a implementation is awaiting independent verification; 80b–80d remain to do.
-- **Next, in this order:** complete 80a verification, then 80b–80d, then 81 to 96. Job 81 (a local worker with no quota, through Ollama) was moved up on 20 December 2026, at the owner's request; the jobs after it moved down by one. Sheets written before that date (`80-look-chat.md`, `80a-validation.md`) call the factory view job 81: it is now job 82. Job 79 (logs you can copy) was moved up on 16 December 2026, at the owner's request; the jobs after it moved down by one.
+- **Done:** jobs 01 to 60, 72, 74 (with 74a to 74d), 75 (with 75a and 75b; 75b part 3 is #311), 76, 77, 77a, 77c and 77d (#319), 78a (#324), 77b (#326), 78b (#327), 78c (#331), 78d (#339; with it job 78 is done), 79 (#341), and 81 (#371 to #373 and #375).
+- **In progress:** job 80, split into 80a–80d. 80a is built and merged (#353) but still needs its independent verification; 80b–80d remain to do.
+- **Next, in this order:** complete 80a verification, then 80b–80d, then 82 to 96. Job 87 (macOS) is dropped: the owner decided on 21 December 2026 that there is no macOS version. Job 81 was moved up on 20 December 2026; the jobs after it moved down by one. Sheets written before that date (`80-look-chat.md`, `80a-validation.md`) call the factory view job 81: it is now job 82. Job 79 (logs you can copy) was moved up on 16 December 2026, at the owner's request; the jobs after it moved down by one.
 - The numbers 61 to 71 and 73 are not used any more: those jobs were renumbered 74 to 86 on 11 December.
 - Keep this box up to date with every merged job, in the same branch as the job.
 
@@ -71,17 +71,15 @@ Still to do, in this order:
 | # | What | Status |
 |---|---|---|
 | 80 | Chat mode: you talk only with the lead | In progress (80a–80d) |
-| 80a | Lead composer and recorded collapsible crew activity | Built locally; independent verification pending |
+| 80a | Lead composer and recorded collapsible crew activity | Built and merged (#353); independent verification to do |
 | 80b | Inline decision controls | To do |
 | 80c | Goal sidebar | To do |
 | 80d | Talk/Factory navigation and explicit start | To do |
-| 81 | A local worker with no quota, through Ollama | To do |
 | 82 | The factory view | To do |
 | 83 | Home: one tile per project | To do |
 | 84 | The mascot, a separate desktop app | To do |
 | 85 | The whole-work summary (#282) has no length limit | To do |
 | 86 | Three things the owner met on Windows | To do |
-| 87 | macOS: the app in the Mac app list | To do |
 | 88 | Linux finds every AI tool | To do |
 | 89 | Parallel workers not stopped for files they must create | To do |
 | 90 | The Repairs section for broken pull requests | To do |
@@ -179,6 +177,8 @@ Still to do, in this order:
 | 78 | Clear sections everywhere (split into 78a to 78d) | Done (#324, #327, #331, #339) |
 | 78d | The chat's cards use the same section style | Done (#339) |
 | 79 | Logs you can copy | Done (#341) |
+| 81 | Models on the owner's computer, with no quota | Done (#371, #372, #373, #375) |
+| 87 | macOS: the app in the Mac app list | Dropped: no macOS version |
 
 </details>
 
@@ -187,17 +187,15 @@ The full description of each job, with its branch, is in the two lists below.
 ### Still to do, in this order: the details
 
 - **80 — In progress.** **Chat mode: you talk only with the lead**, section 2 of [the new look](design/new-look/NEW-LOOK.md) and [job 80 sheet](../native/porting/jobs/80-look-chat.md). The four parts below are independently reviewable; the parent remains incomplete until 80a–80d finish. *(New look)*
-- **80a — Built locally; independent verification pending.** Change the composer to "Write to the lead…" / "Scrivi al lead…" and show recorded crew activity as compact, indented, collapsible groups between lead messages, with historically linked speaker names, provider colours and localized counts. [Validation](../native/porting/jobs/80a-validation.md); synthetic screenshots in `docs/images/job80a/`. Local integration checks and known regression failures are recorded in the validation file. *(New look · branch `planwharf/prepare-job-80-s-specification-from-the-part-1`)*
+- **80a — Built and merged (#353); independent verification to do.** Change the composer to "Write to the lead…" / "Scrivi al lead…" and show recorded crew activity as compact, indented, collapsible groups between lead messages, with historically linked speaker names, provider colours and localized counts. [Validation](../native/porting/jobs/80a-validation.md); synthetic screenshots in `docs/images/job80a/`. Local integration checks and known regression failures are recorded in the validation file. *(New look · branch `planwharf/prepare-job-80-s-specification-from-the-part-1`)*
 - **80b — To do.** Present inline orange decision controls backed by recorded choices and the existing answer route. *(New look · part 2)*
 - **80c — To do.** Show the goal, condition outcomes, team and progress in the right sidebar. *(New look · part 3)*
 - **80d — To do.** Add Talk/Factory navigation and the explicit "Put it in the factory" action with a minimal Factory destination. The assembly-line redesign stays in job 82. *(New look · part 4)*
-- **81 — To do.** **A local worker with no quota, through Ollama** (owner, 20 December 2026). The owner ran Claude Code on `qwen4:35b-a3b` through `ollama launch claude --model qwen4:35b-a3b` on his computer (RTX 4080 16 GB, 32 GB RAM): it fixed a small Python bug, wrote 4 unittest tests and ran them green in 1 min 15 s, at no cost. It needed `OLLAMA_CONTEXT_LENGTH=65536` in the Ollama service (32768 made Claude Code compact in a loop). Make an Ollama model a normal member of the team, available in **every role** (Build, Verify and lead) like the others; the owner decides, and will use it as a worker. Choosing it as lead or Verify shows one plain warning (a smaller model checking or planning may miss mistakes; with one graphics card it cannot lead and build at the same time): Planwharf finds the local Ollama and its downloaded models, shows them in Team as a "Local" company with **no quota bars** (never "limit reached"), and starts the worker the way `ollama launch claude` does (say in the sheet how: the Claude Code CLI pointed at Ollama, or the existing `configured-cli` adapter). Only one local worker runs at a time (one graphics card); a context window too small for the worker is said in one plain line with the fix. The context window is read from Ollama and shown in Team; the setting that raises it is explained there. First a trial on a real Planwharf step, compared with a company worker on the same step (time, checks passed, steps sent back); the result goes in the pull request. Tests with a fake Ollama *(After the port · branch `feat/ollama-worker`)*
 - **82 — To do.** **The factory view**, section 3: the assembly line Requests → Questions → Specification → Builds ⇄ Tests → reviews by risk → Approve → Pull request / You decide, jobs as chips (orange waits for you, purple in progress, green done), the grill questions on the right *(New look · branch `feat/look-factory`)*
 - **83 — To do.** **Home**, section 4: a tile per project, the one waiting for the owner first with an orange border, "New project" last, the companies' quotas at the bottom *(New look · branch `feat/look-home`)*
 - **84 — To do.** **The mascot, a separate desktop app**, section 5. Write the sheet first (`native/porting/jobs/84-mascot.md`): the app (Avalonia, transparent always-on-top window, tray), the event folder or port every source writes to, the `planwharf-pet` command, the "Connect" button that writes Claude Code hooks and Codex `notify` after asking, the states and their priority, the walk, the character folders, the build in the release. Sheet only; the owner has it reviewed *(New look · branch `feat/mascot-sheet`)*
 - **85 — To do.** The whole-work summary (#282) has no length limit: cut it at about 600 characters, at the end of a sentence *(Fixes · branch `fix/summary-length`)*
 - **86 — To do.** Three things the owner met on Windows: the xAI status page "did not answer"; a goal the owner dropped is not offered again (`ProjectView.cs`); a new project starts with no builders in its team *(Fixes · branch `fix/owner-small-issues`)*
-- **87 — To do.** macOS: the app in the app list needs a `.app` bundle in the osx-arm64 zip (job 59 covers Linux and Windows) *(Fixes · branch `feat/mac-app-bundle`)*
 - **88 — To do.** **Linux finds every AI tool.** `ProviderRuntime.Executable` pins `~/.grok/bin/grok.exe` and `~/.gemini/bin/agy.exe` on every system, so on Linux and macOS Grok and Antigravity are found only through `PATH`, and an app opened from the app list may not have the installers' folders (`~/.grok/bin`, `~/.local/bin`) in its `PATH`. Look in the installers' own folders with the right name per system, and show in Team which file was found or why none was. A test per tool and system *(Fixes · branch `fix/linux-tool-paths`)*
 - **89 — To do.** **A parallel worker is not stopped for files it was meant to create, or for a sibling's files** (owner, 12 December 2026, job 75 part 1: two of three Build workers ended "Stopped: changed files outside its scope" for `ProjectPrerequisiteDiscovery.cs`, the new file the first one was building; the work fell back to one worker). Read that attempt's logs and find which rule fired: the step's scope missing a file it had to create, or `Execution.cs` counting files left in the shared folder by a sibling that ended BLOCKED (only COMPLETE siblings are "owned"). Fix it so that a new file named by the step's own goal is in its scope, and a running or stopped sibling's files never stop another worker; a real change outside the scope still stops it. Tests with two parallel fake workers in one folder *(Fixes · branch `fix/scope-stops-parallel-workers`)*
 - **90 — To do.** **The Repairs section: a broken pull request is repaired where you can see it** (owner, 11–12 December 2026: "Fix in the background" is the wrong idea; you could not tell if it worked, who was fixing it or how far it was, and a fix is needed to go on with the work). Replace "Fix in the background" with a **Repairs** section of its own beside the other panels, with a dot while a repair runs; the Pull requests list gets back into the app (its tab was dropped by mistake on 29 November) with a **Repair this pull request** button. Each repair is a card with the pull request, what broke (system, test, message), the models repairing and checking, its steps live and a plain result ("Repaired, checks green: you can merge" or "Not repaired, because…"); the main crew keeps working meanwhile; the phone says started and repaired or not. The steps are those a reviewer takes: read the GitHub failure; sort it (a flaky or cancelled check → run the check again with no code change; conflicts → merge `main` and resolve; a test written for one system → fix the test; a real bug → fix the code); try the fix locally on the failing test; push to the pull request's own branch; wait for GitHub. **Three brakes:** the same failure twice (same test, same message) stops the repair; at most 3 rounds in all; a round that would push nothing new does not push. Each stop says what was tried, with the history of attempts on the card. Reuse what works from job 60 (reading the failure, the pull request's branch, the push). **Done only after a live trial:** a real pull request with a deliberate failure, repaired end to end on GitHub, besides the tests with fake `gh` and `git` *(Fixes · branch `feat/repairs-section`)*
@@ -295,6 +293,8 @@ The full description of each job, with its branch, is in the two lists below.
 - **78 — Done (#324, #327, #331, #339) (78a to 78d).** **Clear sections everywhere** (owner, 10 December 2026: "you can't tell where each section starts and ends", across the whole app, not only Settings). One section style in `Look.cs`: a card with its title, an optional one-line explanation, the same padding and spacing, and a clear gap or line between sections, in the new look's colours ([the new look](design/new-look/NEW-LOOK.md)). Use it in every side panel (Team, Progress, Usage, Files, Decisions, Pull requests, Settings) and in the chat's cards, so they all look the same. No feature changes. Screenshot tests of each panel, before and after, in the pull request *Note:* [Sheet](../native/porting/jobs/78-look-sections.md). 78a is on this branch *(New look · branch `feat/look-sections`)*
 - **78d — Done (#339).** **The chat's cards use the same section style** (welcome, start, the work card, a decision in the thread): title, optional one-line explanation, the same padding and gap. Before and after screenshots. No feature changes [Validation](../native/porting/jobs/78d-validation.md). *(New look · branch `feat/look-sections-chat`)*
 - **79 — Done (#341).** **Logs you can copy** (owner, 16 December 2026: moved up so a doubt about a work can be settled with the logs, not screenshots): a Logs view that shows what Planwharf did in the last 10 minutes, 30 minutes or 1 hour (engine, workers and lead, with times, including each check a worker ran, its command and its exit code, so "Tests did not run" can be explained), and a **Copy** button that copies the chosen part so the owner can paste it to whoever is helping. Nothing secret in it: tokens and keys are masked. Tests for each time range, the masking and the Copy button; 1920x1080 screenshots in `docs/images/job79/`. [Sheet](../native/porting/jobs/79-logs-view.md); [independent review](../native/porting/jobs/79-independent-review.md); [validation](../native/porting/jobs/79-validation.md) *Note:* merged as #341; Windows/macOS CI, Native AOT publish, and manual desktop check were not run in the earlier local validation *(Fixes · branch `feat/logs-view`)*
+- **81 — Done (#371, #372, #373, #375).** **Models on the owner's computer, with no quota** (owner, 20 to 22 December 2026): the models served by Magnitude, not Ollama as first planned, are a "Local" company in Team with no quota bars, for every role, with an on/off button. Only one local step runs at a time. They start with light parts, and Planwharf learns from the results how hard the next ones can be. Not done: the comparison with a company worker on the same step, which is part of job 92
+- **87 — Dropped.** macOS app bundle: there is no macOS version (owner, 21 December 2026, #365)
 
 </details>
 
