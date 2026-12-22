@@ -210,6 +210,7 @@ static class Look
         "grok" or "xai" => "#6b7280",
         "antigravity" or "gemini" or "google" => "#4285f4",
         "api" => "#8b5cf6",
+        "local" => "#14b8a6",
         _ => "#9ca3af",
     });
 

@@ -47,7 +47,7 @@ public static class ModelRouting
                 return "Invalid modelRouting: expected \"configured\" or an omitted value";
         }
 
-        var isConfigured = model["modelRouting"]?.GetValue<string>() == "configured";
+        var isConfigured = model["modelRouting"]?.GetValue<string>() == "configured" || LocalModels.Is(model);
         if (!isConfigured && !nativeRegex.IsMatch(cli))
         {
             return $"Provider/model mismatch: {provider}/{cli}. Set modelRouting to \"configured\" only when this exact CLI supports the model.";

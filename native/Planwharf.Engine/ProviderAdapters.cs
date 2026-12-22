@@ -314,6 +314,7 @@ public static class ProviderAdapters
     // Provider quota implementations
     private static async Task<JsonObject> ReadClaudeQuotaAsync(JsonObject? provider, CancellationToken ct)
     {
+        if (LocalModels.Is(provider)) return LocalModels.Quota();
         if (provider != null && provider["settingsFolder"]?.ToString() is string folder && !string.IsNullOrEmpty(folder))
         {
             var env = ProviderRuntime.AccountEnvironment("claude", provider);
@@ -405,6 +406,7 @@ public static class ProviderAdapters
 
     private static async Task<JsonObject> DiscoverClaudeAsync(JsonObject? provider, CancellationToken ct)
     {
+        if (LocalModels.Is(provider)) return await LocalModels.DiscoverAsync(provider!, ct).ConfigureAwait(false);
         var env = provider != null && provider["settingsFolder"] != null
             ? ProviderRuntime.AccountEnvironment("claude", provider)
             : null;

@@ -54,6 +54,8 @@ Each model card shows its quota left (5-hour and weekly windows), its **weight**
 
 **Find models** filters by company, weight and state, with **All / None** to give or take a role for every model shown. **AI tools** turns each program on or off, and **Look for models again** rereads the models of the accounts signed in on this computer. Models of an expired plan or a signed-out account are hidden, with one line saying why. A model that answers it needs usage credits (outside your plan) is hidden for a day, and the lead and the crew move on to the next model. Where a program allows it (Claude Code, Codex), **Add another account** uses a second subscription of the same company before moving to another company.
 
+**Models on this computer** connects the models Magnitude runs on your computer: no quota, no cost, one step at a time. See [external providers](EXTERNAL-PROVIDERS.md).
+
 **Connect a model by API** adds an OpenAI-compatible or Anthropic Messages API (DeepSeek, Kimi…): the key stays in an environment variable, Planwharf stores only its name. See [external providers](EXTERNAL-PROVIDERS.md).
 
 ## Working with the lead

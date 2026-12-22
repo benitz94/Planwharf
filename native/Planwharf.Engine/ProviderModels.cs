@@ -911,6 +911,12 @@ public static class ProviderModels
                                 m["availabilityVerified"] = ok;
                                 m["availabilityCheckedAt"] = checkedAt;
                                 m["availabilityWarning"] = ok ? null : result["reason"]?.DeepClone() ?? (JsonNode)"Model catalog check failed; previous availability is retained.";
+                                // A local server that is off cannot work, whatever the last list said.
+                                if (!ok && result["offline"]?.GetValue<bool>() == true)
+                                {
+                                    m["available"] = false;
+                                    m["unavailableReason"] = result["reason"]?.DeepClone();
+                                }
                             }
                         }
 
