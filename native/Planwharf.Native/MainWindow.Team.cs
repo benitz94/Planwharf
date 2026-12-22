@@ -37,7 +37,8 @@ public sealed partial class MainWindow
         var leads = TeamViews.Leads(team);
         var leadMenu = new ComboBox { ItemsSource = leads.Select(m => m.Label).ToList(), SelectedIndex = leads.FindIndex(m => m.Id == team.LeadId), PlaceholderText = Strings.T("Choose your lead\u2026"), MinWidth = 180,
             Background = Palette.Background, BorderBrush = Palette.Line, CornerRadius = new CornerRadius(10), Padding = new Thickness(11, 8), FontSize = 15 };
-        leadMenu.SelectionChanged += async (_, _) => { if (leadMenu.SelectedIndex >= 0 && leads[leadMenu.SelectedIndex].Id != team.LeadId) await TeamDoAsync(() => api!.SetLeadAsync(projectId!, leads[leadMenu.SelectedIndex].Id, leads[leadMenu.SelectedIndex].Lead), Strings.T("Lead chosen.")); };
+        leadMenu.SelectionChanged += async (_, _) => { if (leadMenu.SelectedIndex >= 0 && leads[leadMenu.SelectedIndex].Id != team.LeadId) await TeamDoAsync(() => api!.SetLeadAsync(projectId!, leads[leadMenu.SelectedIndex].Id, leads[leadMenu.SelectedIndex].Lead),
+            Strings.T(leads[leadMenu.SelectedIndex].ProviderId == LocalModels.ProviderId ? "Lead chosen. A small local model may plan less well and answer slowly." : "Lead chosen.")); };
         lead.Children.Add(leadMenu);
         lead.Children.Add(Explain(team.LeadBackups.Count > 0 ? Strings.Format("If the lead runs low on quota, Planwharf hands over to: {0}, in this order.", string.Join(", ", team.LeadBackups))
             : team.LeadAtLimit.Count > 0 ? Strings.Format("No other model can take over as lead now: {0} reached the quota limit.", string.Join(", ", team.LeadAtLimit))
@@ -131,7 +132,7 @@ public sealed partial class MainWindow
             {
                 await api!.AddLocalModelsAsync();
                 await api.RefreshModelsAsync();
-            }, Strings.T("Local models connected. They are on the bench: press Build on the one you want."));
+            }, Strings.T("Local models connected. They are on the bench: press Lead, Build or Verify on the one you want."));
             local.Children.Add(find);
             side.Children.Add(local);
         }
@@ -253,7 +254,7 @@ public sealed partial class MainWindow
             var mayLead = Look.Chip(Strings.T("Lead"), leadIcon, leadColor, leadSoft, leading);
             mayLead.IsEnabled = model.Available && !model.Lead;
             ToolTip.SetTip(mayLead, model.Lead ? Strings.T("This is the lead. Choose another lead first to switch it off.") : Strings.T("Can lead this project: in the lead menu, and taking over when the lead runs low or does not answer"));
-            mayLead.Click += async (_, _) => await TeamDoAsync(() => api!.SetMayLeadAsync(projectId!, model.Id, !leading), leading ? Strings.Format("{0} will not lead this project.", model.Label) : Strings.Format("{0} can lead this project.", model.Label));
+            mayLead.Click += async (_, _) => await TeamDoAsync(() => api!.SetMayLeadAsync(projectId!, model.Id, !leading), leading ? Strings.Format("{0} will not lead this project.", model.Label) : Strings.Format(isLocal ? "{0} can lead this project. A small local model may plan less well and answer slowly." : "{0} can lead this project.", model.Label));
             chips.Children.Add(mayLead);
         }
         chips.Children.Add(RoleChip(model, Strings.T("Build"), "worker", model.Build, model.CanBuild, Strings.T("Writes the code and tests.")));

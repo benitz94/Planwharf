@@ -425,7 +425,7 @@ public static class OrchestratorTeamModels
     {
         var candidate = Copy(model);
         candidate["roles"] = Merge(model["roles"] as JsonObject, new JsonObject { ["orchestrator"] = true });
-        return LeadAllowed(context, S(model["id"])) && !T(model["creditsNeeded"]) && ModelRoles.RoleEligibility(model)["orchestrator"]
+        return LeadAllowed(context, S(model["id"])) && LocalModels.MayTakeOver(model) && !T(model["creditsNeeded"]) && ModelRoles.RoleEligibility(model)["orchestrator"]
             && CanOrchestrate(candidate) && !T(ModelPolicy.UsagePolicy(model, context.PlansLive)["blocked"])
             && !Exhausted(context.PlansLive, Pool(model)) && Refused(context, S(model["id"]), Now(context)) is null;
     }

@@ -25,6 +25,11 @@ public static class LocalModels
     public static bool Is(JsonObject? item) => item is not null
         && (S(item["providerId"]) == ProviderId || S(item["provider"]) == ProviderId || (S(item["id"]) == ProviderId && S(item["adapter"]) == "claude"));
 
+    // A lead that runs low hands over to any model that may lead. A local one takes over only when the owner gave it
+    // the Lead role: being connected is not enough.
+    public static bool MayTakeOver(JsonObject? model) => !Is(model)
+        || model!["roles"]?["orchestrator"] is JsonValue role && role.TryGetValue<bool>(out var on) && on;
+
     public static string Address(JsonObject? item)
     {
         var address = S(item?["baseUrl"]) is { Length: > 0 } own ? own : S(item?["providerConfig"]?["baseUrl"]);
@@ -60,10 +65,9 @@ public static class LocalModels
                 models.Add((JsonNode)new JsonObject
                 {
                     ["cli"] = S(row["id"]), ["label"] = S(row["name"]) is { Length: > 0 } name ? name : S(row["id"]),
-                    // One graphics card cannot lead and build at once, and a lead that runs out hands over to any model
-                    // that may lead: a local model never leads.
-                    ["orchestratorEligible"] = false, ["workerEligible"] = true,
-                    ["capabilities"] = new JsonObject { ["canCode"] = true, ["canUseTools"] = true, ["canOrchestrate"] = false, ["canResearch"] = false }
+                    // Every role, as any other model: the owner of the computer knows what it can carry (22 December 2026).
+                    ["orchestratorEligible"] = true, ["workerEligible"] = true,
+                    ["capabilities"] = new JsonObject { ["canCode"] = true, ["canUseTools"] = true, ["canOrchestrate"] = true, ["canResearch"] = false }
                 });
             return new JsonObject { ["ok"] = true, ["models"] = models };
         }

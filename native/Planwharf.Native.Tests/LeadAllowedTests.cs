@@ -62,7 +62,7 @@ public class LeadAllowedTests
         finally { window.Close(); }
     }
 
-    // Job 81: the model of the owner's own computer has no quota, no limit and no Lead button.
+    // Job 81: the model of the owner's own computer has no quota and no limit, and takes every role.
     [AvaloniaFact]
     public void A_local_model_shows_no_quota_and_the_button_to_connect_goes_away()
     {
@@ -78,7 +78,7 @@ public class LeadAllowedTests
 
             state["models"]!.AsArray().Insert(0, System.Text.Json.Nodes.JsonNode.Parse("""
                 {"id":"local:qwen","label":"Qwen4 35B","plan":"Local","providerId":"local","provider":"local","adapter":"claude","enabled":true,"available":true,
-                 "roles":{"worker":true},"roleEligibility":{"orchestrator":false,"worker":true,"verifier":true}}
+                 "roles":{"worker":true},"roleEligibility":{"orchestrator":true,"worker":true,"verifier":true}}
                 """));
             if (state["providers"] is not System.Text.Json.Nodes.JsonArray) state["providers"] = new System.Text.Json.Nodes.JsonArray();
             state["providers"]!.AsArray().Add(System.Text.Json.Nodes.JsonNode.Parse("""{"id":"local","label":"Local","adapter":"claude","enabled":true,"models":[{}]}"""));
@@ -88,7 +88,7 @@ public class LeadAllowedTests
             var texts = Texts(window);
             Assert.Contains("Local \u00B7 on this computer, no quota", texts);
             Assert.DoesNotContain("Connect the local models", texts);
-            Assert.DoesNotContain(TeamViews.Leads(TeamViews.Team(state)), model => model.Id == "local:qwen");
+            Assert.Contains(TeamViews.Leads(TeamViews.Team(state)), model => model.Id == "local:qwen");
             if (Environment.GetEnvironmentVariable("PLANWHARF_LOCAL_SHOT") is { Length: > 0 } shot) window.CaptureRenderedFrame()!.Save(shot);
         }
         finally { window.Close(); }

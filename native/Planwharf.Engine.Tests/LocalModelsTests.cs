@@ -69,7 +69,7 @@ public class LocalModelsTests
     }
 
     [Fact]
-    public async Task Found_models_can_build_and_verify_but_never_lead()
+    public async Task Found_models_can_take_every_role()
     {
         using var server = new FakeMagnitude();
         var found = await LocalModels.DiscoverAsync(LocalModels.Provider(server.Address));
@@ -78,8 +78,59 @@ public class LocalModelsTests
         Assert.Equal(Cli, (string?)model["cli"]);
         Assert.Equal("Qwen4 35B", (string?)model["label"]);
         var roles = ModelRoles.RoleEligibility(model);
-        Assert.True(roles["worker"] && roles["verifier"]);
-        Assert.False(roles["orchestrator"]);
+        Assert.True(roles["worker"] && roles["verifier"] && roles["orchestrator"]);
+    }
+
+    [Fact]
+    public async Task A_model_saved_as_unable_to_lead_can_lead_after_the_next_look()
+    {
+        using var server = new FakeMagnitude();
+        var saved = Model(server.Address);
+        saved["orchestratorEligible"] = false;
+        saved["capabilities"] = new JsonObject { ["canOrchestrate"] = false };
+        var models = new List<JsonObject> { saved };
+        var catalog = ProviderModels.CreateProviderModels(models, new ProviderModels.ProviderModelsOptions { Providers = [LocalModels.Provider(server.Address)], Discover = provider => LocalModels.DiscoverAsync(provider!) });
+        await catalog.RefreshAsync(true);
+        Assert.True(ModelRoles.RoleEligibility(Assert.Single(models))["orchestrator"]);
+    }
+
+    // When the lead is out of quota, a local model takes over only with the Lead role.
+    [Theory]
+    [InlineData(false, null)]
+    [InlineData(true, "local:" + Cli)]
+    public void A_local_model_takes_over_as_lead_only_when_the_owner_gave_it_the_role(bool role, string? next)
+    {
+        var local = Model();
+        local["enabled"] = true; local["available"] = true; local["orchestratorEligible"] = true; local["quotaPoolId"] = "Local";
+        var company = JsonNode.Parse("""{"id":"gpt","providerId":"codex","provider":"codex","adapter":"codex","cli":"gpt-5.5","enabled":true,"available":true,"orchestratorEligible":true,"quotaPoolId":"ChatGPT"}""");
+        var store = new JsonObject
+        {
+            ["orchestratorId"] = "gpt",
+            ["modelRoles"] = new JsonObject { ["gpt"] = new JsonObject { ["orchestrator"] = true }, ["local:" + Cli] = new JsonObject { ["orchestrator"] = role, ["worker"] = true } }
+        };
+        var context = new TeamRosterContext
+        {
+            Store = store, Models = new JsonArray(company, local), ProviderDefinitions = new JsonArray(),
+            PlansLive = new JsonArray(JsonNode.Parse("""{"id":"ChatGPT","readable":true,"leftPct":0,"exhausted":true}""")), Now = () => "2026-12-22T10:00:00.000Z"
+        };
+        Assert.Equal(next, (string?)OrchestratorTeamModels.SelectLead(context)?["id"]);
+    }
+
+    [Fact]
+    public async Task A_local_lead_is_asked_on_this_computer_and_says_when_the_server_is_off()
+    {
+        var server = new FakeMagnitude();
+        var info = new JsonObject { ["question"] = "Hello", ["model"] = Model(server.Address) };
+        System.Diagnostics.ProcessStartInfo? seen = null;
+        await Runner.AskOrchestratorAsync(info, processRunner: start => { seen = start; throw new InvalidOperationException("stop here"); });
+        Assert.Equal(server.Address + "/inference/anthropic", seen!.Environment["ANTHROPIC_BASE_URL"]);
+        Assert.Equal("65536", seen.Environment["CLAUDE_CODE_MAX_CONTEXT_TOKENS"]);
+
+        server.Dispose();
+        seen = null;
+        var off = await Runner.AskOrchestratorAsync(info, processRunner: start => { seen = start; throw new InvalidOperationException("stop here"); });
+        Assert.Null(seen);
+        Assert.Contains("magnitude serve", off.Answer);
     }
 
     [Fact]

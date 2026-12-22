@@ -623,6 +623,12 @@ public static class ProviderModels
                 var match = entries.FirstOrDefault(e => e["cli"]?.ToString() == cli);
                 var avail = match != null;
                 model["available"] = avail;
+                // A list saved by an earlier version said that local models cannot lead.
+                if (match != null && LocalModels.Is(provider))
+                {
+                    model["orchestratorEligible"] = match["orchestratorEligible"]?.DeepClone();
+                    model["capabilities"] = match["capabilities"]?.DeepClone();
+                }
 
                 var named = entries.FirstOrDefault(e => e["cli"]?.ToString() == cli && !string.IsNullOrEmpty(e["label"]?.ToString()));
                 if (named != null)

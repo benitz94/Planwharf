@@ -734,7 +734,7 @@ public static partial class OrchestratorLeadQuestions
     {
         var id = ModelId(model);
         if (string.IsNullOrEmpty(id)) return false;
-        if (IsFalse(Field(model.Data, "leadAllowed"))) return false;
+        if (IsFalse(Field(model.Data, "leadAllowed")) || !LocalModels.MayTakeOver(model.Data)) return false;
         if (creditsBlocked.Contains(id) || Truth(Field(model.Data, "creditsNeeded"))) return false;
         if (!ModelRoles.RoleEligibility(model.Data)["orchestrator"]) return false;
         bool canOrch;
