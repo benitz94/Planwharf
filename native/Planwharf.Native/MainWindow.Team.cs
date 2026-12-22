@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Planwharf.Engine;
 using Avalonia;
 using Avalonia.Controls;
@@ -97,11 +98,19 @@ public sealed partial class MainWindow
                 continue;
             }
             var onOff = Look.Chip(provider.Enabled ? Strings.T("On") : Strings.T("Off"), null, Palette.Accent, Palette.AccentSoft, provider.Enabled);
-            onOff.Click += async (_, _) => await TeamDoAsync(() => api!.SetProviderEnabledAsync(provider.Id, !provider.Enabled), Strings.Format("{0} turned {1}.", provider.Label, Strings.T(!provider.Enabled ? "on" : "off")));
+            onOff.Click += async (_, _) => await TeamDoAsync(() => api!.SetProviderEnabledAsync(provider.Id, !provider.Enabled), Strings.Format("{0} turned {1}.", provider.Label, Strings.T(!provider.Enabled ? "on" : "off")), state =>
+            {
+                if ((state["providers"] as JsonArray)?.OfType<JsonObject>().FirstOrDefault(row => Str(row["id"]) == provider.Id) is { } row) row["enabled"] = !provider.Enabled;
+            });
             // The user's OK to edit files and run commands without asking each time; off until given.
             var unasked = Look.Chip(Strings.T("Works without asking"), null, Palette.Accent, Palette.AccentSoft, provider.WorksUnasked);
             ToolTip.SetTip(unasked, Strings.T("Edits files and runs commands in the project folder without asking each time"));
-            unasked.Click += async (_, _) => await TeamDoAsync(() => api!.SetWorksUnaskedAsync(provider.Id, !provider.WorksUnasked), !provider.WorksUnasked ? Strings.Format("{0} works without asking now.", provider.Label) : Strings.Format("{0} asks again before it builds.", provider.Label));
+            unasked.Click += async (_, _) => await TeamDoAsync(() => api!.SetWorksUnaskedAsync(provider.Id, !provider.WorksUnasked), !provider.WorksUnasked ? Strings.Format("{0} works without asking now.", provider.Label) : Strings.Format("{0} asks again before it builds.", provider.Label), state =>
+            {
+                if ((state["providers"] as JsonArray)?.OfType<JsonObject>().FirstOrDefault(row => Str(row["id"]) == provider.Id) is not { } row) return;
+                if (row["policy"] is not JsonObject policy) row["policy"] = policy = new JsonObject();
+                policy["alwaysApprove"] = !provider.WorksUnasked;
+            });
             var actions = new WrapPanel { Children = { onOff, unasked } };
             if (provider.Id == provider.Adapter && provider.Adapter is "claude" or "codex")
             {
@@ -151,6 +160,7 @@ public sealed partial class MainWindow
     // The models this computer runs: how their program is, and one button to turn it on or off.
     string localState = "";
     bool localSwitching, localLoading;
+    DateTime localLooked;
 
     Control LocalSection(bool connected)
     {
@@ -220,11 +230,20 @@ public sealed partial class MainWindow
         {
             var before = localState;
             var now = await api.LocalStateAsync();
-            if (closed || localSwitching || now == before) return;
-            localState = now; Render();
-            // Turned on or off outside Planwharf: its models become available or not.
-            if (before.Length > 0 && now is LocalServer.On or LocalServer.Off && snapshot is { } state
-                && TeamViews.Team(state).Providers.Any(provider => provider.Id == LocalModels.ProviderId)) await api.RefreshModelsAsync();
+            if (closed || localSwitching) return;
+            if (now != before) { localState = now; Render(); }
+            if (snapshot is not { } state) return;
+            var team = TeamViews.Team(state);
+            if (!team.Providers.Any(provider => provider.Id == LocalModels.ProviderId && provider.Enabled)) return;
+            // Turned on or off outside Planwharf: its models become available or not. On, but none of them can be used:
+            // the server was still reading them at the last look, so look again now and then.
+            var switched = now != before && before.Length > 0 && now is LocalServer.On or LocalServer.Off;
+            var notSeen = now == LocalServer.On && DateTime.UtcNow - localLooked > TimeSpan.FromSeconds(20)
+                && !team.Models.Any(model => model.ProviderId == LocalModels.ProviderId && model.Available && !model.NotOffered);
+            if (!switched && !notSeen) return;
+            localLooked = DateTime.UtcNow;
+            await api.RefreshModelsAsync();
+            await RefreshAsync(readOnly: true, queueAfterCurrent: true);
         }
         catch (Exception) when (!closed) { /* The next refresh asks again. */ }
         finally { localLoading = false; }
@@ -278,7 +297,8 @@ public sealed partial class MainWindow
                 {
                     chip.IsChecked = false;
                     var ids = shown.Select(m => m.Id).ToList();
-                    if (ids.Count > 0) await TeamDoAsync(() => api!.SetRolesForManyAsync(projectId, ids, role, on), Strings.Format(ids.Count == 1 ? "{0} {1} for {2} model." : "{0} {1} for {2} models.", label, Strings.T(on ? "on" : "off"), ids.Count));
+                    var project = projectId;
+                    if (ids.Count > 0) await TeamDoAsync(() => api!.SetRolesForManyAsync(project, ids, role, on), Strings.Format(ids.Count == 1 ? "{0} {1} for {2} model." : "{0} {1} for {2} models.", label, Strings.T(on ? "on" : "off"), ids.Count), state => { foreach (var id in ids) SetRoleIn(state, id, role, on); });
                 };
                 bulk.Children.Add(chip);
             }
@@ -335,6 +355,7 @@ public sealed partial class MainWindow
     Control Member(TeamModel model, string? leadId)
     {
         var isLocal = model.ProviderId == LocalModels.ProviderId;
+        var project = projectId!;
         var status = model.Available && isLocal ? Strings.T("on this computer, no quota") : !model.Available ? Strings.T("not available now") + (model.UnavailableReason != null ? ": " + model.UnavailableReason[..Math.Min(140, model.UnavailableReason.Length)] : "") + (model.RetrySoon ? Strings.T(" (tried again in a few minutes)") : "")
             : model.FiveHourLeft != null || model.WeeklyLeft != null
                 ? string.Join(" · ", new[] { model.FiveHourLeft is { } f ? Strings.Format("5h {0}%", f) : "", model.WeeklyLeft is { } w ? Strings.Format("week {0}%", w) : "" }.Where(part => part.Length > 0)) + Strings.T(" left") + (model.LowQuota ? Strings.T(" \u00B7 under its limit") : "")
@@ -349,7 +370,7 @@ public sealed partial class MainWindow
             var mayLead = Look.Chip(Strings.T("Lead"), leadIcon, leadColor, leadSoft, leading);
             mayLead.IsEnabled = model.Available && !model.Lead;
             ToolTip.SetTip(mayLead, model.Lead ? Strings.T("This is the lead. Choose another lead first to switch it off.") : Strings.T("Can lead this project: in the lead menu, and taking over when the lead runs low or does not answer"));
-            mayLead.Click += async (_, _) => await TeamDoAsync(() => api!.SetMayLeadAsync(projectId!, model.Id, !leading), leading ? Strings.Format("{0} will not lead this project.", model.Label) : Strings.Format(isLocal ? "{0} can lead this project. A small local model may plan less well and answer slowly." : "{0} can lead this project.", model.Label));
+            mayLead.Click += async (_, _) => await TeamDoAsync(() => api!.SetMayLeadAsync(project, model.Id, !leading), leading ? Strings.Format("{0} will not lead this project.", model.Label) : Strings.Format(isLocal ? "{0} can lead this project. A small local model may plan less well and answer slowly." : "{0} can lead this project.", model.Label), state => { SetRoleIn(state, model.Id, "orchestrator", !leading); if (ModelIn(state, model.Id) is { } row) row["leadAllowed"] = !leading; });
             chips.Children.Add(mayLead);
         }
         chips.Children.Add(RoleChip(model, Strings.T("Build"), "worker", model.Build, model.CanBuild, Strings.T("Writes the code and tests.")));
@@ -359,7 +380,7 @@ public sealed partial class MainWindow
         {
             var bench = Look.Chip(Strings.T("Bench"), null, Palette.Muted, Palette.Surface2, false);
             ToolTip.SetTip(bench, Strings.T("Take this model out of the team"));
-            bench.Click += async (_, _) => { bench.IsChecked = false; await TeamDoAsync(() => api!.BenchAsync(projectId!, model.Id), Strings.Format("{0} is on the bench.", model.Label)); };
+            bench.Click += async (_, _) => { bench.IsChecked = false; await TeamDoAsync(() => api!.BenchAsync(project, model.Id), Strings.Format("{0} is on the bench.", model.Label), state => { foreach (var role in new[] { "orchestrator", "worker", "verifier" }) SetRoleIn(state, model.Id, role, false); }); };
             chips.Children.Add(bench);
         }
         // A long name wraps in its card (owner, 22 December 2026), and the badge follows it.
@@ -477,18 +498,25 @@ public sealed partial class MainWindow
             : Strings.T("Work until the quota is spent, ignoring the limit. It is not preferred to the other models."));
         chip.Click += async (_, _) => await TeamDoAsync(
             () => forCompany ? api!.ResetCompanyLimitAsync(model.Pool) : model.LimitNone ? api!.ResetQuotaLimitAsync(model.Id) : api!.SetNoQuotaLimitAsync(model.Id),
-            forCompany ? Strings.Format("{0} follows the general limit.", company) : model.LimitNone ? Strings.Format("{0} has its limit again.", model.Label) : Strings.Format("{0} has no quota limit now.", model.Label));
+            forCompany ? Strings.Format("{0} follows the general limit.", company) : model.LimitNone ? Strings.Format("{0} has its limit again.", model.Label) : Strings.Format("{0} has no quota limit now.", model.Label),
+            state =>
+            {
+                if (ModelIn(state, model.Id) is not { } row) return;
+                if (row["quotaLimit"] is not JsonObject limit) row["quotaLimit"] = limit = new JsonObject();
+                limit["none"] = !model.LimitNone;
+            });
         return chip;
     }
 
     Control RoleChip(TeamModel model, string label, string role, bool on, bool eligible, string help)
     {
         var (color, soft, icon) = Palette.Role(label);
+        var project = projectId!;
         var chip = Look.Chip(label, icon, color, soft, on);
         chip.IsEnabled = model.Available && eligible;
         ToolTip.SetTip(chip, help);
-        chip.Click += async (_, _) => await TeamDoAsync(() => api!.SetRolesAsync(projectId!, model.Id, new Dictionary<string, bool> { [role] = !on }),
-            Strings.T(role == "verifier" && !on && model.ProviderId == LocalModels.ProviderId ? "Team updated. A small local model may miss mistakes when it checks the work." : "Team updated."));
+        chip.Click += async (_, _) => await TeamDoAsync(() => api!.SetRolesAsync(project, model.Id, new Dictionary<string, bool> { [role] = !on }),
+            Strings.T(role == "verifier" && !on && model.ProviderId == LocalModels.ProviderId ? "Team updated. A small local model may miss mistakes when it checks the work." : "Team updated."), state => SetRoleIn(state, model.Id, role, !on));
         return chip;
     }
 }

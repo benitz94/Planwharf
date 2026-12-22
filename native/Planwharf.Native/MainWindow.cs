@@ -248,6 +248,7 @@ public sealed partial class MainWindow : Window
     {
         // A refresh started before closing can complete after a replacement window opens.
         if (closed) return;
+        foreach (var edit in savingTeam) edit(state);
         // A decision may change without any work status, step or chat message changing.
         var oldDecisions = projectId == null ? null : RowOf(projectId)?["openDecisions"];
         var newDecisions = (state["projects"] as JsonArray)?.OfType<JsonObject>()
@@ -295,7 +296,10 @@ public sealed partial class MainWindow : Window
         refreshing = true;
         try
         {
-            Show(await api.SnapshotAsync(readOnly, projectId));
+            var edits = teamEdits;
+            var state = await api.SnapshotAsync(readOnly, projectId);
+            // Read before the team changed: showing it would put a button back for a moment.
+            if (edits == teamEdits) Show(state); else decisionRefreshPending = true;
             await RefreshPhoneStatusAsync();
             if (sideMode == "team") _ = LoadLocalStateAsync();
             if (sideMode == "pulls" && pullPayload?["fixing"] is JsonArray { Count: > 0 } && ticks % 2 == 0) _ = LoadPullsAsync(false);
@@ -1721,6 +1725,43 @@ public sealed partial class MainWindow : Window
     }
 
     Task TeamDoAsync(Func<Task> work, string done) => DoAsync(work, done, afterCurrent: true);
+
+    // The team changes on screen at the click and is saved behind it (owner, 22 December 2026: every button waited for
+    // the engine twice, for seconds). The saves go one after the other, in the order of the clicks; until a change is
+    // saved it is laid over what the engine reports, and a refused one goes back with the reason shown.
+    readonly List<Action<JsonNode>> savingTeam = [];
+    int teamEdits;
+    Task teamSaves = Task.CompletedTask;
+
+    async Task TeamDoAsync(Func<Task> work, string done, Action<JsonNode> change)
+    {
+        if (api == null || snapshot == null) return;
+        var project = projectId;
+        void Edit(JsonNode state) { if (projectId == project) change(state); }
+        savingTeam.Add(Edit); teamEdits++;
+        actionError = null; sideSig = null;
+        Edit(snapshot); Render();
+        var before = teamSaves;
+        var mine = new TaskCompletionSource();
+        teamSaves = mine.Task;
+        await before;
+        try { await work(); hint.Text = done; hint.Foreground = Palette.Accent; }
+        catch (Exception error) { ShowActionError(error.Message); }
+        savingTeam.Remove(Edit); teamEdits++;
+        mine.SetResult();
+        if (closed || savingTeam.Count > 0) return;
+        threadSig = sideSig = null;
+        await RefreshAsync(readOnly: false, queueAfterCurrent: true);
+    }
+
+    static JsonObject? ModelIn(JsonNode state, string id) => (state["models"] as JsonArray)?.OfType<JsonObject>().FirstOrDefault(model => Str(model["id"]) == id);
+
+    static void SetRoleIn(JsonNode state, string id, string role, bool on)
+    {
+        if (ModelIn(state, id) is not { } model) return;
+        if (model["roles"] is not JsonObject roles) model["roles"] = roles = new JsonObject();
+        roles[role] = on;
+    }
 
     async Task ChangeStepAsync(WorkStep step, TeamModel model)
     {

@@ -57,6 +57,16 @@ public class LocalModelsTests
         Assert.Throws<InvalidOperationException>(() => LocalModels.CheckedAddress(address));
 
     [Fact]
+    public async Task An_empty_list_is_a_server_not_ready_yet_and_not_models_that_are_gone()
+    {
+        using var server = new FakeMagnitude { Body = """{"object":"list","data":[]}""" };
+        var found = await LocalModels.DiscoverAsync(new JsonObject { ["baseUrl"] = server.Address });
+        Assert.False(found["ok"]!.GetValue<bool>());
+        Assert.True(found["offline"]!.GetValue<bool>());
+        Assert.Contains("not ready yet", found["reason"]!.GetValue<string>());
+    }
+
+    [Fact]
     public void The_connection_needs_no_model_list_and_keeps_its_own_ID()
     {
         var provider = ProviderConnections.Connection(JsonNode.Parse("""{"id":"local","label":"Local","adapter":"local","baseUrl":"http://127.0.0.1:10100/"}"""));
