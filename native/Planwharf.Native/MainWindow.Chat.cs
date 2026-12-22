@@ -619,11 +619,7 @@ public sealed partial class MainWindow
         }
         if (under.Children.Count > 0) reply.Children.Add(under);
         if (ask.Thinking.Length > 0)
-        {
-            var fold = Fold(Strings.T("How the lead got there"), Mono(ask.Thinking));
-            fold.IsExpanded = false;
-            reply.Children.Add(fold);
-        }
+            reply.Children.Add(Kept("thinking:" + id + ask.At.ToString("o"), Fold(Strings.T("How the lead got there"), Mono(ask.Thinking))));
         panel.Children.Add(reply);
         return panel;
     }

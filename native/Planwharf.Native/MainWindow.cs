@@ -454,6 +454,15 @@ public sealed partial class MainWindow : Window
     // content in a soft box below.
     static FoldBox Fold(string header, Control content) => new(header, content);
 
+    // The conversation is drawn again at every change: a section stays as the owner left it (owner, 22 December 2026:
+    // "Steps and results" closed by itself).
+    FoldBox Kept(string key, FoldBox fold, bool open = false)
+    {
+        fold.IsExpanded = folds.TryGetValue(key, out var left) ? left : open;
+        fold.Toggled += opened => folds[key] = opened;
+        return fold;
+    }
+
     sealed class FoldBox : StackPanel
     {
         readonly Border body;
@@ -703,9 +712,7 @@ public sealed partial class MainWindow : Window
                 details.Children.Add(usage);
             }
 
-            var fold = Fold(Strings.T("Steps and results"), details);
-            fold.IsExpanded = false;
-            panel.Children.Add(fold);
+            panel.Children.Add(Kept("results:" + work.Id, Fold(Strings.T("Steps and results"), details)));
         }
         else
         {
@@ -727,7 +734,7 @@ public sealed partial class MainWindow : Window
             }
             if (proposal) panel.Children.Add(Line(card.AutoApprove ? Strings.T("The crew approves this by itself.") : Strings.T("Press Approve and start below, or tell the lead what to change."), Palette.Muted, 14));
             if (!stopped && !proposal && card.Activity.Text.Length > 0)
-                panel.Children.Add(Fold(Strings.Format("What {0} is doing", card.Activity.Who), new SelectableTextBlock { Text = card.Activity.Text, TextWrapping = TextWrapping.Wrap, FontFamily = new FontFamily("Consolas, Menlo, monospace"), FontSize = 14, Foreground = Palette.Muted }));
+                panel.Children.Add(Kept("activity:" + work.Id, open: true, fold: Fold(Strings.Format("What {0} is doing", card.Activity.Who), new SelectableTextBlock { Text = card.Activity.Text, TextWrapping = TextWrapping.Wrap, FontFamily = new FontFamily("Consolas, Menlo, monospace"), FontSize = 14, Foreground = Palette.Muted })));
             if (stopped && card.Usage.Count > 0)
             {
                 var usage = new StackPanel { Spacing = 6, Margin = new Thickness(0, 4, 0, 0), Children = {
@@ -862,9 +869,7 @@ public sealed partial class MainWindow : Window
         var details = new StackPanel { Spacing = 8 };
         foreach (var step in work.Steps) details.Children.Add(StepRow(step, team, editable: false));
         if (work.Results.Count > 0) details.Children.Add(List(Strings.T("What each worker reported"), work.Results));
-        var fold = Fold(Strings.T("Steps and results"), details);
-        fold.IsExpanded = false;
-        panel.Children.Add(fold);
+        panel.Children.Add(Kept("results:" + work.Id, Fold(Strings.T("Steps and results"), details)));
         return panel;
     }
 
@@ -894,9 +899,7 @@ public sealed partial class MainWindow : Window
         if (lineText.Length > 0) main.Children.Add(Line(lineText, Palette.Text, 14));
         if (step.Instruction.Length > 0 && step.Instruction != lineText)
         {
-            var fold = Fold(Strings.T("Instructions"), new SelectableTextBlock { Text = step.Instruction, TextWrapping = TextWrapping.Wrap, FontFamily = new FontFamily("Consolas, Menlo, monospace"), FontSize = 14, Foreground = Palette.Muted });
-            fold.IsExpanded = false;
-            main.Children.Add(fold);
+            main.Children.Add(Kept("instructions:" + step.Id, Fold(Strings.T("Instructions"), new SelectableTextBlock { Text = step.Instruction, TextWrapping = TextWrapping.Wrap, FontFamily = new FontFamily("Consolas, Menlo, monospace"), FontSize = 14, Foreground = Palette.Muted })));
         }
         var good = step.Status == "done"; var bad = step.Status is "blocked" or "failed";
         var status = Look.Badge((good ? "✓ " : "") + Strings.T(step.Status), good ? Palette.Good : bad ? Palette.Danger : Palette.Warn, good ? Palette.GoodSoft : bad ? Palette.DangerSoft : Palette.WarnSoft);
