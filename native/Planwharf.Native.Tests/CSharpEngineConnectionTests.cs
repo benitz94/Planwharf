@@ -1904,8 +1904,14 @@ public sealed partial class CSharpEngineConnectionTests : IDisposable
             var addReplies = addTasks.Select(task => task.Result).ToArray();
             var readReplies = readTasks.Select(task => task.Result).ToArray();
             var logFile = Path.Combine(data, "native-csharp.log");
+            // The engine can still be writing its log: on Windows a plain read is then refused.
+            string[] LogLines()
+            {
+                using var log = new StreamReader(new FileStream(logFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+                return log.ReadToEnd().Split('\n');
+            }
             var routeFailures = File.Exists(logFile)
-                ? File.ReadLines(logFile).Where(line => line.Contains("route ", StringComparison.Ordinal)
+                ? LogLines().Where(line => line.Contains("route ", StringComparison.Ordinal)
                     && line.Contains(" failed:", StringComparison.Ordinal)).Take(1).ToArray()
                 : [];
             for (var i = 0; i < addReplies.Length; i++)

@@ -366,7 +366,8 @@ public sealed partial class Orchestrator
             Replacement = (sub, exclude) => _hooks.Replacement is not null ? _hooks.Replacement(sub, exclude) : CoreReplacement(sub, exclude),
             FreezeSavingMode = (projectId, sub) => StepSavingMode(projectId, sub, true),
             Files = options.Files ?? new ExecutionFiles(),
-            Plan = options.WorkPlan
+            Plan = options.WorkPlan,
+            OwnerRequest = AskedFor
         });
         // The state reuses this very bridge; it refuses a bridge over a different store or row.
         _state.AttachExecutionBridge(_bridge);

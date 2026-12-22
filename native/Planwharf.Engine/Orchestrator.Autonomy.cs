@@ -340,6 +340,7 @@ public sealed partial class Orchestrator
             {
                 ["name"] = item.Name,
                 ["goal"] = goal ?? (JsonNode?)null,
+                ["asked"] = AskedFor(itemJson),
                 ["results"] = results,
                 ["checks"] = checks
             };
@@ -464,7 +465,7 @@ public sealed partial class Orchestrator
         Note(projectId, $"The work stopped before the goal was met ({reason}). The lead names the rest and the crew continues.");
         await AutonomyAskLeadAsync(projectId, item, settings, Autonomy.ContinuePrompt(new JsonObject
         {
-            ["name"] = Text(item["project"]?["name"]), ["goal"] = goal ?? (JsonNode?)null, ["results"] = results, ["reason"] = reason
+            ["name"] = Text(item["project"]?["name"]), ["goal"] = goal ?? (JsonNode?)null, ["asked"] = AskedFor(item), ["results"] = results, ["reason"] = reason
         }), megaTaskId, cancellationToken).ConfigureAwait(false);
     }
 
@@ -684,7 +685,7 @@ public sealed partial class Orchestrator
         {
             ["name"] = Text(item["project"]?["name"]), ["goal"] = goal ?? (JsonNode?)null,
             ["builders"] = builderArr, ["verifiers"] = verifierArr,
-            ["files"] = files, ["said"] = saidText, ["documents"] = documents
+            ["files"] = files, ["said"] = saidText, ["asked"] = AskedFor(item), ["documents"] = documents
         });
         var allowedIds = new JsonObject
         {
@@ -1077,6 +1078,9 @@ public sealed partial class Orchestrator
         ["project"] = new JsonObject { ["id"] = item.Id, ["name"] = item.Name, ["folder"] = item.Folder },
         ["revisions"] = new JsonArray((item.Revisions ?? []).Select(r => (JsonNode?)new JsonObject { ["direction"] = r.Direction }).ToArray())
     };
+
+    string AskedFor(JsonObject item) =>
+        OwnerRequest.For(Store["asks"] as JsonArray, Text(item["project"]?["id"]), item["revisions"] as JsonArray);
 
     static string? AutonomyGoal(JsonObject item) =>
         (item["revisions"] as JsonArray)?.OfType<JsonObject>().LastOrDefault() is JsonObject rev ? Text(rev["direction"]) : null;
