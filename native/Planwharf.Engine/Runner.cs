@@ -2158,9 +2158,13 @@ public static class Runner
 
                     lock (finalOutput)
                     {
-                        if (finalAdapter != null && finalOutput.Length < StructuredFinal.MaxOutputChars)
+                        // The result is the last line, so the end is what must stay (owner's attempt-264, 22 December
+                        // 2026: 19 MB of output, and the result was lost). It is cut at twice the size, not at each read.
+                        if (finalAdapter != null)
                         {
                             finalOutput.Append(text);
+                            if (finalOutput.Length > 2 * StructuredFinal.MaxOutputChars)
+                                finalOutput.Remove(0, finalOutput.Length - StructuredFinal.MaxOutputChars);
                         }
                     }
 
