@@ -39,6 +39,69 @@ public class CheckOutcomesTests
         Assert.Equal(expected, CheckOutcomes.Aggregate([ran])["outcome"]!.GetValue<string>());
     }
 
+    static JsonObject CodexOutcome(string log, params (string Command, string Evidence)[] claims)
+    {
+        var result = new JsonObject
+        {
+            ["attemptId"] = "attempt-261", ["status"] = "COMPLETE", ["summary"] = "Independent verification complete.", ["blockers"] = new JsonArray(),
+            ["tests"] = new JsonArray(claims.Select(claim => (JsonNode?)new JsonObject { ["command"] = claim.Command, ["status"] = "PASSED", ["evidence"] = claim.Evidence }).ToArray())
+        };
+        return WorkerResult.ClassifyChecks(result, 0, ActivityEvidence.TechnicalEvidence(log, new JsonObject { ["adapter"] = "codex" }));
+    }
+
+    static JsonObject Ran(JsonObject outcome, string command) =>
+        Assert.Single(outcome["commands"]!.AsArray().OfType<JsonObject>(), entry => entry["command"]!.GetValue<string>() == command);
+
+    static string Exec(string command) => "exec\n/bin/bash -lc '" + command + "' in /home/me/First_project/prova-qwen-2\n";
+
+    // The owner's attempt-261, 22 December 2026, in the order of its log: Codex started commands before the last one ended.
+    [Fact]
+    public void Commands_that_overlap_keep_their_own_exit_code_and_a_refused_input_is_not_a_failed_test()
+    {
+        const string app = "python3 spese.py", suite = "python3 -m unittest test_spese -v";
+        var log = "codex\nControllo.\n" + Exec(suite) + " succeeded in 257ms:\nRan 49 tests in 0.321s\n\nOK\n\ncodex\nControllo anche i comandi.\n" +
+            Exec(app) + " succeeded in 0ms:\nTotale generale: 39.40\n\n" +
+            Exec(app + " tmp-verify/latin1.csv") + Exec(app + " --mese 2026-11 tmp-verify/multi.csv") +
+            " exited 1 in 0ms:\nErrore: impossibile leggere tmp-verify/latin1.csv\n\n succeeded in 0ms:\nTotale generale: 1.00\n\n" +
+            Exec(app + " tmp-verify/multi.csv") + Exec(app + " --mese 2026-13 tmp-verify/multi.csv") + " succeeded in 0ms:\nTotale generale: 21.25\n\n" +
+            Exec(app + " --mese 2026-12 tmp-verify/multi.csv") + " exited 1 in 0ms:\nErrore: mese non valido\n\n" +
+            Exec(app + " --mese 2025-06 tmp-verify/multi.csv") + " succeeded in 0ms:\nTotale generale: 15.25\n\n succeeded in 0ms:\nTotale generale: 0.00\n\n" +
+            "exec\n/bin/bash -lc \"cat > /r/attempt-261.json <<'J'\n{\n}\nJ\" in /home/me/First_project\n succeeded in 0ms:\n\ncodex\n**COMPLETE.**\ntokens used\n45.547\n";
+        var outcome = CodexOutcome(log, (suite, "Ran 49 tests in 0.321s; OK; exit 0."), (app, "Total 39.40, exit 0."),
+            (app + " tmp-verify/multi.csv", "Total 21.25, exit 0."), (app + " --mese 2026-12 tmp-verify/multi.csv", "Total 15.25, exit 0."),
+            (app + " --mese 2026-11 tmp-verify/multi.csv", "Total 1.00, exit 0."), (app + " --mese 2025-06 tmp-verify/multi.csv", "Total 0.00, exit 0."),
+            (app + " --mese 2026-13 tmp-verify/multi.csv", "Expected exit 1; clear invalid month and AAAA-MM format message."),
+            (app + " tmp-verify/latin1.csv", "Expected exit 1; clear unreadable encoding and UTF-8 message."));
+
+        Assert.Contains("1.00", Ran(outcome, app + " --mese 2026-11 tmp-verify/multi.csv")["rawEvidence"]!["output"]!.GetValue<string>());
+        Assert.Equal(0, Ran(outcome, app + " --mese 2026-12 tmp-verify/multi.csv")["exitCode"]!.GetValue<int>());
+        Assert.Equal(1, Ran(outcome, app + " --mese 2026-13 tmp-verify/multi.csv")["exitCode"]!.GetValue<int>());
+        Assert.Null(CheckOutcomes.FormatUnmetSummary(outcome));
+        Assert.Null(CheckOutcomes.FormatUnmetSummary(CheckOutcomes.Deserialize(CheckOutcomes.Serialize(outcome))));
+    }
+
+    [Theory]
+    // The code must be the one that was seen, and a run of tests is right only with exit 0.
+    [InlineData("python3 app.py bad.csv", 2, "Expected exit 1; refused.")]
+    [InlineData("python3 app.py bad.csv", 1, "Refused, exit 1.")]
+    [InlineData("python3 -m unittest test_app", 1, "Expected exit 1; one test fails.")]
+    [InlineData("npm run test:unit", 1, "Expected exit 1")]
+    [InlineData("python3 tests/test_app.py", 1, "Expected exit 1")]
+    [InlineData("node --test", 1, "Expected exit 1")]
+    [InlineData("python3 app.py bad.csv; true", 1, "Expected exit 1")]
+    public void A_failure_that_is_not_on_purpose_still_counts(string command, int exit, string evidence)
+    {
+        var outcome = CodexOutcome(Exec(command) + " exited " + exit + " in 5ms:\nno\n\ncodex\nDone.\n", (command, evidence));
+        Assert.Equal(CheckOutcomes.Failed, outcome["outcome"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void A_command_with_no_end_line_does_not_take_the_exit_code_of_the_next()
+    {
+        var outcome = CodexOutcome(Exec("npm run dev") + "\ncodex\nNow the tests.\n" + Exec("npm test") + " exited 1 in 5ms:\nnot ok 1\n\ncodex\nDone.\n", ("npm test", "ok"));
+        Assert.Equal(CheckOutcomes.Failed, Ran(outcome, "npm test")["outcome"]!.GetValue<string>());
+    }
+
     [Fact]
     public void Saved_plain_text_entries_beside_a_ran_command_are_dropped_on_recompute()
     {

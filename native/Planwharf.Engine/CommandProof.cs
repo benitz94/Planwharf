@@ -54,6 +54,25 @@ public static class CommandProof
     public static bool OnlyLooks(string? command) =>
         Split((command ?? "").Trim()) is { } parts && parts.All(part => Folder(part.Text) is not null || Looks.IsMatch(part.Text) || Shows.IsMatch(part.Text));
 
+    static readonly Regex Expected = new(@"^\s*expected exit(?: code)?\s*[:=]?\s*(\d{1,3})\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    // A word of the command that names a check ("unittest", "--test", "test:unit"), or a script file named after one.
+    static readonly Regex NamesCheck = new(
+        @"(?:^|\s)[""']?(?:-*(?:[a-z]*tests?|lint|eslint|build|check|verify|tsc|mypy|ruff|clippy|tox|nox|jest|vitest|mocha|make|gradlew?|mvn|git)(?::\S*)?|(?:\S*/)?[^\s/]*(?:test|spec|check|verify|lint|build)[^\s/]*\.(?:py|[cm]?[jt]sx?|sh|ps1|rb|php))[""']?(?=\s|$)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// The exit code that a worker says a command must end with, when it is a failure on purpose: a program that
+    /// refuses month 13 ends with 1 (owner's attempt-261, 22 December 2026). Null for tests, builds and checks: those
+    /// are right only with exit 0, whatever the worker writes.
+    /// </summary>
+    public static int? ExpectedFailure(string? command, string? evidence)
+    {
+        var said = Expected.Match(evidence ?? "");
+        if (!said.Success || NamesCheck.IsMatch(command ?? "") || Split((command ?? "").Trim()) is not { } parts || parts.Any(part => part.Before is not ("" or "&&"))) return null;
+        var code = int.Parse(said.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+        return code is 0 or 127 ? null : code;
+    }
+
     static readonly Regex Script = new(@"^(?:python3?|node) -(?:c|e) ", RegexOptions.CultureInvariant);
     static readonly Regex StartsOthers = new(@"subprocess|os\.system|os\.popen|child_process|exec(?:File)?Sync", RegexOptions.CultureInvariant);
     static readonly Regex ShellCouldNotRead = new(@"^\S*(?:bash|zsh|sh): .*(?:unexpected EOF while looking for matching|syntax error)", RegexOptions.CultureInvariant);
