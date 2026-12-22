@@ -10,6 +10,8 @@ A model that [Magnitude](https://github.com/magnitudedev/magnitude) serves on th
 
 The section always says how Magnitude is: **On, ready to work**, **Starting** or **Off**. **Turn off** frees the graphics card; it is refused while a local model works on a step. Magnitude stays on when Planwharf closes. If you set it up as a background service, Planwharf turns that service on and off, and it starts again when you next sign in. A Magnitude app that is open is yours to quit.
 
+**When Planwharf uses it.** It costs no quota, so with **Build** on it builds first, and Planwharf learns from the results how much to give it. It starts with the small parts of a split job. Three good parts in a row, with nothing the final check had to fix in them, and it gets normal parts too, then hard ones; two bad parts among the last five and it goes back a level. If even the small ones go wrong it no longer builds first. The project log says when this changes. The rest of the work stays with the other models of the team.
+
 Planwharf runs it through the Claude Code CLI (it must be installed, no Claude account is used) pointed at `http://127.0.0.1:10100`, with its own settings folder. Only an address on this computer is accepted. How well it leads or verifies depends on the model and on your computer: a small one may plan less well or miss mistakes. It takes over from another lead only if you gave it the **Lead** role. Only one local worker runs at a time; the next one waits. Before each step Planwharf checks that Magnitude answers and that the model has a context of at least 49,152 tokens; if not, the step says so with the command that fixes it (`magnitude models context <model> 65536`).
 
 ## Models reached through an API

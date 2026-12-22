@@ -908,6 +908,8 @@ public sealed class ExecutionTests
         var outcomes = Execution.ReadStepOutcomes("synthetic", f.Files);
         Assert.Equal(2, outcomes.Count); Assert.Equal("Verify", Text(outcomes[0]["role"])); Assert.Equal("Build", Text(outcomes[1]["role"]));
         Assert.All(outcomes, r => { Assert.Equal(fixedFiles == 0, r["accepted"]!.GetValue<bool>()); Assert.Equal(fixedFiles, r["fixed"]!.GetValue<int>()); });
+        // The check changed other files, so none of them counts against this build.
+        Assert.Equal(0, outcomes[1]["ownFixed"]!.GetValue<int>());
         Assert.Equal(22, outcomes[1]["quota"]!["inputTokens"]!.GetValue<double>());
         Assert.Equal("COMPLETE", Text(f.Mega["status"]));
         f.Bridge.Advance(ProposalItem(), ProposalJob(), [], schedule: false);

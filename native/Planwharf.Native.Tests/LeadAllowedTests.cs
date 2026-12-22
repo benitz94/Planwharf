@@ -99,7 +99,7 @@ public class LeadAllowedTests
             Assert.Contains("Turn off", texts);
             Assert.DoesNotContain("Turn on", texts);
             Assert.Contains(TeamViews.Leads(TeamViews.Team(state)), model => model.Id == "local:qwen");
-            if (Environment.GetEnvironmentVariable("PLANWHARF_LOCAL_SHOT") is { Length: > 0 } shot) 
+            if (Environment.GetEnvironmentVariable("PLANWHARF_LOCAL_SHOT") is { Length: > 0 } shot)
             {
                 window.CaptureRenderedFrame()!.Save(shot);
                 Avalonia.LogicalTree.LogicalExtensions.GetLogicalDescendants(window).OfType<TextBlock>().First(text => text.Text == "Models on this computer").BringIntoView(new Avalonia.Rect(0, 0, 100, 400));

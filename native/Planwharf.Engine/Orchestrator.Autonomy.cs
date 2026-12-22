@@ -625,7 +625,8 @@ public sealed partial class Orchestrator
             && !Truthy(ModelPolicy.UsagePolicy(model, _plansLive)["blocked"])
             && !PlanUsage.PlanExhausted(_plansLive, Text(model["quotaPoolId"]) is { Length: > 0 } p ? p : Text(model["plan"]));
         bool InMode(JsonObject model) => OrchestratorTeamModels.AllowedBySavingMode(mode, model);
-        string TierName(JsonObject model) => new[] { "premium", "default", "light" }[OrchestratorTeamModels.LeadTier(model)];
+        var outcomes = RosterRows(projectId).Any(LocalModels.Is) ? StepOutcomes() : [];
+        string TierName(JsonObject model) => LocalModels.Is(model) ? LocalModels.Learned(outcomes, Text(model["id"])).Tier : new[] { "premium", "default", "light" }[OrchestratorTeamModels.LeadTier(model)];
         double? QuotaLeft(JsonObject model) => AutonomyQuotaLeft(Text(model["quotaPoolId"]) is { Length: > 0 } p ? p : Text(model["plan"]));
         JsonObject Describe(JsonObject model) => new()
         {
@@ -633,9 +634,17 @@ public sealed partial class Orchestrator
             ["label"] = Text(model["label"]) is { Length: > 0 } lbl ? lbl : Text(model["id"]),
             ["provider"] = Text(model["providerId"]) is { Length: > 0 } prov ? prov : Text(model["provider"]),
             ["tier"] = TierName(model),
+            ["first"] = LocalModels.Is(model) && LocalModels.Learned(outcomes, Text(model["id"])).First,
             ["left"] = QuotaLeft(model) is double left ? (JsonNode)JsonValue.Create(left) : null
         };
         var allRoster = RosterRows(projectId);
+        foreach (var local in allRoster.Where(model => LocalModels.Is(model) && Usable(model)))
+        {
+            var (tier, first) = LocalModels.Learned(outcomes, Text(local["id"]));
+            if (outcomes.Any(row => Text(row["model"]) == Text(local["id"])))
+                NoteOnce(projectId, $"local-level:{Text(local["id"])}:{tier}:{first}", !first ? $"{Text(local["label"])} got its small parts wrong too often: it no longer builds first."
+                    : $"From its results so far, {Text(local["label"])} takes {(tier == "light" ? "the small parts" : tier == "default" ? "small and normal parts" : "parts of any size")} first, because it is free.");
+        }
         // A model at or under the switch threshold is not offered unless no other is available.
         List<JsonObject> Roomy(List<JsonObject> list)
         {

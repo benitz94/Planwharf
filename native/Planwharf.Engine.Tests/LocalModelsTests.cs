@@ -186,4 +186,82 @@ public class LocalModelsTests
         company["providerId"] = "claude"; company["provider"] = "claude";
         Assert.NotNull(ModelRouting.ModelRouteError(company));
     }
+
+    static JsonArray Builders(string localTier) => (JsonArray)JsonNode.Parse("""
+        [{"id":"astra","provider":"codex","tier":"premium","left":90},{"id":"sonnet","provider":"claude","tier":"default","left":90},
+         {"id":"haiku","provider":"claude","tier":"light","left":90},{"id":"qwen","provider":"local","tier":"TIER"}]
+        """.Replace("TIER", localTier))!;
+
+    static string[] Given(string localTier, params (string Size, string Model)[] parts)
+    {
+        var builders = Builders(localTier);
+        var asked = new JsonArray(parts.Select((part, i) => (JsonNode)new JsonObject { ["title"] = "p" + i, ["size"] = part.Size, ["model"] = part.Model }).ToArray());
+        var weighed = Autonomy.FitWeights(asked, builders);
+        return Autonomy.SpreadParts((JsonArray)weighed["parts"]!, builders)["parts"]!.AsArray().Select(part => (string)part!["model"]!).ToArray();
+    }
+
+    // "L+" is a light part done well, "N-" a normal one the check had to fix.
+    [Theory]
+    [InlineData("", "light", true)]
+    [InlineData("L+ L+", "light", true)]
+    [InlineData("L+ L+ L+", "default", true)]
+    [InlineData("L+ L+ L+ N+ N+ N+", "premium", true)]
+    [InlineData("L+ L+ L+ L+ L+ L+", "default", true)]
+    [InlineData("L+ L+ L+ N- N-", "light", true)]
+    [InlineData("L+ L+ L+ N- N- L+ L+ L+", "light", true)]
+    [InlineData("L+ L+ L+ N- N- L+ L+ L+ L+ L+ L+", "default", true)]
+    [InlineData("L- L-", "light", false)]
+    [InlineData("L- L- L+ L+ L+ L+ L+ L+", "light", true)]
+    [InlineData("H- H- H-", "light", true)]
+    public void It_learns_from_its_own_results_what_to_give_it(string history, string tier, bool first)
+    {
+        var rows = history.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(step => StepOutcomes.StepOutcomeRecord(new JsonObject
+        {
+            ["model"] = "local:q", ["role"] = "Build", ["size"] = step[0] switch { 'L' => "light", 'H' => "heavy", _ => "normal" }, ["accepted"] = step[1] == '+'
+        })!).ToList();
+        // Nothing of this counts: another model, a check, a change of model.
+        rows.Add(StepOutcomes.StepOutcomeRecord(new JsonObject { ["model"] = "local:other", ["role"] = "Build", ["size"] = "light", ["accepted"] = false })!);
+        rows.Add(StepOutcomes.StepOutcomeRecord(new JsonObject { ["model"] = "local:q", ["role"] = "Verify", ["size"] = "light", ["accepted"] = false })!);
+        rows.Add(StepOutcomes.StepOutcomeRecord(new JsonObject { ["model"] = "local:q", ["role"] = "Build", ["size"] = "light", ["switch"] = true })!);
+        Assert.Equal((tier, first), LocalModels.Learned(rows, "local:q"));
+    }
+
+    [Fact]
+    public void A_fix_in_another_models_part_is_not_its_mistake()
+    {
+        var row = StepOutcomes.StepOutcomeRecord(new JsonObject { ["model"] = "local:q", ["role"] = "Build", ["size"] = "light", ["accepted"] = false, ["fixed"] = 2, ["ownFixed"] = 0 })!;
+        Assert.Equal("default", LocalModels.Learned([row, row, row], "local:q").Tier);
+    }
+
+    [Fact]
+    public void One_that_fails_small_parts_no_longer_builds_first()
+    {
+        var builders = Builders("light");
+        builders[3]!["first"] = false;
+        var parts = new JsonArray(new JsonObject { ["title"] = "p", ["size"] = "light", ["model"] = "haiku" });
+        Assert.Equal("haiku", (string?)Autonomy.FitWeights(parts, builders)["parts"]![0]!["model"]);
+    }
+
+    // Free work first: every small part goes to the local model, and the harder ones stay with the companies.
+    [Fact]
+    public void A_light_local_model_takes_every_light_part_and_nothing_harder() =>
+        Assert.Equal(["qwen", "qwen", "qwen", "sonnet", "astra"], Given("light", ("light", "haiku"), ("light", "astra"), ("light", "qwen"), ("normal", "sonnet"), ("heavy", "astra")));
+
+    [Fact]
+    public void A_local_model_that_earned_more_takes_the_harder_parts_too() =>
+        Assert.Equal(["qwen", "qwen", "astra"], Given("default", ("light", "haiku"), ("normal", "sonnet"), ("heavy", "astra")));
+
+    [Fact]
+    public void The_load_is_never_spread_onto_a_local_model_that_is_too_light() =>
+        Assert.DoesNotContain("qwen", Given("light", ("normal", "sonnet"), ("normal", "sonnet"), ("normal", "sonnet"), ("normal", "sonnet")));
+
+    [Fact]
+    public void A_local_model_counts_as_light_and_the_lead_is_told_it_is_free()
+    {
+        Assert.Equal(2, OrchestratorTeamModels.LeadTier(Model()));
+        string Prompt(JsonArray builders) => Autonomy.SplitPrompt(new JsonObject { ["name"] = "p", ["goal"] = "g", ["builders"] = builders, ["verifiers"] = new JsonArray() });
+        Assert.Contains("qwen (, provider local, light, on this computer: no quota used)", Prompt(Builders("light")));
+        Assert.Contains("costs nothing", Prompt(Builders("light")));
+        Assert.DoesNotContain("costs nothing", Prompt(new JsonArray(Builders("light")[0]!.DeepClone())));
+    }
 }

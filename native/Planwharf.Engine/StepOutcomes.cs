@@ -257,6 +257,8 @@ public static class StepOutcomes
             ["quota"] = quotaInfo?.DeepClone()
         };
 
+        if (input["ownFixed"] is JsonValue ownNode && ownNode.TryGetValue<int>(out var ownFixed)) record["ownFixed"] = Math.Max(0, ownFixed);
+
         if (input.ContainsKey("checkOutcomes") || input.ContainsKey("observedExecutions") ||
             input.ContainsKey("testsObserved") || input.ContainsKey("effectiveOutcome") ||
             ObservedFields.Any(field => input.ContainsKey(field.Field)))

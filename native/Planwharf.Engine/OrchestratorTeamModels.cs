@@ -113,6 +113,8 @@ public static class OrchestratorTeamModels
     public static int LeadTier(JsonObject? model) => ClaudeOrder(model) switch
     {
         0 or 1 => 0, 2 => 1, 3 => 2,
+        // Small parts until the owner gives it another weight in Team: no benchmark places it higher yet.
+        _ when LocalModels.Is(model) => 2,
         _ => S(P(model, "kind")) switch { "premium" => 0, "local" => 2, _ => Match(Name(model), @"\b(?:flash|mini|lite|nano|luna)\b") ? 2 : 1 }
     };
     static string PlainName(JsonObject? model) => Regex.Replace(Name(model), @"(\d)-(\d)", "$1.$2", RegexOptions.ECMAScript);
