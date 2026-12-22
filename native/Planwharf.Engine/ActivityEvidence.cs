@@ -70,11 +70,18 @@ public static class ActivityEvidence
     static readonly Regex CodexStatus = new(@"^\s*(?:(succeeded)|exited (-?\d+)) in [^:]*:\s*$", Js);
     static readonly Regex CodexSection = new(@"^(?:exec|codex|thinking|user|tokens used|file update|apply_patch|mcp)\s*$", Js);
     static readonly Regex ShellWrapped = new(@"^(?:/usr)?(?:/bin/)?(?:bash|zsh|sh) -l?c '(.*)'$", Js);
+    // Codex uses no quotes around one plain word, and double quotes around a command that has single ones
+    // (owner's attempt-253, 22 December 2026).
+    static readonly Regex ShellWrappedOther = new(@"^(?:/usr)?(?:/bin/)?(?:bash|zsh|sh) -l?c (?:([^\s'""\\$`;&|<>()]+)|""((?:[^""\\]|\\[\s\S])*)"")$", Js);
+    static readonly Regex DoubleQuoteEscape = new(@"\\([""\\$`])", Js);
 
     public static string UnwrapShell(string command)
     {
         var wrapped = ShellWrapped.Match(command.Trim());
-        return wrapped.Success ? wrapped.Groups[1].Value.Replace("'\\''", "'").Replace("'\"'\"'", "'") : command.Trim();
+        if (wrapped.Success) return wrapped.Groups[1].Value.Replace("'\\''", "'").Replace("'\"'\"'", "'");
+        var other = ShellWrappedOther.Match(command.Trim());
+        return !other.Success ? command.Trim() : other.Groups[1].Success ? other.Groups[1].Value
+            : DoubleQuoteEscape.Replace(other.Groups[2].Value, "$1");
     }
 
     static readonly Regex ClaudeExit = new(@"^Exit code (-?\d+)(?:\n|$)", Js);

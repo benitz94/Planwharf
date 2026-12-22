@@ -84,7 +84,7 @@ public class LeadAllowedTests
             Assert.Contains("Connect the local models", Texts(window));
 
             state["models"]!.AsArray().Insert(0, System.Text.Json.Nodes.JsonNode.Parse("""
-                {"id":"local:qwen","label":"Qwen4 35B","plan":"Local","providerId":"local","provider":"local","adapter":"claude","enabled":true,"available":true,
+                {"id":"local:qwen","label":"hf.co/bartowski/Qwen4-35B-A3B-GGUF:Q3_K_M","plan":"Local","providerId":"local","provider":"local","adapter":"claude","enabled":true,"available":true,
                  "roles":{"worker":true},"roleEligibility":{"orchestrator":true,"worker":true,"verifier":true}}
                 """));
             if (state["providers"] is not System.Text.Json.Nodes.JsonArray) state["providers"] = new System.Text.Json.Nodes.JsonArray();
@@ -92,6 +92,10 @@ public class LeadAllowedTests
             state["updatedAt"] = "2026-12-21T10:00:00Z";
             window.Show(state);
             window.OpenSide("team");
+            // Owner, 22 December 2026: a long name ran out of its card.
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            var longName = Avalonia.LogicalTree.LogicalExtensions.GetLogicalDescendants(window).OfType<TextBlock>().First(text => text.Text?.StartsWith("hf.co/", StringComparison.Ordinal) == true && text.FontSize == 15);
+            Assert.True(longName.TextLayout.TextLines.Count > 1, "The long name stays on one line.");
             var texts = Texts(window);
             Assert.Contains("Local \u00B7 on this computer, no quota", texts);
             Assert.DoesNotContain("Connect the local models", texts);
@@ -101,6 +105,8 @@ public class LeadAllowedTests
             Assert.Contains(TeamViews.Leads(TeamViews.Team(state)), model => model.Id == "local:qwen");
             if (Environment.GetEnvironmentVariable("PLANWHARF_LOCAL_SHOT") is { Length: > 0 } shot)
             {
+                longName.BringIntoView();
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
                 window.CaptureRenderedFrame()!.Save(shot);
                 Avalonia.LogicalTree.LogicalExtensions.GetLogicalDescendants(window).OfType<TextBlock>().First(text => text.Text == "Models on this computer").BringIntoView(new Avalonia.Rect(0, 0, 100, 400));
                 Avalonia.Threading.Dispatcher.UIThread.RunJobs();

@@ -362,11 +362,11 @@ public sealed partial class MainWindow
             bench.Click += async (_, _) => { bench.IsChecked = false; await TeamDoAsync(() => api!.BenchAsync(projectId!, model.Id), Strings.Format("{0} is on the bench.", model.Label)); };
             chips.Children.Add(bench);
         }
-        var name = new StackPanel { Orientation = Orientation.Horizontal, Children = {
-            Look.Dot(Look.ProviderColour(model.ProviderId.Length > 0 ? model.ProviderId : model.Provider)),
-            new TextBlock { Text = model.Label, Foreground = Palette.Text, FontWeight = FontWeight.SemiBold, FontSize = 15, VerticalAlignment = VerticalAlignment.Center } } };
+        // A long name wraps in its card (owner, 22 December 2026), and the badge follows it.
+        var name = new WrapPanel { Children = { new TextBlock { Text = model.Label, Foreground = Palette.Text, FontWeight = FontWeight.SemiBold, FontSize = 15, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center } } };
+        var named = new DockPanel { Children = { Look.Dot(Look.ProviderColour(model.ProviderId.Length > 0 ? model.ProviderId : model.Provider)), name } };
         if (model.Lead || model.Id == leadId) name.Children.Add(Look.Badge(Strings.T("Lead"), Palette.Lead, Palette.LeadSoft).With(b => b.Margin = new Thickness(8, 0, 0, 0)));
-        var info = new StackPanel { Spacing = 2, Children = { name,
+        var info = new StackPanel { Spacing = 2, Children = { named,
             new TextBlock { Text = string.Join(" · ", new[] { model.Provider, status }.Where(part => part.Length > 0)), Foreground = model.Available ? Palette.Muted : Palette.Warn, FontSize = 14, TextWrapping = TextWrapping.Wrap } } };
         // One bar per quota window, so 5 hours and the week read apart (owner, 15 December 2026).
         if (!model.Bench && (model.FiveHourLeft != null || model.WeeklyLeft != null))
