@@ -48,6 +48,12 @@ public static class CommandProof
             parts.All(part => part.Before is "" or "&&" && (Folder(part.Text) is not null || (Shows.IsMatch(part.Text) && !Asks.IsMatch(part.Text))));
     }
 
+    static readonly Regex Looks = new(@"^(?:find|rg|grep|sed|tree|echo|stat|file)(?:\s.*)?$", RegexOptions.CultureInvariant | RegexOptions.Singleline);
+
+    /// <summary>A command that only reads files or looks for them, which a check of the work cannot rest on.</summary>
+    public static bool OnlyLooks(string? command) =>
+        Split((command ?? "").Trim()) is { } parts && parts.All(part => Folder(part.Text) is not null || Looks.IsMatch(part.Text) || Shows.IsMatch(part.Text));
+
     static readonly Regex Script = new(@"^(?:python3?|node) -(?:c|e) ", RegexOptions.CultureInvariant);
     static readonly Regex StartsOthers = new(@"subprocess|os\.system|os\.popen|child_process|exec(?:File)?Sync", RegexOptions.CultureInvariant);
     static readonly Regex ShellCouldNotRead = new(@"^\S*(?:bash|zsh|sh): .*(?:unexpected EOF while looking for matching|syntax error)", RegexOptions.CultureInvariant);

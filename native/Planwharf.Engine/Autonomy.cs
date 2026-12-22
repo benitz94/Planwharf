@@ -229,7 +229,8 @@ public static class Autonomy
             if (r is not JsonObject rObj) return false;
             if (TryString(rObj["status"]) != "COMPLETE") return false;
             if (rObj["blockers"] is JsonArray blockers && blockers.Count > 0) return false;
-            if (rObj["checkOutcomes"] is JsonObject resultOutcomes && CheckOutcomes.HasUnmetRequiredChecks(resultOutcomes)) return false;
+            // The outcomes of the whole work already hold every step's, with what a later step settled.
+            if (checkOutcomes is null && rObj["checkOutcomes"] is JsonObject resultOutcomes && CheckOutcomes.HasUnmetRequiredChecks(resultOutcomes)) return false;
         }
 
         return true;

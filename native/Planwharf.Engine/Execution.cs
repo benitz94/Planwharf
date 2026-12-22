@@ -581,6 +581,16 @@ public sealed partial class ExecutionBridge
 
     JsonObject RecomputeResultCheckOutcomes(JsonObject result, JsonObject mega, JsonObject? sub)
     {
+        var checks = ResultCheckOutcomes(result, mega, sub);
+        // Said by the step's place in the work, never by the worker.
+        var verifies = sub is not null && StepRole(sub) == "Verify";
+        foreach (var raw in (checks["entries"] as JsonArray ?? []).OfType<JsonObject>().Select(entry => entry["rawEvidence"]).OfType<JsonObject>())
+            if (verifies) raw[CheckOutcomes.Verification] = true; else raw.Remove(CheckOutcomes.Verification);
+        return CheckOutcomes.Recompute(checks);
+    }
+
+    JsonObject ResultCheckOutcomes(JsonObject result, JsonObject mega, JsonObject? sub)
+    {
         var subTaskId = Execution.Text(result["subTaskId"] ?? sub?["id"]);
         if (result["checkOutcomes"] is JsonObject stored)
         {

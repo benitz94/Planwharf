@@ -1748,6 +1748,34 @@ public sealed class ExecutionTests
         Assert.Equal(CheckOutcomes.Passed, Text(step["effectiveOutcome"]));
     }
 
+    [Theory]
+    [InlineData("Verify the work independently against the job", true)]
+    [InlineData("Build the second part", false)]
+    public void TheIndependentCheckSettlesWhatTheBuilderOnlyReported(string title, bool settled)
+    {
+        var f = new CollectionFixture();
+        var result = f.Result();
+        // Its place in the work decides, not a word in the worker's own report.
+        var claim = PassedTestClaim();
+        claim[CheckOutcomes.Verification] = true;
+        result["tests"] = new JsonArray(claim);
+        f.Evidence(result);
+        f.Collect();
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(f.Bridge.Paint(f.Mega)["checkOutcomes"] as JsonObject));
+
+        var second = (JsonObject)f.Sub.DeepClone();
+        second["id"] = "second"; second["title"] = title; second["attemptIds"] = new JsonArray("attempt-second");
+        f.Bridge.Data.SubTasks.Add((JsonNode)second);
+        var next = (JsonObject)f.Bridge.Data.Results[0]!.DeepClone();
+        next["resultId"] = "R-second"; next["subTaskId"] = "second"; next["attemptId"] = "attempt-second"; next["tests"] = new JsonArray();
+        next["checkOutcomes"] = CheckOutcomes.Aggregate([new JsonObject
+        {
+            ["command"] = "npm run check", ["exitCode"] = 0, ["provenance"] = CheckOutcomes.Observed, ["attemptId"] = "attempt-second"
+        }]);
+        f.Bridge.Data.Results.Add((JsonNode)next);
+        Assert.Equal(!settled, CheckOutcomes.HasUnmetRequiredChecks(f.Bridge.Paint(f.Mega)["checkOutcomes"] as JsonObject));
+    }
+
     [Fact]
     public void CollectConfirmsAClaudeWorkersCheckFromItsWholeLog()
     {
