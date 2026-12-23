@@ -395,6 +395,28 @@ public class ChatWorkSectionTests
         finally { host.Close(); window.Close(); Palette.Apply(true, null); }
     }
 
+    // Owner, 23 December 2026: "why is commit and push hidden?" It was inside the closed "Steps and results".
+    [AvaloniaTheory]
+    [InlineData(2, 0)]
+    [InlineData(2, 2)]
+    [InlineData(0, 2)]
+    public void Finished_work_shows_what_to_commit_or_push_without_opening_anything(int uncommitted, int ahead)
+    {
+        var window = Open(State("COMPLETE"));
+        try
+        {
+            window.ShowRepo("weather", "MT-1", JsonNode.Parse($$"""
+                { "local": { "git": true, "uncommitted": {{uncommitted}}, "changes": [], "unpushed": {{ahead}} }, "comparison": { "ahead": {{ahead}} } }
+                """)!);
+            window.UpdateLayout();
+            var card = window.GetVisualDescendants().OfType<SectionCard>().Single(item => Texts(item).FirstOrDefault()?.StartsWith("Work finished", StringComparison.Ordinal) == true);
+            var shown = card.GetVisualDescendants().OfType<TextBlock>().Where(text => text.IsEffectivelyVisible).Select(text => text.Text).ToList();
+            Assert.Equal(uncommitted > 0 ? 1 : 0, shown.Count(text => text == "Commit and push"));
+            Assert.Equal(ahead > 0 ? 1 : 0, shown.Count(text => text == "Push 2 commits to GitHub"));
+        }
+        finally { window.Close(); }
+    }
+
     [AvaloniaTheory]
     [InlineData("RUNNING")]
     [InlineData("READY_FOR_APPROVAL")]
