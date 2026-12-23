@@ -1,5 +1,4 @@
 using Avalonia;
-using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
@@ -11,6 +10,16 @@ namespace Planwharf.Native.Tests;
 
 public class ChatCrewScreenshotTests
 {
+    const int FrameHeight = 1080;
+
+    // The production minimum is 960. Exercise the layout below that minimum in headless tests.
+    static MainWindow OpenAtWidth(int width)
+    {
+        var window = new MainWindow("test") { MinWidth = width, Width = width, Height = FrameHeight };
+        window.Show();
+        return window;
+    }
+
     [AvaloniaFact]
     public void Crew_conversation_renders_in_both_languages_and_window_widths()
     {
@@ -21,28 +30,28 @@ public class ChatCrewScreenshotTests
             foreach (var width in new[] { 1920, 900 })
             {
                 Strings.CurrentLanguage = language;
-                var window = new MainWindow("test") { Width = width, Height = 1080 };
-                window.Show();
+                var window = OpenAtWidth(width);
                 try
                 {
                     window.Show(SampleState.CrewConversation());
                     window.UpdateLayout();
                     var groups = ChatCrewTests.Groups(window);
                     Assert.Equal(2, groups.Length);
-                    Assert.All(groups, button =>
-                    {
-                        Assert.True(button.IsEffectivelyVisible && button.Bounds.Width > 0 && button.Bounds.Height > 0);
-                        Assert.NotNull(AutomationProperties.GetName(button));
-                        var point = button.TranslatePoint(default, window);
-                        Assert.NotNull(point);
-                        Assert.InRange(point.Value.X + button.Bounds.Width, 0, window.Bounds.Width + 1);
-                    });
+                    var chat = groups[0].GetVisualAncestors().OfType<ScrollViewer>().First();
+                    var viewport = Assert.Single(chat.GetVisualDescendants().OfType<Avalonia.Controls.Presenters.ScrollContentPresenter>());
+                    var composer = Assert.Single(window.GetVisualDescendants().OfType<TextBox>(),
+                        box => box.Watermark == Strings.T("Write to the lead…"));
+                    AssertInBounds(composer, window);
+                    Assert.All(groups, button => AssertInBounds(button, viewport));
                     Assert.False(ChatCrewTests.VisibleText(window, "Built forecast"));
+                    Assert.False(ChatCrewTests.VisibleText(window, "Unattributed activity"));
                     Capture(window, language, width, "collapsed");
-                    ChatCrewTests.Click(groups[0]);
+                    foreach (var group in groups) ChatCrewTests.Click(group);
                     window.UpdateLayout();
-                    Assert.True(ChatCrewTests.VisibleText(window, "Built forecast"));
-                    Assert.True(ChatCrewTests.VisibleText(window, "Checked forecast"));
+                    Assert.All(groups, button => AssertInBounds(button, viewport));
+                    foreach (var summary in new[] { "Built forecast", "Checked forecast", "Unattributed activity" })
+                        AssertInBounds(Assert.Single(chat.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == summary), viewport);
+                    AssertInBounds(composer, window);
                     Capture(window, language, width, "expanded");
                 }
                 finally { window.Close(); }
@@ -55,8 +64,7 @@ public class ChatCrewScreenshotTests
     {
         var old = Strings.CurrentLanguage;
         Strings.CurrentLanguage = "en";
-        var window = new MainWindow("test") { Width = 900, Height = 1080 };
-        window.Show();
+        var window = OpenAtWidth(900);
         try
         {
             var state = SampleState.CrewConversation();
@@ -77,15 +85,27 @@ public class ChatCrewScreenshotTests
         finally { window.Close(); Strings.CurrentLanguage = old; }
     }
 
+    static void AssertInBounds(Control control, Visual container)
+    {
+        Assert.True(control.IsEffectivelyVisible && control.Bounds.Width > 0 && control.Bounds.Height > 0);
+        var point = control.TranslatePoint(default, container)!.Value;
+        Assert.InRange(point.X, -1, container.Bounds.Width - control.Bounds.Width + 1);
+        Assert.InRange(point.Y, -1, container.Bounds.Height - control.Bounds.Height + 1);
+    }
+
     static void Capture(MainWindow window, string language, int width, string state)
     {
         using var frame = window.CaptureRenderedFrame();
         Assert.NotNull(frame);
+        Assert.Equal(new PixelSize(width, FrameHeight), frame.PixelSize);
         if (Environment.GetEnvironmentVariable("PLANWHARF_CAPTURE_JOB80A") != "1") return;
-        var directory = Path.Combine(LookSectionTests.RepoRoot(), "docs", "images", "job80a");
+        var attempt = Environment.GetEnvironmentVariable("PLANWHARF_CAPTURE_JOB80A_ATTEMPT");
+        Assert.Matches(@"\A[a-zA-Z0-9][a-zA-Z0-9_-]*\z", attempt ?? "");
+        var directory = Path.Combine(LookSectionTests.RepoRoot(), "docs", "images", "job80a", attempt!);
         Directory.CreateDirectory(directory);
         var path = Path.Combine(directory, $"crew-{language}-{width}-{state}.png");
-        if (!File.Exists(path)) frame!.Save(path);
+        using var output = new FileStream(path, FileMode.CreateNew);
+        frame.Save(output);
     }
 
 }

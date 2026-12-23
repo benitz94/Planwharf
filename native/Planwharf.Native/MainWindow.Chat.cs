@@ -263,11 +263,14 @@ public sealed partial class MainWindow
         var card = Card(view)!;
         var items = ChatViews.Thread(snapshot!, view.Id, ModelLabel);
         var live = snapshot?["thinkingByProject"]?[view.Id];
+        var draft = Str(live?["draft"]);
+        var thinking = Str(live?["thinking"]);
+        if (thinking.Length > 4000) thinking = thinking[^4000..];
         var row = RowOf(view.Id);
         var goalReady = TeamViews.GoalReady(row, view.NextGoal, AskAt(view.Id), view.Work?.StartedAt);
         var sig = string.Join("|", items.Select(ThreadItemSig))
             + ":" + Strings.CurrentLanguage
-            + Pending + Str(live?["draft"]).Length + ":" + Str(live?["thinking"]).Length + view.NextGoal + view.Action + view.ChatMode + view.SavingMode + Str(row?["folder"]) + Str(row?["goal"]) + TeamViews.GoalStarted(row)
+            + Pending + $":{draft.Length}:{draft}:{thinking.Length}:{thinking}" + view.NextGoal + view.Action + view.ChatMode + view.SavingMode + Str(row?["folder"]) + Str(row?["goal"]) + TeamViews.GoalStarted(row)
             + TeamRead + string.Join(",", TeamViews.Missing(snapshot!, view.Id, goalReady))
             + (view.Work is { } w ? w.Title + w.Status + w.NextAction + w.Waiting + w.PlainSummary + w.PlainSummaryFrom + "|" + w.CheckOutcomes + "|" + string.Join(",", w.Steps.Select(s => s.ModelId + s.Status)) + w.Results.Count : "")
             + string.Join(",", team.Models.Select(m => m.Id + m.Build + m.Verify + m.Review + m.QuotaLeft))
@@ -334,11 +337,11 @@ public sealed partial class MainWindow
         {
             thread.Children.Add(Bubble(true, Strings.T("You"), waiting.Text));
             var lead = team.LeadId is { } leadId ? ModelLabel(leadId) : Strings.T("Lead");
-            var answer = new StackPanel { Spacing = 4, Children = { Bubble(false, lead, Str(live?["draft"]) is { Length: > 0 } draft ? draft : Strings.T("Thinking\u2026")) } };
-            if (Str(live?["thinking"]) is { Length: > 0 } thinking)
+            var answer = new StackPanel { Spacing = 4, Children = { Bubble(false, lead, draft.Length > 0 ? draft : Strings.T("Thinking\u2026")) } };
+            if (thinking.Length > 0)
             {
                 // Redrawn about every second: it stays open or closed as the user left it.
-                var notes = Fold(Strings.T("What the lead is doing"), Mono(thinking.Length > 4000 ? thinking[^4000..] : thinking));
+                var notes = Fold(Strings.T("What the lead is doing"), Mono(thinking));
                 notes.IsExpanded = thinkingOpen;
                 notes.Toggled += opened => thinkingOpen = opened;
                 answer.Children.Add(notes);
@@ -348,7 +351,14 @@ public sealed partial class MainWindow
         if (focusedGroupKey != null)
         {
             var restore = thread.GetVisualDescendants().OfType<Button>().FirstOrDefault(b => Equals(b.Tag, focusedGroupKey));
-            restore?.Focus();
+            if (restore != null)
+            {
+                // The replacement has no layout bounds yet. Keep the current offset while restoring focus.
+                var bringIntoView = threadScroll.BringIntoViewOnFocusChange;
+                threadScroll.BringIntoViewOnFocusChange = false;
+                try { restore.Focus(); }
+                finally { threadScroll.BringIntoViewOnFocusChange = bringIntoView; }
+            }
         }
         if (atBottom || justSent) Dispatcher.UIThread.Post(() => threadScroll.ScrollToEnd(), DispatcherPriority.Background);
     }
