@@ -856,10 +856,21 @@ public static partial class EngineRoutes
 
     internal static JsonObject BuildOrderedSnapshot(OrchestratorStateSnapshot snapshot, IEngineServices services, string? team = null)
     {
-        var raw = JsonSerializer.SerializeToNode(snapshot, Camel) as JsonObject ?? new JsonObject();
+        // The stored work is copied once, below.
+        var work = services.Orchestrator.Store["execution"] as JsonObject;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var raw = JsonSerializer.SerializeToNode(work is null ? snapshot : snapshot with { Execution = null }, Camel) as JsonObject ?? new JsonObject();
         var scope = !string.IsNullOrEmpty(team) ? team : snapshot.TeamProjectId;
-        var (builtRoster, leadModel, leadId) = services.Orchestrator.WithTeam(scope, () =>
-            (services.Orchestrator.Roster(scope), services.Orchestrator.LeadModel(), services.Orchestrator.LeadId()));
+        var copied = clock.ElapsedMilliseconds;
+        var (builtRoster, leadModel, leadId, leadLabels) = services.Orchestrator.ReadTogether(null, () =>
+        {
+            var (roster, lead, id) = services.Orchestrator.WithTeam(scope, () =>
+                (services.Orchestrator.Roster(scope), services.Orchestrator.LeadModel(), services.Orchestrator.LeadId()));
+            var labels = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var project in snapshot.Projects) labels[project.Id] = services.Orchestrator.ProjectLeadLabel(project.Id, lead);
+            return (roster, lead, id, labels);
+        });
+        var asked = clock.ElapsedMilliseconds;
         var modelsNode = builtRoster.Count > 0
             ? (JsonArray)builtRoster.DeepClone()
             : UnwrapList(snapshot.Models.Select(m => (m.Raw, (JsonNode?)null)), raw["models"] as JsonArray);
@@ -881,7 +892,7 @@ public static partial class EngineRoutes
             {
                 "sessions" => UnwrapList(snapshot.Sessions.Select(s => (s.Raw, (JsonNode?)new JsonObject { ["id"] = s.Id, ["startedAt"] = s.StartedAt }))),
                 "workerHistory" => UnwrapList(snapshot.WorkerHistory.Select(h => (h.Raw, (JsonNode?)null)), kv.Value as JsonArray),
-                "execution" => services.Orchestrator.Store["execution"]?.DeepClone() ?? kv.Value?.DeepClone(),
+                "execution" => work is null ? kv.Value?.DeepClone() : WorkCopy(work),
                 "autoDecide" => services.Orchestrator.Store["autoDecide"]?.DeepClone() ?? kv.Value?.DeepClone(),
                 "decisionsInbox" => UnwrapDecisions(snapshot.DecisionsInbox, kv.Value as JsonObject),
                 "autonomy" => UnwrapMap(snapshot.Autonomy.Select(p => (p.Key, p.Value.Raw)), kv.Value as JsonObject),
@@ -899,7 +910,7 @@ public static partial class EngineRoutes
                     : (builtRoster.Count > 0 ? null : kv.Value?.DeepClone()),
                 "orchestratorLabel" => JsonValue.Create(actualLeadLabel),
                 "orchestrators" => orchestratorsNode,
-                "projects" => UnwrapProjects(snapshot.Projects, kv.Value as JsonArray, services, leadModel, actualLeadId, actualLeadLabel, builtRoster.Count > 0, ordered["asks"] as JsonArray),
+                "projects" => UnwrapProjects(snapshot.Projects, kv.Value as JsonArray, services, leadLabels, actualLeadId, actualLeadLabel, builtRoster.Count > 0, ordered["asks"] as JsonArray),
                 _ => kv.Value?.DeepClone()
             };
         }
@@ -973,7 +984,19 @@ public static partial class EngineRoutes
         ordered["supervisor"] = string.IsNullOrEmpty(services.AttemptsFolder)
             ? new JsonObject()
             : services.Orchestrator.ObserveSupervisor(ordered);
+        if (clock.ElapsedMilliseconds > 1000)
+            Planwharf.Engine.Diary.Log($"slow answer: copying {copied} ms, waiting for the team {asked - copied} ms, putting together {clock.ElapsedMilliseconds - asked} ms");
         return ordered;
+    }
+
+    static JsonObject WorkCopy(JsonObject work)
+    {
+        var copy = new JsonObject();
+        foreach (var (key, value) in work)
+            copy[key] = key is "megaTasks" or "results" && value is JsonArray
+                ? new JsonArray(OrchestratorState.WithoutChecks(value).ToArray<JsonNode?>())
+                : value?.DeepClone();
+        return copy;
     }
 
     static JsonArray UnwrapList(IEnumerable<(JsonObject? Raw, JsonNode? Fallback)> items, JsonArray? serialized = null)
@@ -1058,7 +1081,7 @@ public static partial class EngineRoutes
         IReadOnlyList<ProjectSnapshot> projects,
         JsonArray? serialized,
         IEngineServices services,
-        JsonObject? leadModel,
+        IReadOnlyDictionary<string, string> leadLabels,
         string? actualLeadId,
         string actualLeadLabel,
         bool hasRoster,
@@ -1075,7 +1098,7 @@ public static partial class EngineRoutes
         {
             var proj = projects[i];
             if (serialized?[i] is not JsonObject rawObj) { result.Add(null); continue; }
-            var projectLeadLabel = hasRoster ? orchestrator.ProjectLeadLabel(proj.Id, leadModel) : Text(rawObj["leadLabel"]);
+            var projectLeadLabel = hasRoster ? leadLabels[proj.Id] : Text(rawObj["leadLabel"]);
             var copy = new JsonObject();
             foreach (var kv in rawObj)
             {

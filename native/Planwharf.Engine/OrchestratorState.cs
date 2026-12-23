@@ -2018,13 +2018,16 @@ public sealed class OrchestratorState
         var projectList = plan.Projects ?? [];
         RememberStartup(plan);
         var bridge = SharedBridge();
+        long notes = 0, advancing = 0;
         foreach (var item in projectList.Where(p => string.IsNullOrEmpty(projectId) || p.Id == projectId))
         {
             var legacy = EntryRow(item.Id);
             if (bridge is not null)
             {
+                var began = clock.ElapsedMilliseconds;
                 var raw = NotebookItemJson(item);
                 bridge.Observe(raw);
+                notes += clock.ElapsedMilliseconds - began;
                 if (_collaborators.Phase2 && string.IsNullOrEmpty(StringOrNull(legacy["megaTaskId"])) && StringOrNull(legacy["status"]) == "watching")
                 {
                     ReconcileLegacyWatchingRow(item, legacy);
@@ -2034,7 +2037,9 @@ public sealed class OrchestratorState
                 {
                     RequireSharedRow(bridge, item.Id, StringOrNull(mega["id"]));
                     // A view may collect finished work, but it never schedules another worker.
+                    began = clock.ElapsedMilliseconds;
                     bridge.Advance(raw, NotebookTaskJson(job), [], false);
+                    advancing += clock.ElapsedMilliseconds - began;
                 }
             }
             else if (_collaborators.Phase2 && string.IsNullOrEmpty(StringOrNull(legacy["megaTaskId"])) && StringOrNull(legacy["status"]) == "watching")
@@ -2058,7 +2063,7 @@ public sealed class OrchestratorState
         var models = ModelsFromStore();
         var execution = ExecutionFromStore();
         if (clock.ElapsedMilliseconds > 2000)
-            Diary.Log($"snapshot: {clock.ElapsedMilliseconds} ms: waiting for its turn {waited}, collecting the work {collected - waited}, projects {described - collected}, "
+            Diary.Log($"snapshot: {clock.ElapsedMilliseconds} ms: waiting for its turn {waited}, collecting the work {collected - waited} (notes {notes}, running work {advancing}), projects {described - collected}, "
                 + $"copying the work {clock.ElapsedMilliseconds - described}; memory cleaning {(GC.GetTotalPauseDuration() - pausedBefore).TotalMilliseconds:0}, "
                 + $"work queued {ThreadPool.PendingWorkItemCount}");
         var selectedLeadId = ResolveLeadId(projectId);
@@ -2443,9 +2448,17 @@ public sealed class OrchestratorState
     {
         var execution = ObjectOrEmpty(_store["execution"]);
         static IReadOnlyList<JsonObject> List(JsonNode? node) => (node as JsonArray)?.OfType<JsonObject>().Select(o => (JsonObject)o.DeepClone()).ToArray() ?? [];
-        return new ExecutionState(List(execution["megaTasks"]), List(execution["subTasks"]), List(execution["results"]),
+        return new ExecutionState(WithoutChecks(execution["megaTasks"]), List(execution["subTasks"]), WithoutChecks(execution["results"]),
             List(execution["checkpoints"]), List(execution["timeline"]), ObjectOrEmpty(execution["observations"]), List(execution["decisions"]));
     }
+
+    /// <summary>
+    /// Copies of the pieces of work or results without the evidence of their checks. It was 8.8 of the owner's 12.7 MB,
+    /// copied at every reading, and no view reads it here: each project carries the checks of its own work (23 December 2026).
+    /// </summary>
+    public static IReadOnlyList<JsonObject> WithoutChecks(JsonNode? rows) =>
+        (rows as JsonArray)?.OfType<JsonObject>().Select(row => new JsonObject(row.Where(pair => pair.Key != "checkOutcomes")
+            .Select(pair => new KeyValuePair<string, JsonNode?>(pair.Key, pair.Value?.DeepClone())))).ToArray() ?? [];
 
     private IReadOnlyList<ModelInfo> ModelsFromStore()
     {
