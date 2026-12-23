@@ -667,12 +667,13 @@ public sealed partial class MainWindow : Window
             else if (card.Repo is { Git: true } repo && repo.Ahead > 0)
             {
                 whatNowText = Strings.T("Review the changed files and push the branch to GitHub.");
-                whatNowButton = PushButton(repo.Ahead, Look.Kind.Primary);
+                // With changed files too, "Commit and push" below saves everything: only that one stands out.
+                whatNowButton = PushButton(repo.Ahead, repo.Uncommitted > 0 ? Look.Kind.Small : Look.Kind.Primary);
             }
             else if (card.Repo is { Git: true, Uncommitted: > 0 } uncommittedRepo)
             {
                 whatNowText = Strings.T("Review the changed files and commit when you are happy.");
-                whatNowButton = Look.Button(Strings.T("See changed files"), "file", Look.Kind.Primary);
+                whatNowButton = Look.Button(Strings.T("See changed files"), "file", Look.Kind.Small);
                 whatNowButton.Click += (_, _) => OpenSide("files");
             }
             else
@@ -697,6 +698,11 @@ public sealed partial class MainWindow : Window
             if (buttons.Children.Count > 0) line3.Children.Add(buttons);
             panel.Children.Add(line3);
             if (decisions.Count > 0) panel.Children.Add(DecisionBox(decisions));
+            // Work to commit, and what git answered, stay in view (owner, 23 December 2026: "why is commit and push hidden?").
+            // Commits that only wait for GitHub have their button above.
+            var git = GitBox(projectId, work, card.Repo);
+            var gitInView = card.Repo is { Uncommitted: > 0 } || gitBusy.GetValueOrDefault(projectId) != null || gitSaid.GetValueOrDefault(projectId) != default;
+            if (git != null && gitInView) panel.Children.Add(git);
 
             // --- Details fold closed by default ---
             var details = new StackPanel { Spacing = 8 };
@@ -714,7 +720,7 @@ public sealed partial class MainWindow : Window
             var seeUsage = Look.Button(Strings.T("See usage"), "usage", Look.Kind.Small);
             seeUsage.Click += (_, _) => OpenSide("usage");
             details.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { seeFiles, seeUsage } });
-            if (GitBox(projectId, work, card.Repo) is { } git) details.Children.Add(git);
+            if (git != null && !gitInView) details.Children.Add(git);
 
             if (card.Usage.Count > 0)
             {
