@@ -1,0 +1,994 @@
+diff --git a/native/Planwharf.Native.Tests/ChatCrewDecisionCoexistenceTests.cs b/native/Planwharf.Native.Tests/ChatCrewDecisionCoexistenceTests.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..439da5862f757984809ab92db1779266a8c9f039
+--- /dev/null
++++ b/native/Planwharf.Native.Tests/ChatCrewDecisionCoexistenceTests.cs
+@@ -0,0 +1,212 @@
++using System.Text.Json.Nodes;
++using Avalonia;
++using Avalonia.Controls;
++using Avalonia.Headless;
++using Avalonia.Headless.XUnit;
++using Avalonia.Input;
++using Avalonia.Input.Raw;
++using Avalonia.VisualTree;
++using Planwharf.Engine;
++using Planwharf.Native.Core;
++using Xunit;
++
++namespace Planwharf.Native.Tests;
++
++public class ChatCrewDecisionCoexistenceTests
++{
++    const string DecisionId = "forecast-units";
++    const string Question = "Use metric defaults?";
++    const string OtherQuestion = "Keep the cache?";
++    const string NotesQuestion = "Use metric defaults for notes?";
++
++    [AvaloniaTheory]
++    [InlineData("STOPPED", "Work stopped", false)]
++    [InlineData("STOPPED", "Work stopped", true)]
++    [InlineData("READY_FOR_APPROVAL", "The lead proposes this work", false)]
++    [InlineData("READY_FOR_APPROVAL", "The lead proposes this work", true)]
++    [InlineData("CHECKING", "Planwharf is checking the result", false)]
++    [InlineData("CHECKING", "Planwharf is checking the result", true)]
++    [InlineData("COMPLETE", "Work finished", false)]
++    [InlineData("COMPLETE", "Work finished", true)]
++    public async Task Existing_work_card_answers_refresh_with_crew_groups(string status, string heading, bool expanded)
++    {
++        var old = Strings.CurrentLanguage;
++        Strings.CurrentLanguage = "en";
++        var connection = new DecisionConnection(WithDecisions(status));
++        var window = new MainWindow("synthetic 80a decisions") { Width = 960, Height = 1080 };
++        window.Show();
++        try
++        {
++            window.Connect(new PlanwharfApi(connection));
++            await Until(() => FindCard(window, Question) != null);
++            window.UpdateLayout();
++
++            var group = ChatCrewTests.Groups(window)[0];
++            var card = Assert.IsType<SectionCard>(FindCard(window, Question));
++            var workCard = Assert.Single(card.GetVisualAncestors().OfType<SectionCard>());
++            Assert.Equal(heading, Labels(workCard).First());
++            Assert.DoesNotContain(card.GetVisualAncestors(), ancestor => Equals((ancestor as Control)?.Tag, group.Tag));
++            Assert.False(ChatCrewTests.VisibleText(window, "Built forecast"));
++
++            if (expanded) ChatCrewTests.Click(group);
++            window.UpdateLayout();
++            Assert.Equal(expanded, ChatCrewTests.VisibleText(window, "Built forecast"));
++            Assert.Same(card, FindCard(window, Question));
++            var scroll = Assert.IsType<ScrollViewer>(card.GetVisualAncestors().OfType<ScrollViewer>().First());
++            var answer = Assert.Single(card.GetVisualDescendants().OfType<TextBox>());
++            var buttons = new[] { "Yes", "No", "Let the lead decide", "Send" }
++                .Select(label => Assert.Single(card.GetVisualDescendants().OfType<Button>(), b => Labels(b).Contains(label)))
++                .ToArray();
++            Assert.All(buttons.Cast<Control>().Append(answer), control =>
++            {
++                control.BringIntoView();
++                window.UpdateLayout();
++                Assert.True(control.IsEffectivelyVisible && control.IsEnabled && control.Focusable);
++                var point = control.TranslatePoint(default, scroll)!.Value;
++                Assert.InRange(point.X, 0, scroll.Bounds.Width - control.Bounds.Width + 1);
++                Assert.InRange(point.Y, -1, scroll.Bounds.Height - control.Bounds.Height + 1);
++                Assert.True(control.Bounds.Width > 0 && control.Bounds.Height > 0);
++            });
++            var button = expanded ? buttons[3] : buttons[0];
++            var expected = expanded ? "Celsius" : "yes";
++            answer.Text = " Celsius ";
++            button.BringIntoView();
++            Assert.True(button.Focus());
++            window.KeyPressQwerty(PhysicalKey.Space, RawInputModifiers.None);
++            window.KeyReleaseQwerty(PhysicalKey.Space, RawInputModifiers.None);
++
++            await Until(() => FindCard(window, Question) == null);
++            window.UpdateLayout();
++            Assert.Equal(("weather", DecisionId, expected), Assert.Single(connection.Answers));
++            Assert.True(connection.RefreshAfterAnswer);
++            Assert.Equal(expanded, ChatCrewTests.VisibleText(window, "Built forecast"));
++            Assert.Equal(2, ChatCrewTests.Groups(window).Length);
++            Assert.True(FindCard(window, OtherQuestion)!.IsEffectivelyVisible);
++            Assert.Equal(DecisionId, connection.State["projects"]![1]!["openDecisions"]![0]!["id"]!.GetValue<string>());
++        }
++        finally { window.Close(); Strings.CurrentLanguage = old; }
++    }
++
++    [AvaloniaTheory]
++    [InlineData(false)]
++    [InlineData(true)]
++    public async Task Running_work_and_crew_groups_coexist_with_the_existing_decisions_inbox(bool expanded)
++    {
++        var old = Strings.CurrentLanguage;
++        Strings.CurrentLanguage = "en";
++        var connection = new DecisionConnection(WithDecisions("RUNNING"));
++        var window = new MainWindow("synthetic 80a decisions") { Width = 1920, Height = 1080 };
++        window.Show();
++        try
++        {
++            window.Connect(new PlanwharfApi(connection));
++            await Until(() => ChatCrewTests.Groups(window).Length == 2);
++            Assert.Contains(Labels(window), t => t.StartsWith("Crew at work", StringComparison.Ordinal));
++            Assert.Null(FindCard(window, Question));
++            window.OpenSide("decisions");
++            await Until(() => ChatCrewTests.VisibleText(window, NotesQuestion));
++            var group = ChatCrewTests.Groups(window)[0];
++            if (expanded) ChatCrewTests.Click(group);
++            window.UpdateLayout();
++            Assert.Equal(expanded, ChatCrewTests.VisibleText(window, "Built forecast"));
++
++            var question = Assert.Single(window.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == NotesQuestion);
++            var card = question.GetVisualAncestors().OfType<Border>().First();
++            var no = Assert.Single(card.GetVisualDescendants().OfType<Button>(), b => Labels(b).Contains("No"));
++            Assert.True(no.IsEffectivelyVisible && no.IsEnabled && no.Focusable);
++            Assert.True(no.Focus());
++            window.KeyPressQwerty(PhysicalKey.Space, RawInputModifiers.None);
++            window.KeyReleaseQwerty(PhysicalKey.Space, RawInputModifiers.None);
++
++            await Until(() => !ChatCrewTests.VisibleText(window, NotesQuestion));
++            Assert.Equal(("notes", DecisionId, "no"), Assert.Single(connection.Answers));
++            Assert.True(connection.RefreshAfterAnswer);
++            Assert.True(connection.InboxRefreshAfterAnswer);
++            Assert.True(ChatCrewTests.VisibleText(window, Question));
++            Assert.Equal(expanded, ChatCrewTests.VisibleText(window, "Built forecast"));
++            Assert.Equal(2, ChatCrewTests.Groups(window).Length);
++        }
++        finally { window.Close(); Strings.CurrentLanguage = old; }
++    }
++
++    static JsonNode WithDecisions(string status)
++    {
++        var state = SampleState.CrewConversation();
++        var project = state["projects"]![0]!;
++        project["megaTask"]!["status"] = status == "CHECKING" ? "COMPLETE" : status;
++        project["status"] = status switch
++        {
++            "STOPPED" => "stopped",
++            "READY_FOR_APPROVAL" => "needs_approval",
++            "RUNNING" => "running",
++            _ => "complete"
++        };
++        state["autonomy"]!["weather"]!["enabled"] = status is "CHECKING" or "COMPLETE" or "RUNNING";
++        if (status != "COMPLETE") state["autonomy"]!["weather"]!["stopReason"] = null;
++        if (status is "STOPPED" or "READY_FOR_APPROVAL") project["subTasks"]![1]!["status"] = "PENDING";
++        if (status == "RUNNING") project["subTasks"]![1]!["status"] = "RUNNING";
++        project["openDecisions"] = new JsonArray(
++            new JsonObject { ["id"] = DecisionId, ["text"] = Question, ["suggestion"] = "Keep Celsius." },
++            new JsonObject { ["id"] = "forecast-cache", ["text"] = OtherQuestion });
++        state["projects"]![1]!["openDecisions"] = new JsonArray(
++            new JsonObject { ["id"] = DecisionId, ["text"] = NotesQuestion });
++        return state;
++    }
++
++    static IEnumerable<string> Labels(Control root) => root.GetVisualDescendants().OfType<TextBlock>()
++        .Where(t => t.IsEffectivelyVisible).Select(t => t.Text).OfType<string>();
++
++    static SectionCard? FindCard(MainWindow window, string heading) =>
++        window.GetVisualDescendants().OfType<SectionCard>().SingleOrDefault(card => Labels(card).FirstOrDefault() == heading);
++
++    static async Task Until(Func<bool> ready)
++    {
++        var deadline = DateTime.UtcNow.AddSeconds(5);
++        while (!ready() && DateTime.UtcNow < deadline) await Task.Delay(10);
++        Assert.True(ready(), "The expected chat state did not render.");
++    }
++
++    sealed class DecisionConnection(JsonNode state) : IEngineConnection
++    {
++        public JsonNode State { get; } = state;
++        public List<(string Project, string Decision, string Answer)> Answers { get; } = [];
++        public bool RefreshAfterAnswer { get; private set; }
++        public bool InboxRefreshAfterAnswer { get; private set; }
++
++        public Task StartAsync(string version, TimeSpan timeout, CancellationToken ct = default) => Task.CompletedTask;
++        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
++        public Task<EngineReply> SendAsync(string method, string path, string? jsonBody, CancellationToken ct = default)
++        {
++            if (method == "GET" && path.StartsWith("/api/orchestrator?", StringComparison.Ordinal))
++            {
++                RefreshAfterAnswer |= Answers.Count > 0;
++                return Task.FromResult(new EngineReply(200, State.ToJsonString()));
++            }
++            if (method == "GET" && path == "/api/decisions")
++            {
++                InboxRefreshAfterAnswer |= Answers.Count > 0;
++                var open = new JsonArray();
++                foreach (var project in State["projects"]!.AsArray())
++                    foreach (var decision in project!["openDecisions"]!.AsArray())
++                    {
++                        var entry = decision!.DeepClone();
++                        entry["projectId"] = project["id"]!.DeepClone();
++                        entry["projectName"] = project["name"]!.DeepClone();
++                        open.Add(entry);
++                    }
++                return Task.FromResult(new EngineReply(200, new JsonObject { ["open"] = open }.ToJsonString()));
++            }
++            if (method == "POST" && path == "/api/decisions/answer")
++            {
++                var body = JsonNode.Parse(jsonBody!)!;
++                var projectId = body["projectId"]!.GetValue<string>();
++                var decisionId = body["decisionId"]!.GetValue<string>();
++                Answers.Add((projectId, decisionId, body["answer"]!.GetValue<string>()));
++                var project = State["projects"]!.AsArray().Single(p => p!["id"]!.GetValue<string>() == projectId)!;
++                var decisions = project["openDecisions"]!.AsArray();
++                decisions.Remove(decisions.Single(d => d!["id"]!.GetValue<string>() == decisionId));
++            }
++            return Task.FromResult(new EngineReply(200, "{\"ok\":true}"));
++        }
++    }
++}
+diff --git a/native/Planwharf.Native.Tests/ChatCrewScreenshotTests.cs b/native/Planwharf.Native.Tests/ChatCrewScreenshotTests.cs
+index 37e78a55e20d2c604f5444e707f6ea92e4b6e652..26ec2d879d395a702fe3a4e8868d8eb9e3cfb2db 100644
+--- a/native/Planwharf.Native.Tests/ChatCrewScreenshotTests.cs
++++ b/native/Planwharf.Native.Tests/ChatCrewScreenshotTests.cs
+@@ -1,5 +1,4 @@
+ using Avalonia;
+-using Avalonia.Automation;
+ using Avalonia.Controls;
+ using Avalonia.Headless;
+ using Avalonia.Headless.XUnit;
+@@ -11,6 +10,16 @@ namespace Planwharf.Native.Tests;
+ 
+ public class ChatCrewScreenshotTests
+ {
++    const int FrameHeight = 1080;
++
++    // The production minimum is 960. Exercise the layout below that minimum in headless tests.
++    static MainWindow OpenAtWidth(int width)
++    {
++        var window = new MainWindow("test") { MinWidth = width, Width = width, Height = FrameHeight };
++        window.Show();
++        return window;
++    }
++
+     [AvaloniaFact]
+     public void Crew_conversation_renders_in_both_languages_and_window_widths()
+     {
+@@ -21,28 +30,28 @@ public class ChatCrewScreenshotTests
+             foreach (var width in new[] { 1920, 900 })
+             {
+                 Strings.CurrentLanguage = language;
+-                var window = new MainWindow("test") { Width = width, Height = 1080 };
+-                window.Show();
++                var window = OpenAtWidth(width);
+                 try
+                 {
+                     window.Show(SampleState.CrewConversation());
+                     window.UpdateLayout();
+                     var groups = ChatCrewTests.Groups(window);
+                     Assert.Equal(2, groups.Length);
+-                    Assert.All(groups, button =>
+-                    {
+-                        Assert.True(button.IsEffectivelyVisible && button.Bounds.Width > 0 && button.Bounds.Height > 0);
+-                        Assert.NotNull(AutomationProperties.GetName(button));
+-                        var point = button.TranslatePoint(default, window);
+-                        Assert.NotNull(point);
+-                        Assert.InRange(point.Value.X + button.Bounds.Width, 0, window.Bounds.Width + 1);
+-                    });
++                    var chat = groups[0].GetVisualAncestors().OfType<ScrollViewer>().First();
++                    var viewport = Assert.Single(chat.GetVisualDescendants().OfType<Avalonia.Controls.Presenters.ScrollContentPresenter>());
++                    var composer = Assert.Single(window.GetVisualDescendants().OfType<TextBox>(),
++                        box => box.Watermark == Strings.T("Write to the lead…"));
++                    AssertInBounds(composer, window);
++                    Assert.All(groups, button => AssertInBounds(button, viewport));
+                     Assert.False(ChatCrewTests.VisibleText(window, "Built forecast"));
++                    Assert.False(ChatCrewTests.VisibleText(window, "Unattributed activity"));
+                     Capture(window, language, width, "collapsed");
+-                    ChatCrewTests.Click(groups[0]);
++                    foreach (var group in groups) ChatCrewTests.Click(group);
+                     window.UpdateLayout();
+-                    Assert.True(ChatCrewTests.VisibleText(window, "Built forecast"));
+-                    Assert.True(ChatCrewTests.VisibleText(window, "Checked forecast"));
++                    Assert.All(groups, button => AssertInBounds(button, viewport));
++                    foreach (var summary in new[] { "Built forecast", "Checked forecast", "Unattributed activity" })
++                        AssertInBounds(Assert.Single(chat.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == summary), viewport);
++                    AssertInBounds(composer, window);
+                     Capture(window, language, width, "expanded");
+                 }
+                 finally { window.Close(); }
+@@ -55,8 +64,7 @@ public class ChatCrewScreenshotTests
+     {
+         var old = Strings.CurrentLanguage;
+         Strings.CurrentLanguage = "en";
+-        var window = new MainWindow("test") { Width = 900, Height = 1080 };
+-        window.Show();
++        var window = OpenAtWidth(900);
+         try
+         {
+             var state = SampleState.CrewConversation();
+@@ -77,15 +85,27 @@ public class ChatCrewScreenshotTests
+         finally { window.Close(); Strings.CurrentLanguage = old; }
+     }
+ 
++    static void AssertInBounds(Control control, Visual container)
++    {
++        Assert.True(control.IsEffectivelyVisible && control.Bounds.Width > 0 && control.Bounds.Height > 0);
++        var point = control.TranslatePoint(default, container)!.Value;
++        Assert.InRange(point.X, -1, container.Bounds.Width - control.Bounds.Width + 1);
++        Assert.InRange(point.Y, -1, container.Bounds.Height - control.Bounds.Height + 1);
++    }
++
+     static void Capture(MainWindow window, string language, int width, string state)
+     {
+         using var frame = window.CaptureRenderedFrame();
+         Assert.NotNull(frame);
++        Assert.Equal(new PixelSize(width, FrameHeight), frame.PixelSize);
+         if (Environment.GetEnvironmentVariable("PLANWHARF_CAPTURE_JOB80A") != "1") return;
+-        var directory = Path.Combine(LookSectionTests.RepoRoot(), "docs", "images", "job80a");
++        var attempt = Environment.GetEnvironmentVariable("PLANWHARF_CAPTURE_JOB80A_ATTEMPT");
++        Assert.Matches(@"\A[a-zA-Z0-9][a-zA-Z0-9_-]*\z", attempt ?? "");
++        var directory = Path.Combine(LookSectionTests.RepoRoot(), "docs", "images", "job80a", attempt!);
+         Directory.CreateDirectory(directory);
+         var path = Path.Combine(directory, $"crew-{language}-{width}-{state}.png");
+-        if (!File.Exists(path)) frame!.Save(path);
++        using var output = new FileStream(path, FileMode.CreateNew);
++        frame.Save(output);
+     }
+ 
+ }
+diff --git a/native/Planwharf.Native.Tests/ChatCrewTests.cs b/native/Planwharf.Native.Tests/ChatCrewTests.cs
+index 2c5e57da7a55b131126fcd0135e278300a0bb6cf..caa9b90485b35da4d42bea7a2544e8368c2c6aa5 100644
+--- a/native/Planwharf.Native.Tests/ChatCrewTests.cs
++++ b/native/Planwharf.Native.Tests/ChatCrewTests.cs
+@@ -1,14 +1,18 @@
+ using Avalonia;
+ using Avalonia.Automation;
+ using Avalonia.Controls;
++using Avalonia.Controls.Documents;
+ using Avalonia.Headless;
+ using Avalonia.Headless.XUnit;
+ using Avalonia.Input;
++using Avalonia.Input.Platform;
+ using Avalonia.Interactivity;
+ using Avalonia.Media;
++using Avalonia.Threading;
+ using Avalonia.VisualTree;
+ using System.Text.Json.Nodes;
+ using Planwharf.Engine;
++using Planwharf.Native.Core;
+ using Xunit;
+ 
+ namespace Planwharf.Native.Tests;
+@@ -21,6 +25,45 @@ public class ChatCrewTests
+     internal static bool VisibleText(MainWindow window, string text) => window.GetVisualDescendants().OfType<TextBlock>()
+         .Any(t => t.IsEffectivelyVisible && (t.Text == text || string.Concat(t.Inlines?.OfType<Avalonia.Controls.Documents.Run>().Select(r => r.Text) ?? []) == text));
+ 
++    static TextBox Composer(MainWindow window) => Assert.Single(window.GetVisualDescendants().OfType<TextBox>(),
++        box => box.Watermark == Strings.T("Write to the lead…"));
++
++    static void PressSpace(MainWindow window)
++    {
++        window.KeyPressQwerty(PhysicalKey.Space, RawInputModifiers.None);
++        window.KeyReleaseQwerty(PhysicalKey.Space, RawInputModifiers.None);
++    }
++
++    [AvaloniaFact]
++    public void Reading_the_active_team_updates_the_thread_and_preserves_crew_expansion_and_draft()
++    {
++        var old = Strings.CurrentLanguage;
++        Strings.CurrentLanguage = "en";
++        var window = new MainWindow("test") { Width = 1920, Height = 1080 };
++        window.Show();
++        try
++        {
++            var state = SampleState.CrewConversation();
++            state["asks"]!.AsArray().Clear();
++            state["selectedOrchestratorId"] = null;
++            state["orchestratorId"] = null;
++            state["teamProjectId"] = "notes";
++            window.Show(state);
++            Assert.False(VisibleText(window, "Welcome aboard, captain"));
++            Click(Assert.Single(Groups(window)));
++            Assert.True(VisibleText(window, "Built forecast"));
++            Composer(window).Text = "Keep this unsent draft";
++
++            var activeTeam = state.DeepClone();
++            activeTeam["teamProjectId"] = "weather";
++            window.Show(activeTeam);
++            Assert.True(VisibleText(window, "Welcome aboard, captain"));
++            Assert.True(VisibleText(window, "Built forecast"));
++            Assert.Equal("Keep this unsent draft", Composer(window).Text);
++        }
++        finally { window.Close(); Strings.CurrentLanguage = old; }
++    }
++
+     [AvaloniaFact]
+     public void Composer_and_groups_are_localized_and_toggle_with_keyboard()
+     {
+@@ -34,23 +77,26 @@ public class ChatCrewTests
+                 window.Show();
+                 try
+                 {
+-                    window.Show(SampleState.Working());
+                     var watermark = language == "en" ? "Write to the lead…" : "Scrivi al lead…";
+-                    Assert.Contains(window.GetVisualDescendants().OfType<TextBox>(), b => b.Watermark == watermark);
++                    Assert.Equal(watermark, Composer(window).Watermark);
++                    window.Show(SampleState.Working());
++                    Assert.Equal(watermark, Composer(window).Watermark);
+                     window.Show(SampleState.CrewConversation());
+                     window.UpdateLayout();
+-                    Assert.Contains(window.GetVisualDescendants().OfType<TextBox>(), b => b.Watermark == watermark);
++                    Assert.Equal(watermark, Composer(window).Watermark);
+                     var groups = Groups(window);
+                     Assert.Equal(2, groups.Length);
+-                    Assert.Contains(language == "en" ? "2 exchanges" : "2 scambi", AutomationProperties.GetName(groups[0]));
+-                    Assert.Contains(language == "en" ? "1 exchange" : "1 scambio", AutomationProperties.GetName(groups[1]));
++                    Assert.Equal(language == "en" ? "2 exchanges in the crew, collapsed" : "2 scambi nella squadra, compresso",
++                        AutomationProperties.GetName(groups[0]));
++                    Assert.Equal(language == "en" ? "1 exchange in the crew, collapsed" : "1 scambio nella squadra, compresso",
++                        AutomationProperties.GetName(groups[1]));
+                     Assert.False(VisibleText(window, "Built forecast"));
+                     Assert.True(groups[0].Focusable);
+-                    groups[0].Focus();
+-                    window.KeyPressQwerty(PhysicalKey.Space, Avalonia.Input.RawInputModifiers.None);
+-                    window.KeyReleaseQwerty(PhysicalKey.Space, Avalonia.Input.RawInputModifiers.None);
++                    Assert.True(groups[0].Focus());
++                    PressSpace(window);
+                     window.UpdateLayout();
+                     Assert.True(VisibleText(window, "Built forecast"));
++                    Assert.True(groups[0].IsFocused);
+                     Assert.Contains(language == "en" ? "expanded" : "espanso", AutomationProperties.GetName(groups[0]));
+                     Assert.True(VisibleText(window, "Opus 5.5"));
+                     Assert.True(VisibleText(window, "GPT-6 Astra"));
+@@ -63,6 +109,102 @@ public class ChatCrewTests
+         finally { Strings.CurrentLanguage = old; }
+     }
+ 
++    [AvaloniaFact]
++    public void Toggling_and_refreshing_an_in_view_group_keep_focus_and_scroll()
++    {
++        var old = Strings.CurrentLanguage;
++        Strings.CurrentLanguage = "en";
++        var window = new MainWindow("test") { Width = 1360, Height = 750 };
++        window.Show();
++        try
++        {
++            var state = SampleState.CrewConversation();
++            for (var index = 0; index < 12; index++)
++                state["asks"]!.AsArray().Add(new JsonObject
++                {
++                    ["at"] = new DateTimeOffset(2026, 11, 11, 16, index, 0, TimeSpan.Zero).ToString("O"),
++                    ["projectId"] = "weather",
++                    ["question"] = $"Follow-up {index + 1}",
++                    ["answer"] = "The forecast is ready."
++                });
++            window.Show(state);
++            Dispatcher.UIThread.RunJobs();
++            window.UpdateLayout();
++            var group = Groups(window)[0];
++            var scroll = group.GetVisualAncestors().OfType<ScrollViewer>().First();
++            scroll.Offset = new Vector(0, 80);
++            window.UpdateLayout();
++            Assert.True(group.Focus());
++            window.UpdateLayout();
++            Assert.Equal(80, scroll.Offset.Y, 1);
++            var before = group.TranslatePoint(default, scroll)!.Value.Y;
++            Assert.InRange(before, 0, scroll.Viewport.Height - group.Bounds.Height);
++
++            PressSpace(window);
++            Dispatcher.UIThread.RunJobs();
++            window.UpdateLayout();
++            Assert.True(group.IsFocused);
++            Assert.True(VisibleText(window, "Built forecast"));
++            Assert.Equal(80, scroll.Offset.Y, 1);
++            Assert.InRange(group.TranslatePoint(default, scroll)!.Value.Y, before - 1, before + 1);
++
++            var fresh = state.DeepClone();
++            fresh["execution"]!["timeline"]![0]!["summary"] = "Fixed forecast";
++            window.Show(fresh);
++            var next = fresh.DeepClone();
++            next["execution"]!["timeline"]![0]!["summary"] = "Saved forecast";
++            window.Show(next);
++            Dispatcher.UIThread.RunJobs();
++            window.UpdateLayout();
++            var refreshed = Groups(window)[0];
++            Assert.NotSame(group, refreshed);
++            Assert.Equal(group.Tag, refreshed.Tag);
++            Assert.True(refreshed.IsFocused);
++            Assert.InRange(refreshed.TranslatePoint(default, scroll)!.Value.Y, before - 1, before + 1);
++            Assert.True(VisibleText(window, "Saved forecast"));
++
++            PressSpace(window);
++            Dispatcher.UIThread.RunJobs();
++            window.UpdateLayout();
++            Assert.True(refreshed.IsFocused);
++            Assert.False(VisibleText(window, "Saved forecast"));
++            Assert.Equal(80, scroll.Offset.Y, 1);
++        }
++        finally { window.Close(); Strings.CurrentLanguage = old; }
++    }
++
++    [AvaloniaFact]
++    public void Expanding_a_group_near_the_bottom_does_not_follow_the_end_of_the_thread()
++    {
++        var window = new MainWindow("test") { Width = 1360, Height = 560 };
++        window.Show();
++        try
++        {
++            window.Show(SampleState.CrewConversation());
++            Dispatcher.UIThread.RunJobs();
++            window.UpdateLayout();
++            var group = Groups(window)[1];
++            var scroll = group.GetVisualAncestors().OfType<ScrollViewer>().First();
++            var end = scroll.Extent.Height - scroll.Viewport.Height;
++            Assert.True(end > 60);
++            scroll.Offset = new Vector(0, end - 60);
++            window.UpdateLayout();
++            Assert.True(group.Focus());
++            var offset = scroll.Offset.Y;
++            Assert.InRange(end - offset, 40, 100);
++            Assert.InRange(group.TranslatePoint(default, scroll)!.Value.Y, 0, scroll.Viewport.Height - group.Bounds.Height);
++
++            PressSpace(window);
++            Dispatcher.UIThread.RunJobs();
++            window.UpdateLayout();
++            Assert.True(group.IsFocused);
++            Assert.True(VisibleText(window, "Unattributed activity"));
++            Assert.True(scroll.Extent.Height - scroll.Viewport.Height > end);
++            Assert.InRange(scroll.Offset.Y, offset - 1, offset + 1);
++        }
++        finally { window.Close(); }
++    }
++
+     [AvaloniaFact]
+     public void Refresh_keeps_expansion_and_updates_same_length_content_and_attribution()
+     {
+@@ -177,7 +319,7 @@ public class ChatCrewTests
+     }
+ 
+     [AvaloniaFact]
+-    public void Messages_groups_finished_card_and_pending_reply_remain_in_order()
++    public async Task Messages_groups_finished_card_and_pending_reply_remain_in_order()
+     {
+         var old = Strings.CurrentLanguage;
+         Strings.CurrentLanguage = "en";
+@@ -186,14 +328,32 @@ public class ChatCrewTests
+         try
+         {
+             var state = SampleState.CrewConversation();
++            state["execution"]!["timeline"]!.AsArray().Add(JsonNode.Parse("""
++                { "id": "after-work", "projectId": "weather", "type": "SUBTASK_COMPLETED", "createdAt": "2026-11-11T16:01:00Z", "summary": "Recorded follow-up" }
++                """));
+             window.Show(state);
+             window.UpdateLayout();
+             var groups = Groups(window);
++            Assert.Equal(3, groups.Length);
+             double Y(Control c) => c.TranslatePoint(default, window)!.Value.Y;
+             var question = window.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "How is it going?" || string.Concat(t.Inlines?.OfType<Avalonia.Controls.Documents.Run>().Select(r => r.Text) ?? []) == "How is it going?");
+             var finished = window.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "Work finished");
+-            Assert.True(Y(groups[0]) < Y(question) && Y(question) < Y(groups[1]) && Y(groups[1]) < Y(finished));
++            Assert.True(Y(groups[0]) < Y(question) && Y(question) < Y(groups[1]) && Y(groups[1]) < Y(finished) && Y(finished) < Y(groups[2]));
+             Assert.True(VisibleText(window, "The forecast is ready."));
++            var runs = window.GetVisualDescendants().OfType<SelectableTextBlock>()
++                .SelectMany(block => block.Inlines?.OfType<Run>() ?? []).ToArray();
++            Assert.Contains(runs, run => run.Text == "24 files" && run.FontWeight == FontWeight.Bold);
++            Assert.Contains(runs, run => run.Text == "src/api.js" && run.Background == Palette.Surface2);
++            var copies = window.GetVisualDescendants().OfType<Button>().Where(b => Equals(ToolTip.GetTip(b), "Copy this reply"));
++            var copy = copies.First();
++            Click(copy);
++            Assert.Equal(state["asks"]![0]!["answer"]!.GetValue<string>(), await window.Clipboard!.TryGetTextAsync());
++            var again = window.GetVisualDescendants().OfType<Button>()
++                .First(b => b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Use again"));
++            Click(again);
++            var composer = Composer(window);
++            Assert.Equal(state["asks"]![0]!["question"]!.GetValue<string>(), composer.Text);
++            composer.Text = "Keep this unsent draft";
+             Assert.Contains(window.GetVisualDescendants().OfType<Button>(), b => b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Open project folder"));
+             var pending = (Dictionary<string, (string Text, DateTimeOffset Since)>)typeof(MainWindow)
+                 .GetField("pendingByProject", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(window)!;
+@@ -201,9 +361,72 @@ public class ChatCrewTests
+             window.Show(state);
+             Assert.True(VisibleText(window, "A pending question"));
+             Assert.True(VisibleText(window, "Thinking…"));
+-            Assert.Equal(2, Groups(window).Length);
++            Assert.Equal(3, Groups(window).Length);
++            Assert.Equal("Keep this unsent draft", composer.Text);
+         }
+         finally { window.Close(); Strings.CurrentLanguage = old; }
+     }
+ 
++    [AvaloniaTheory]
++    [InlineData("draft")]
++    [InlineData("thinking")]
++    public void Pending_lead_content_renders_equal_length_updates(string field)
++    {
++        var old = Strings.CurrentLanguage;
++        Strings.CurrentLanguage = "en";
++        var state = SampleState.CrewConversation();
++        state["orchestratorId"] = "grok";
++        var reply = new PendingReply(state);
++        var window = new MainWindow("test") { Width = 1920, Height = 1080 };
++        window.Show();
++        try
++        {
++            window.Connect(new PlanwharfApi(reply));
++            window.Show(state);
++            Click(Groups(window)[0]);
++            var composer = Composer(window);
++            composer.Text = "A live question";
++            Assert.True(composer.Focus());
++            window.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
++            window.KeyReleaseQwerty(PhysicalKey.Enter, RawInputModifiers.None);
++            Assert.Equal("A live question", reply.Question);
++            Assert.True(VisibleText(window, "Thinking…"));
++
++            var first = state.DeepClone();
++            first["thinkingByProject"] = new JsonObject { ["weather"] = new JsonObject { [field] = "Reading file A" } };
++            window.Show(first);
++            Assert.True(VisibleText(window, "Reading file A"));
++            var updated = first.DeepClone();
++            updated["thinkingByProject"]!["weather"]![field] = "Reading file B";
++            window.Show(updated);
++            Assert.True(VisibleText(window, "Reading file B"));
++            Assert.False(VisibleText(window, "Reading file A"));
++            Assert.True(VisibleText(window, "Built forecast"));
++        }
++        finally
++        {
++            window.Close();
++            reply.Finish.TrySetResult(new EngineReply(200, "{}"));
++            Strings.CurrentLanguage = old;
++        }
++    }
++
++    sealed class PendingReply(JsonNode state) : IEngineConnection
++    {
++        public string? Question { get; private set; }
++        public TaskCompletionSource<EngineReply> Finish { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
++
++        public Task StartAsync(string version, TimeSpan timeout, CancellationToken ct = default) => Task.CompletedTask;
++        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
++        public Task<EngineReply> SendAsync(string method, string path, string? jsonBody, CancellationToken ct = default)
++        {
++            if (method == "POST" && path == "/api/orchestrator/ask")
++            {
++                Question = JsonNode.Parse(jsonBody!)!["question"]!.GetValue<string>();
++                return Finish.Task;
++            }
++            return Task.FromResult(new EngineReply(200, path.StartsWith("/api/orchestrator?", StringComparison.Ordinal)
++                ? state.ToJsonString() : "{}"));
++        }
++    }
+ }
+diff --git a/native/Planwharf.Native.Tests/ChatViewsTests.cs b/native/Planwharf.Native.Tests/ChatViewsTests.cs
+index f4b0b84508142bbcc03d3fe5d841ffd5a07a19cb..f71cb5e214f1005ef2c012d79e016d944d4011d8 100644
+--- a/native/Planwharf.Native.Tests/ChatViewsTests.cs
++++ b/native/Planwharf.Native.Tests/ChatViewsTests.cs
+@@ -602,4 +602,181 @@ public class ChatViewsTests
+         Assert.DoesNotContain(thread, item => item.ToString()!.Contains("pull request #241", StringComparison.OrdinalIgnoreCase));
+         Assert.Equal(DateTimeOffset.Parse("2026-11-25T15:20:00Z"), ChatViews.LastNews(snapshot, "p"));
+     }
++
++    [Fact]
++    public void A_saved_result_takes_precedence_over_a_matching_attempt_and_reference_provider()
++    {
++        var snapshot = CrewSnapshot();
++        AddResult(snapshot, """{"resultId":"r","assignedModelId":"opus","provider":"claude"}""");
++        AddResult(snapshot, """{"resultId":"other-result","attemptId":"a","assignedModelId":"grok","provider":"grok"}""");
++        AddEvent(snapshot, CrewEvent("e", reference: """{"resultId":"r","attemptId":"a","provider":"codex"}"""));
++
++        var entry = SingleCrew(snapshot);
++        Assert.Equal(("Opus 5.5", "claude"), (entry.Speaker, entry.Provider));
++    }
++
++    [Theory]
++    [InlineData(" ClAuDe ", "claude")]
++    [InlineData("   ", "grok")]
++    public void Historical_identity_normalizes_whitespace_and_prefers_the_recorded_provider(string provider, string expectedProvider)
++    {
++        var snapshot = CrewSnapshot();
++        snapshot["models"]!.AsArray().Add(JsonNode.Parse("""{"id":"retired-worker","providerId":"  ","provider":" Grok "}"""));
++        snapshot["execution"]!["results"]!.AsArray().Add(new JsonObject
++        {
++            ["resultId"] = "r", ["assignedModelId"] = " retired-worker ", ["provider"] = provider
++        });
++        AddEvent(snapshot, CrewEvent("e", reference: """{"resultId":"r","provider":"codex"}"""));
++
++        var thread = ChatViews.Thread(snapshot, "p", id => id == "retired-worker" ? " \t " : "");
++        var entry = Assert.Single(Assert.IsType<CrewGroupItem>(Assert.Single(thread)).Entries);
++        Assert.Equal(("retired-worker", expectedProvider), (entry.Speaker, entry.Provider));
++    }
++
++    [Fact]
++    public void Whitespace_fields_fall_back_to_recorded_model_provider_or_neutral_crew_member()
++    {
++        var snapshot = CrewSnapshot();
++        snapshot["providers"] = JsonNode.Parse("""[{"id":"custom","label":"   "}]""")!;
++        AddResult(snapshot, """{"resultId":"r-ws","megaTaskId":"m","assignedModelId":"opus","provider":"   "}""");
++        snapshot["projects"]![0]!["dispatch"]!.AsArray().Add(JsonNode.Parse("""{"attemptId":"a-ws","megaTaskId":"m","modelId":"   ","label":"   ","provider":"antigravity"}""")!);
++        AddEvent(snapshot, CrewEvent("e1", reference: """{"resultId":"r-ws","megaTaskId":"m"}"""));
++        AddEvent(snapshot, CrewEvent("e2", "SUBTASK_STARTED", reference: """{"attemptId":"a-ws","megaTaskId":"m"}"""));
++        AddEvent(snapshot, CrewEvent("e3", "SUBTASK_STARTED", reference: """{"provider":"custom"}"""));
++
++        var group = Assert.IsType<CrewGroupItem>(Assert.Single(ChatViews.Thread(snapshot, "p", Label)));
++        Assert.Equal([("Opus 5.5", "claude"), ("Gemini", "antigravity"), ("Crew member", "")],
++            group.Entries.Select(e => (e.Speaker, e.Provider)));
++    }
++
++    [Fact]
++    public void Foreign_malformed_megatask_without_id_does_not_block_unscoped_results()
++    {
++        var snapshot = CrewSnapshot();
++        snapshot["execution"]!["megaTasks"] = JsonNode.Parse("""[{"projectId":"q"}]""")!;
++        AddResult(snapshot, """{"resultId":"r","assignedModelId":"opus","provider":"claude"}""");
++        AddEvent(snapshot, CrewEvent("e", reference: """{"resultId":"r"}"""));
++        var entry = SingleCrew(snapshot);
++        Assert.Equal(("Opus 5.5", "claude"), (entry.Speaker, entry.Provider));
++    }
++
++    [Fact]
++    public void Idless_group_keys_stay_stable_when_the_sixty_event_window_advances()
++    {
++        var snapshot = CrewSnapshot();
++        for (var i = 0; i < 58; i++)
++            AddEvent(snapshot, CrewEvent($"old-{i}", summary: "Older work", at: "2026-11-12T09:00:00Z"));
++        AddEvent(snapshot, CrewEvent("notice", "MEGATASK_APPROVED", "Approved work", "2026-11-12T10:00:00Z"));
++        AddEvent(snapshot, CrewEvent("", summary: "Recent work", at: "2026-11-12T10:01:00Z"));
++
++        var before = ChatViews.Thread(snapshot, "p", Label).OfType<CrewGroupItem>().Last();
++        Assert.Equal($"crew:p:{DateTimeOffset.Parse("2026-11-12T10:01:00Z").ToUnixTimeMilliseconds()}:SUBTASK_COMPLETED:59", before.GroupKey);
++
++        AddEvent(snapshot, CrewEvent("", summary: "Recent work", at: "2026-11-12T10:02:00Z"));
++        var after = ChatViews.Thread(snapshot, "p", Label).OfType<CrewGroupItem>().Last();
++        Assert.Equal(before.GroupKey, after.GroupKey);
++        Assert.Equal(2, Assert.Single(after.Entries).Count);
++    }
++
++    [Fact]
++    public void Equal_timestamp_orders_ask_before_crew_group_and_localizes_neutral_blocked_fallback()
++    {
++        var previous = Strings.CurrentLanguage;
++        try
++        {
++            Strings.CurrentLanguage = "it";
++            var snapshot = CrewSnapshot();
++            snapshot["asks"]!.AsArray().Add(JsonNode.Parse("""{"projectId":"p","at":"2026-11-12T10:00:00Z","question":"Stato?","answer":"In corso.","orchestratorId":"grok"}"""));
++            AddEvent(snapshot, CrewEvent("e1", "SUBTASK_BLOCKED", "Passo bloccato", "2026-11-12T10:00:00Z"));
++            AddEvent(snapshot, CrewEvent("e2", "SUBTASK_COMPLETED", "Fatto", "2026-11-12T10:00:00Z"));
++
++            var thread = ChatViews.Thread(snapshot, "p", Label);
++            Assert.Equal([typeof(AskItem), typeof(CrewGroupItem)], thread.Select(i => i.GetType()));
++            var group = Assert.IsType<CrewGroupItem>(thread[1]);
++            Assert.Equal(("Membro della squadra", "", "bad"), (group.Entries[0].Speaker, group.Entries[0].Provider, group.Entries[0].Kind));
++            Assert.Equal(2, group.Entries.Count);
++        }
++        finally { Strings.CurrentLanguage = previous; }
++    }
++
++    [Theory]
++    [InlineData("chatgpt", "ChatGPT", "chatgpt")]
++    [InlineData("claude code", "Claude", "claude code")]
++    [InlineData("gemini", "Gemini", "gemini")]
++    [InlineData("claude", "Claude", "claude")]
++    [InlineData("grok", "Grok", "grok")]
++    [InlineData("api", "Crew member", "api")]
++    public void Provider_aliases_and_api_provider_resolve_without_a_model_entry(string rawProvider, string expectedSpeaker, string expectedProvider)
++    {
++        var snapshot = CrewSnapshot();
++        AddEvent(snapshot, CrewEvent("e", "SUBTASK_STARTED", reference: $$"""{"provider":"{{rawProvider}}"}"""));
++        var entry = SingleCrew(snapshot);
++        Assert.Equal((expectedSpeaker, expectedProvider), (entry.Speaker, entry.Provider));
++    }
++
++    [Fact]
++    public void Multiple_completed_megatasks_split_groups_at_every_completion_boundary()
++    {
++        var snapshot = CrewSnapshot();
++        snapshot["execution"]!["megaTasks"] = JsonNode.Parse("""
++            [{"id":"m1","projectId":"p","status":"COMPLETE","completedAt":"2026-11-12T10:01:00Z"},
++             {"id":"m2","projectId":"p","status":"COMPLETE","completedAt":"2026-11-12T10:03:00Z"}]
++            """)!;
++        AddEvent(snapshot, CrewEvent("e0", summary: "Step 0", at: "2026-11-12T10:00:00Z"));
++        AddEvent(snapshot, CrewEvent("e1", summary: "Step 1", at: "2026-11-12T10:01:00Z"));
++        AddEvent(snapshot, CrewEvent("e2", summary: "Step 2", at: "2026-11-12T10:02:00Z"));
++        AddEvent(snapshot, CrewEvent("e3", summary: "Step 3", at: "2026-11-12T10:03:00Z"));
++        AddEvent(snapshot, CrewEvent("e4", summary: "Step 4", at: "2026-11-12T10:04:00Z"));
++
++        var groups = ChatViews.Thread(snapshot, "p", Label).Cast<CrewGroupItem>().ToArray();
++        Assert.Equal(3, groups.Length);
++        Assert.Equal(new[] { "e0", "e1" }, groups[0].Entries.Select(e => e.EventId));
++        Assert.Equal(new[] { "e2", "e3" }, groups[1].Entries.Select(e => e.EventId));
++        Assert.Equal(new[] { "e4" }, groups[2].Entries.Select(e => e.EventId));
++    }
++
++    [Fact]
++    public void Whitespace_only_event_ids_use_the_idless_group_key_anchor()
++    {
++        var snapshot = CrewSnapshot();
++        var at = "2026-11-12T10:00:00Z";
++        var ms = DateTimeOffset.Parse(at).ToUnixTimeMilliseconds();
++        AddEvent(snapshot, CrewEvent("   ", summary: "First work", at: at));
++        AddEvent(snapshot, CrewEvent("notice", "QUOTA_STOPPED", "Quota notice", "2026-11-12T10:01:00Z"));
++        AddEvent(snapshot, CrewEvent("\t", summary: "Second work", at: "2026-11-12T10:02:00Z"));
++
++        var groups = ChatViews.Thread(snapshot, "p", Label).OfType<CrewGroupItem>().ToArray();
++        Assert.Equal(2, groups.Length);
++        Assert.Equal("", groups[0].Entries[0].EventId);
++        Assert.Equal("", groups[1].Entries[0].EventId);
++        Assert.Equal($"crew:p:{ms}:SUBTASK_COMPLETED:0", groups[0].GroupKey);
++        Assert.Equal($"crew:p:{DateTimeOffset.Parse("2026-11-12T10:02:00Z").ToUnixTimeMilliseconds()}:SUBTASK_COMPLETED:2", groups[1].GroupKey);
++        Assert.NotEqual(groups[0].GroupKey, groups[1].GroupKey);
++    }
++
++    [Fact]
++    public void Whitespace_only_scope_and_link_ids_are_treated_as_absent_in_actor_resolution()
++    {
++        var snapshot = CrewSnapshot();
++        snapshot["execution"]!["megaTasks"]!.AsArray().Add(JsonNode.Parse("""{"id":"   ","projectId":"q"}""")!);
++        snapshot["execution"]!["megaTasks"]!.AsArray().Add(JsonNode.Parse("""{"id":"m-blank-owner","projectId":"   "}""")!);
++        AddResult(snapshot, """{"resultId":"   ","attemptId":"other","assignedModelId":"grok","provider":"grok"}""");
++        AddResult(snapshot, """{"resultId":"r1","attemptId":"a1","projectId":"   ","megaTaskId":"m","subTaskId":"s","assignedModelId":"opus","provider":"claude"}""");
++        snapshot["projects"]![0]!["dispatch"]!.AsArray().Add(JsonNode.Parse("""{"attemptId":"   ","modelId":"grok","provider":"grok"}""")!);
++        AddEvent(snapshot, CrewEvent("e1", "SUBTASK_COMPLETED", "First", reference: """{"resultId":"   ","attemptId":"a1","megaTaskId":"   ","subTaskId":"   "}"""));
++        AddEvent(snapshot, CrewEvent("e2", "SUBTASK_STARTED", "Second", reference: """{"attemptId":"   ","provider":"codex"}"""));
++        AddResult(snapshot, """{"resultId":"r2","megaTaskId":"   ","subTaskId":"   ","assignedModelId":"opus","provider":"claude"}""");
++        AddEvent(snapshot, CrewEvent("e3", "SUBTASK_COMPLETED", "Third", reference: """{"resultId":"r2","megaTaskId":"m","subTaskId":"s"}"""));
++
++        var group = Assert.IsType<CrewGroupItem>(Assert.Single(ChatViews.Thread(snapshot, "p", Label)));
++        Assert.Equal(
++            [("Opus 5.5", "claude"), ("ChatGPT", "codex"), ("Opus 5.5", "claude")],
++            group.Entries.Select(e => (e.Speaker, e.Provider)));
++
++        var unownedJobSnapshot = CrewSnapshot();
++        unownedJobSnapshot["execution"]!["megaTasks"] = JsonNode.Parse("""[{"id":"m-blank-owner","projectId":"   "}]""")!;
++        AddResult(unownedJobSnapshot, """{"resultId":"r","megaTaskId":"m-blank-owner","assignedModelId":"opus","provider":"claude"}""");
++        AddEvent(unownedJobSnapshot, CrewEvent("e4", "SUBTASK_COMPLETED", "Fourth", reference: """{"resultId":"r","megaTaskId":"m-blank-owner"}"""));
++        Assert.Equal(("Opus 5.5", "claude"), (SingleCrew(unownedJobSnapshot).Speaker, SingleCrew(unownedJobSnapshot).Provider));
++    }
+ }
+diff --git a/native/Planwharf.Native/Core/ChatViews.cs b/native/Planwharf.Native/Core/ChatViews.cs
+index b27013f1b8292d1bdfafbc82473a23c48fd07921..4bd1d730df5839ff052a480b521630566927104f 100644
+--- a/native/Planwharf.Native/Core/ChatViews.cs
++++ b/native/Planwharf.Native/Core/ChatViews.cs
+@@ -18,6 +18,7 @@ public sealed record LocalCommand(CommandKind Kind, int Minutes = 0, string Pane
+ public static class ChatViews
+ {
+     static string S(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : "";
++    static string Id(JsonNode? node) => S(node).Trim();
+     static bool B(JsonNode? node) => node is JsonValue value && value.TryGetValue<bool>(out var flag) && flag;
+     static DateTimeOffset T(string at) => DateTimeOffset.TryParse(at, CultureInfo.InvariantCulture, DateTimeStyles.None, out var when) ? when : DateTimeOffset.MinValue;
+ 
+@@ -106,53 +107,54 @@ public static class ChatViews
+         "claude" or "anthropic" or "claude code" => "Claude",
+         "antigravity" or "gemini" or "google" => "Gemini",
+         "grok" or "xai" => "Grok",
+-        _ => S(Rows(snapshot["providers"]).FirstOrDefault(p => S(p["id"]).Trim().ToLowerInvariant() == provider)?["label"])
++        _ => S(Rows(snapshot["providers"]).FirstOrDefault(p => S(p["id"]).Trim().ToLowerInvariant() == provider)?["label"]).Trim()
+     };
+ 
+     // Only saved result/attempt links describe a historical actor. Assignments describe today's crew.
+     static (string Speaker, string Provider) CrewActor(JsonNode snapshot, string projectId, JsonObject e, Func<string, string> modelLabel)
+     {
++        var scopeProjectId = projectId.Trim();
+         var reference = e["reference"] as JsonObject;
+-        var megaId = S(reference?["megaTaskId"]);
+-        var subId = S(reference?["subTaskId"]);
++        var megaId = Id(reference?["megaTaskId"]);
++        var subId = Id(reference?["subTaskId"]);
+         var megas = Rows(snapshot["execution"]?["megaTasks"]).ToArray();
+-        if (megaId.Length > 0 && megas.Any(m => S(m["id"]) == megaId && S(m["projectId"]) is { Length: > 0 } owner && owner != projectId))
++        if (megaId.Length > 0 && megas.Any(m => Id(m["id"]) == megaId && Id(m["projectId"]) is { Length: > 0 } owner && owner != scopeProjectId))
+             return (Strings.T("Crew member"), "");
+-        var projectMegaIds = megas.Where(m => S(m["projectId"]) == projectId).Select(m => S(m["id"])).ToHashSet(StringComparer.Ordinal);
++        var projectMegaIds = megas.Where(m => Id(m["projectId"]) == scopeProjectId).Select(m => Id(m["id"])).Where(id => id.Length > 0).ToHashSet(StringComparer.Ordinal);
+         bool InScope(JsonObject record)
+         {
+-            var linkedMega = S(record["megaTaskId"]);
+-            var linkedSub = S(record["subTaskId"]);
+-            return (S(record["projectId"]) is not { Length: > 0 } p || p == projectId)
++            var linkedMega = Id(record["megaTaskId"]);
++            var linkedSub = Id(record["subTaskId"]);
++            return (Id(record["projectId"]) is not { Length: > 0 } p || p == scopeProjectId)
+                 && (megaId.Length == 0 || linkedMega.Length == 0 || megaId == linkedMega)
+                 && (subId.Length == 0 || linkedSub.Length == 0 || subId == linkedSub)
+                 && (linkedMega.Length == 0 || projectMegaIds.Count == 0 || projectMegaIds.Contains(linkedMega))
+-                && !megas.Any(m => S(m["id"]) == linkedMega && S(m["projectId"]) is { Length: > 0 } owner && owner != projectId);
++                && (linkedMega.Length == 0 || !megas.Any(m => Id(m["id"]) == linkedMega && Id(m["projectId"]) is { Length: > 0 } owner && owner != scopeProjectId));
+         }
+         var results = Rows(snapshot["execution"]?["results"]).Where(InScope).ToArray();
+-        var resultId = S(reference?["resultId"]);
+-        var attemptId = S(reference?["attemptId"]);
+-        var linked = resultId.Length > 0 ? results.Where(r => S(r["resultId"]) == resultId).ToArray() : [];
++        var resultId = Id(reference?["resultId"]);
++        var attemptId = Id(reference?["attemptId"]);
++        var linked = resultId.Length > 0 ? results.Where(r => Id(r["resultId"]) == resultId).ToArray() : [];
+         if (linked.Length == 0 && attemptId.Length > 0)
+-            linked = results.Where(r => S(r["attemptId"]) == attemptId).ToArray();
++            linked = results.Where(r => Id(r["attemptId"]) == attemptId).ToArray();
+         var dispatch = false;
+         if (linked.Length == 0 && attemptId.Length > 0)
+         {
+-            linked = Rows(snapshot["projects"]).Where(p => S(p["id"]) == projectId)
+-                .SelectMany(p => Rows(p["dispatch"])).Where(d => S(d["attemptId"]) == attemptId && InScope(d)).ToArray();
++            linked = Rows(snapshot["projects"]).Where(p => Id(p["id"]) == scopeProjectId)
++                .SelectMany(p => Rows(p["dispatch"])).Where(d => Id(d["attemptId"]) == attemptId && InScope(d)).ToArray();
+             dispatch = true;
+         }
+         (string Model, string Provider, string Label) Identity(JsonObject record)
+         {
+-            var id = S(record[dispatch ? "modelId" : "assignedModelId"]);
+-            var provider = S(record["provider"]);
++            var id = S(record[dispatch ? "modelId" : "assignedModelId"]).Trim();
++            var provider = S(record["provider"]).Trim();
+             if (provider.Length == 0 && id.Length > 0)
+             {
+-                var model = Rows(snapshot["models"]).FirstOrDefault(m => S(m["id"]) == id);
+-                provider = S(model?["providerId"]);
+-                if (provider.Length == 0) provider = S(model?["provider"]);
++                var model = Rows(snapshot["models"]).FirstOrDefault(m => S(m["id"]).Trim() == id);
++                provider = S(model?["providerId"]).Trim();
++                if (provider.Length == 0) provider = S(model?["provider"]).Trim();
+             }
+-            return (id, provider.Trim().ToLowerInvariant(), dispatch ? S(record["label"]) : "");
++            return (id, provider.ToLowerInvariant(), dispatch ? S(record["label"]).Trim() : "");
+         }
+         var identities = linked.Select(Identity).Distinct().ToArray();
+         if (identities.Length > 1) return (Strings.T("Crew member"), "");
+@@ -160,7 +162,7 @@ public static class ChatViews
+         var providerName = actor.Provider.Length > 0 ? ProviderName(actor.Provider, snapshot) : "";
+         // Keep unknown providers neutral; never infer a provider from a model ID or summary prose.
+         var providerId = providerName.Length > 0 || actor.Provider == "api" ? actor.Provider : "";
+-        var label = actor.Model.Length > 0 ? modelLabel(actor.Model) : "";
++        var label = actor.Model.Length > 0 ? modelLabel(actor.Model).Trim() : "";
+         var speaker = label.Length > 0 ? label : actor.Model.Length > 0 ? actor.Model : actor.Label.Length > 0 ? actor.Label
+             : providerName.Length > 0 ? providerName : Strings.T("Crew member");
+         return (speaker, providerId);
+@@ -211,7 +213,7 @@ public static class ChatViews
+             if (CrewEventType(type))
+             {
+                 var (speaker, provider) = CrewActor(snapshot, projectId, e, modelLabel);
+-                events.Add(new CrewEvent(new CrewActivityEntry(at, S(e["id"]), type, kind, speaker, provider, text), index, segment));
++                events.Add(new CrewEvent(new CrewActivityEntry(at, Id(e["id"]), type, kind, speaker, provider, text), index, segment));
+             }
+             // Preserve the existing collapse of consecutive operational notices.
+             else if (events.LastOrDefault() is EventItem previous && previous.Kind == kind && previous.Text == text)
+diff --git a/native/Planwharf.Native/MainWindow.Chat.cs b/native/Planwharf.Native/MainWindow.Chat.cs
+index ddbb98c47ba5b9c394efa7f9ed219c8907cda152..da0f108c17efc2f4cb22956f1d0816bdb25bed47 100644
+--- a/native/Planwharf.Native/MainWindow.Chat.cs
++++ b/native/Planwharf.Native/MainWindow.Chat.cs
+@@ -263,11 +263,14 @@ public sealed partial class MainWindow
+         var card = Card(view)!;
+         var items = ChatViews.Thread(snapshot!, view.Id, ModelLabel);
+         var live = snapshot?["thinkingByProject"]?[view.Id];
++        var draft = Str(live?["draft"]);
++        var thinking = Str(live?["thinking"]);
++        if (thinking.Length > 4000) thinking = thinking[^4000..];
+         var row = RowOf(view.Id);
+         var goalReady = TeamViews.GoalReady(row, view.NextGoal, AskAt(view.Id), view.Work?.StartedAt);
+         var sig = string.Join("|", items.Select(ThreadItemSig))
+             + ":" + Strings.CurrentLanguage
+-            + Pending + Str(live?["draft"]).Length + ":" + Str(live?["thinking"]).Length + view.NextGoal + view.Action + view.ChatMode + view.SavingMode + Str(row?["folder"]) + Str(row?["goal"]) + TeamViews.GoalStarted(row)
++            + Pending + $":{draft.Length}:{draft}:{thinking.Length}:{thinking}" + view.NextGoal + view.Action + view.ChatMode + view.SavingMode + Str(row?["folder"]) + Str(row?["goal"]) + TeamViews.GoalStarted(row)
+             + TeamRead + string.Join(",", TeamViews.Missing(snapshot!, view.Id, goalReady))
+             + (view.Work is { } w ? w.Title + w.Status + w.NextAction + w.Waiting + w.PlainSummary + w.PlainSummaryFrom + "|" + w.CheckOutcomes + "|" + string.Join(",", w.Steps.Select(s => s.ModelId + s.Status)) + w.Results.Count : "")
+             + string.Join(",", team.Models.Select(m => m.Id + m.Build + m.Verify + m.Review + m.QuotaLeft))
+@@ -334,11 +337,11 @@ public sealed partial class MainWindow
+         {
+             thread.Children.Add(Bubble(true, Strings.T("You"), waiting.Text));
+             var lead = team.LeadId is { } leadId ? ModelLabel(leadId) : Strings.T("Lead");
+-            var answer = new StackPanel { Spacing = 4, Children = { Bubble(false, lead, Str(live?["draft"]) is { Length: > 0 } draft ? draft : Strings.T("Thinking\u2026")) } };
+-            if (Str(live?["thinking"]) is { Length: > 0 } thinking)
++            var answer = new StackPanel { Spacing = 4, Children = { Bubble(false, lead, draft.Length > 0 ? draft : Strings.T("Thinking\u2026")) } };
++            if (thinking.Length > 0)
+             {
+                 // Redrawn about every second: it stays open or closed as the user left it.
+-                var notes = Fold(Strings.T("What the lead is doing"), Mono(thinking.Length > 4000 ? thinking[^4000..] : thinking));
++                var notes = Fold(Strings.T("What the lead is doing"), Mono(thinking));
+                 notes.IsExpanded = thinkingOpen;
+                 notes.Toggled += opened => thinkingOpen = opened;
+                 answer.Children.Add(notes);
+@@ -348,7 +351,14 @@ public sealed partial class MainWindow
+         if (focusedGroupKey != null)
+         {
+             var restore = thread.GetVisualDescendants().OfType<Button>().FirstOrDefault(b => Equals(b.Tag, focusedGroupKey));
+-            restore?.Focus();
++            if (restore != null)
++            {
++                // The replacement has no layout bounds yet. Keep the current offset while restoring focus.
++                var bringIntoView = threadScroll.BringIntoViewOnFocusChange;
++                threadScroll.BringIntoViewOnFocusChange = false;
++                try { restore.Focus(); }
++                finally { threadScroll.BringIntoViewOnFocusChange = bringIntoView; }
++            }
+         }
+         if (atBottom || justSent) Dispatcher.UIThread.Post(() => threadScroll.ScrollToEnd(), DispatcherPriority.Background);
+     }
