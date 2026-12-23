@@ -1578,6 +1578,7 @@ public sealed class EngineRoutesTests
         var releaseTcs = new TaskCompletionSource<NativeRelease?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var checkStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var checkCalls = 0;
+        var asked = 0;
 
         try
         {
@@ -1591,10 +1592,13 @@ public sealed class EngineRoutesTests
             using var cancelledCaller = new CancellationTokenSource();
             var cancelledTask = world.Send("POST", "/api/app/updates/check", "{}", cancelledCaller.Token);
             var concurrentTasks = Enumerable.Range(0, 8)
-                .Select(_ => Task.Run(() => world.Send("POST", "/api/app/updates/check", "{}")))
+                .Select(_ => Task.Run(() => { Interlocked.Increment(ref asked); return world.Send("POST", "/api/app/updates/check", "{}"); }))
                 .ToArray();
 
             await checkStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            // Every caller must have joined the check before it ends: on a busy computer a late one started a second check.
+            for (var i = 0; i < 500 && Volatile.Read(ref asked) < 8; i++) await Task.Delay(10);
+            await Task.Delay(300);
             cancelledCaller.Cancel();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelledTask);
 

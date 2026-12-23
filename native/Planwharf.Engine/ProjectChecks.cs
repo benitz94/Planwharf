@@ -14,7 +14,7 @@ namespace Planwharf.Engine;
 public static class ProjectChecks
 {
     public const int TimeoutMs = 10 * 60 * 1000;
-    const int MaxDepth = 4, ReaderTail = 20_000, ResultTail = 3_000;
+    const int MaxDepth = 4, ReaderTail = 400_000, ResultTail = 3_000;
 
     // Node's readdir order is unspecified. Ordinal names keep the 200-file stop the same on every disk.
     static readonly Regex TestFile = new(
@@ -221,7 +221,24 @@ public static class ProjectChecks
         return string.IsNullOrEmpty(comSpec) ? "cmd.exe" : comSpec;
     }
 
-    // The reader keeps 20000 characters and the result keeps 3000. A cut value starts with "...".
+    // `node --test` reports a failure where it happened, often long before the end: with the end alone nobody could tell
+    // which test failed. The first failures then come before a shorter end.
+    public static string FailureTail(string? text)
+    {
+        var whole = Tail(text);
+        var lines = (text ?? "").Split('\n');
+        var failed = Enumerable.Range(0, lines.Length).Where(at => NotOk.IsMatch(lines[at])).Take(3).ToList();
+        if (failed.Count == 0 || failed.All(at => whole.Contains(lines[at], StringComparison.Ordinal))) return whole;
+        var room = ResultTail * 2 / 3 / failed.Count;
+        // What the test wrote stands above its line, and the reason below it.
+        var parts = failed.Select(at => Tail(string.Join('\n', lines[Math.Max(0, at - 14)..at]), room / 2) + "\n"
+            + string.Join('\n', lines[at..Math.Min(lines.Length, at + 14)]) is var part && part.Length > room ? part[..room] + "..." : part);
+        return string.Join("\n", parts) + "\n" + Tail(text, ResultTail / 3 - 100);
+    }
+
+    static readonly Regex NotOk = new(@"^\s*not ok \d+(?!.*# (?:TODO|SKIP))", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    // The reader keeps 400000 characters and the result keeps 3000. A cut value starts with "...".
     public static string Tail(string? text, int chars = ResultTail)
     {
         var value = string.IsNullOrEmpty(text) ? "" : text;
@@ -267,23 +284,33 @@ public static class ProjectChecks
         if (string.IsNullOrEmpty(folder)) return null;
         var runs = new List<CheckResult>();
         var notRun = new List<string>();
+        var unsteady = new List<string>();
         if (TestCommand(folder) is { } script) runs.Add(await RunOne(script, TimeoutMs, folder, options, starter).ConfigureAwait(false));
         foreach (var suite in ProjectTestSuites.Find(folder, options?.FindProgram))
         {
             var env = new Dictionary<string, string>(suite.Env);
             foreach (var pair in options?.Env ?? new Dictionary<string, string>()) env[pair.Key] = pair.Value;
-            var result = await RunOne(suite.Spec, suite.TimeoutMs, folder,
-                new CheckOptions { Env = env, TimeoutMs = options?.TimeoutMs, Now = options?.Now }, starter).ConfigureAwait(false);
+            var how = new CheckOptions { Env = env, TimeoutMs = options?.TimeoutMs, Now = options?.Now };
+            var result = await RunOne(suite.Spec, suite.TimeoutMs, folder, how, starter).ConfigureAwait(false);
+            // Among thousands of tests one can fail by chance on a busy computer, and that would send finished work back.
+            // A suite that ran and failed runs once more; it is said when only the second run passed.
+            if (result is { TimedOut: false, ExitCode: > 0 } && suite.NotReady(result) is null)
+            {
+                var again = await RunOne(suite.Spec, suite.TimeoutMs, folder, how, starter).ConfigureAwait(false);
+                if (again is { TimedOut: false, ExitCode: 0 }) unsteady.Add($"{result.Label} failed the first time and passed the second. The first run ended with:\n{Tail(result.Output, 1_000)}");
+                result = again with { Seconds = Math.Round(result.Seconds + again.Seconds, 1) };
+            }
             if (suite.NotReady(result) is { } reason) notRun.Add($"{result.Label} ({reason})");
             else runs.Add(result);
         }
         if (runs.Count == 0) return null;
         var skipped = notRun.Count == 0 ? "" : "\nNot run on this computer, so not confirmed: " + string.Join("; ", notRun) + ".";
+        skipped += string.Concat(unsteady.Select(text => "\n" + text));
         if (runs.Count == 1) return runs[0] with { Output = runs[0].Output + skipped, NotRun = notRun };
         var bad = runs.Where(run => run.ExitCode != 0 || run.TimedOut).ToList();
         // What failed comes last, where a cut leaves it.
         var output = string.Join("\n", runs.Except(bad).Select(run => run.Label + ": passed")
-            .Concat(bad.Select(run => $"== {run.Label}: {(run.TimedOut ? "timed out" : run.ExitCode is { } code ? "exit " + code : "did not start")}\n{Tail(run.Output, ResultTail / bad.Count)}")));
+            .Concat(bad.Select(run => $"== {run.Label}: {(run.TimedOut ? "timed out" : run.ExitCode is { } code ? "exit " + code : "did not start")}\n{Tail(run.Output, ResultTail * 3 / Math.Max(3, bad.Count))}")));
         return new CheckResult(string.Join(" + ", runs.Select(run => run.Label)), bad.Count > 0 ? bad[0].ExitCode : 0, bad.Any(run => run.TimedOut),
             Math.Round(runs.Sum(run => run.Seconds), 1), output + skipped) { Runs = runs, NotRun = notRun };
     }
@@ -324,7 +351,7 @@ public static class ProjectChecks
             {
                 if (done) return;
                 done = true;
-                snapshot = Tail(output);
+                snapshot = exitCode == 0 ? Tail(output) : FailureTail(output);
                 timed = timedOut;
             }
             try { cancel.Cancel(); } catch (ObjectDisposedException) { }

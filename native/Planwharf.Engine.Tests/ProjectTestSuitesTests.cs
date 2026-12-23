@@ -133,6 +133,34 @@ public sealed class ProjectTestSuitesTests : IDisposable
     }
 
     [Theory]
+    [InlineData(1)]
+    [InlineData(9)]
+    public async Task A_suite_that_fails_runs_once_more(int failures)
+    {
+        Write("a.tests/A.Tests.csproj", TestProject);
+        var runs = 0;
+        var result = await Run(_ => ++runs <= failures ? (1, "Slow_test [FAIL]") : (0, "ok"));
+        Assert.Equal(2, runs);
+        Assert.Equal(failures == 1 ? 0 : 1, result!.ExitCode);
+        Assert.Contains("Slow_test [FAIL]", result.Output);
+        Assert.Equal(failures == 1, result.Output.Contains("failed the first time and passed the second", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_failure_long_before_the_end_of_the_output_is_named()
+    {
+        Write("test/a.test.js");
+        var end = string.Concat(Enumerable.Range(1, 5000).Select(number => $"ok {number} - fine\n"));
+        var text = "# Error: expected 4, got 5\nnot ok 166 - engine/start.test.cjs\n  error: 'test failed'\n" + end + "# fail 1\n";
+        var result = await Run(_ => (1, text));
+        Assert.Contains("not ok 166 - engine/start.test.cjs", result!.Output);
+        Assert.Contains("expected 4, got 5", result.Output);
+        Assert.EndsWith("# fail 1\n", result.Output);
+        Assert.True(result.Output.Length <= 3000);
+        Assert.DoesNotContain("not ok", (await Run(_ => (0, text)))!.Output);
+    }
+
+    [Theory]
     [InlineData("error NETSDK1045: The current .NET SDK does not support targeting .NET 11.0", true)]
     [InlineData("error CS1002: ; expected", false)]
     public async Task A_missing_SDK_is_not_a_failure_and_a_build_error_is(string output, bool skipped)
