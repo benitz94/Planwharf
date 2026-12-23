@@ -830,6 +830,38 @@ public sealed partial class Orchestrator
         return await SnapshotAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
     }
 
+    readonly ConcurrentDictionary<string, byte> _checksReadAgain = new(StringComparer.Ordinal);
+
+    // Finished work whose checks were unmet is read once more after every start: a later version may understand its log
+    // better, and nothing else looks at finished work, which has no Resume (owner's AI_COMPANION_3D, 23 December 2026).
+    // When the checks are met now, a part stopped only for them goes on.
+    void ReadUnmetChecksAgain(string projectId)
+    {
+        var split = GoalSplitRecord(projectId);
+        var megaId = Text(EntryRow(projectId)["megaTaskId"]);
+        if (megaId.Length == 0 || !_checksReadAgain.TryAdd(megaId, 0)) return;
+        var mega = (Store["execution"]?["megaTasks"] as JsonArray ?? []).OfType<JsonObject>()
+            .FirstOrDefault(candidate => Text(candidate["id"]) == megaId && Text(candidate["projectId"]) == projectId);
+        if (mega is null || Text(mega["status"]) != "COMPLETE")
+        {
+            _checksReadAgain.TryRemove(megaId, out _);
+            return;
+        }
+        if (!CheckOutcomes.HasUnmetRequiredChecks(mega["checkOutcomes"] as JsonObject)
+            || CheckOutcomes.HasUnmetRequiredChecks(PaintMegaCheckOutcomes(mega))) return;
+        Note(projectId, "The checks of the finished work were read again: they passed.");
+        if (split is not null && Text(split["replacementMegaTaskId"]) == megaId && Text(split["uncheckedMegaTaskId"]) == megaId)
+        {
+            split.Remove("uncheckedMegaTaskId");
+            if (Truthy(split["chainPaused"]) && Text(split["pauseReason"]) == "CHECKS_UNMET")
+            {
+                split.Remove("chainAlert");
+                GoalSplitUnpause(projectId);
+            }
+        }
+        Persist();
+    }
+
     internal Task<bool> GoalSplitContinueProjectAsync(string projectId, CancellationToken cancellationToken)
         => WithWorkContextAsync(projectId, async () =>
         {
@@ -840,7 +872,9 @@ public sealed partial class Orchestrator
 
     async Task<bool> GoalSplitContinueCoreAsync(string projectId, CancellationToken cancellationToken)
     {
-        if (IsShuttingDown || GoalSplitRecord(projectId) is not { } record
+        if (IsShuttingDown) return false;
+        ReadUnmetChecksAgain(projectId);
+        if (GoalSplitRecord(projectId) is not { } record
             || Truthy(record["chainPaused"]) || Text(EntryRow(projectId)["goalSize"]?["override"]) == "whole") return false;
         var (item, task) = await WorkFindAsync(projectId, cancellationToken).ConfigureAwait(false);
         var folder = Text(record["folder"]);
