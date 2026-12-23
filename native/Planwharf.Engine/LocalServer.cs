@@ -127,6 +127,19 @@ public static class LocalServer
         finally { Switch.Release(); }
     }
 
+    /// <summary>
+    /// How the server starts outside Windows, with its program as $0 and its log as $1. The model filled the computer's
+    /// memory, Linux ended it, and Planwharf with both projects at work was closed too, because the server counted as a
+    /// part of Planwharf (owner, 23 December 2026). So it gets a scope of its own where systemd can give one, and it says
+    /// that it is the first to end when memory runs out.
+    /// </summary>
+    public const string LaunchScript = """
+        exec </dev/null >"$1" 2>&1
+        { echo 500 >/proc/self/oom_score_adj; } 2>/dev/null
+        own=; systemd-run --user --scope --quiet --collect true 2>/dev/null && own='systemd-run --user --scope --quiet --collect'
+        if command -v setsid >/dev/null; then exec setsid $own "$0" serve; else exec $own "$0" serve; fi
+        """;
+
     static Process? Launch(string program)
     {
         ProcessStartInfo start;
@@ -137,7 +150,7 @@ public static class LocalServer
             Directory.CreateDirectory(Path.GetDirectoryName(LogFile)!);
             // Its own session and a log file instead of pipes, so it goes on when Planwharf closes.
             start = new ProcessStartInfo("/bin/sh") { UseShellExecute = false, WorkingDirectory = Home };
-            foreach (var part in new[] { "-c", "if command -v setsid >/dev/null; then exec setsid \"$0\" serve; else exec \"$0\" serve; fi </dev/null >\"$1\" 2>&1", program, LogFile })
+            foreach (var part in new[] { "-c", LaunchScript.ReplaceLineEndings("\n"), program, LogFile })
                 start.ArgumentList.Add(part);
         }
         return Process.Start(start);

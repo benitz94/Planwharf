@@ -73,6 +73,27 @@ public sealed class LocalServerTests : IDisposable
         Assert.True(File.Exists(Path.Combine(_home, "stopped")));
     }
 
+    // Owner, 23 December 2026: memory ran out, Linux ended the model and closed Planwharf with it.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Memory_running_out_ends_the_server_first_and_not_Planwharf(bool systemd)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        Install("echo \"serving $1 $(cat /proc/self/oom_score_adj)\"\n");
+        // Stands in for systemd: it runs what comes after its options, or answers that it cannot.
+        var tools = Directory.CreateDirectory(Path.Combine(_home, "tools")).FullName;
+        var run = Path.Combine(tools, "systemd-run");
+        File.WriteAllText(run, systemd ? "#!/bin/sh\n[ \"$2\" = --scope ] || exit 1\nshift 4\n[ \"$1\" = true ] || echo own scope\nexec \"$@\"\n" : "#!/bin/sh\nexit 1\n");
+        File.SetUnixFileMode(run, (UnixFileMode)0b111_101_101);
+        var log = Path.Combine(_home, "serve.log");
+        var start = new System.Diagnostics.ProcessStartInfo("/bin/sh", ["-c", LocalServer.LaunchScript.ReplaceLineEndings("\n"), Path.Combine(_home, ".magnitude", "bin", "magnitude"), log]);
+        start.Environment["PATH"] = tools + ":" + Environment.GetEnvironmentVariable("PATH");
+        using var process = System.Diagnostics.Process.Start(start)!;
+        await process.WaitForExitAsync();
+        Assert.Equal((systemd ? "own scope\n" : "") + "serving serve 500\n", await File.ReadAllTextAsync(log));
+    }
+
     [Fact]
     public async Task A_start_that_fails_gives_the_programs_own_words()
     {
