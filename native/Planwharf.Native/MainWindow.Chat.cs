@@ -274,7 +274,7 @@ public sealed partial class MainWindow
             + string.Join("", card.Summary) + string.Join("", card.Usage) + card.Activity + string.Join(",", card.Alerts.Select(a => a.Id)) + card.Repo + card.Since + card.AutoApprove
             + gitBusy.GetValueOrDefault(view.Id) + gitSaid.GetValueOrDefault(view.Id) + snapshot?["projectTools"]?[view.Id]?.ToJsonString() + snapshot?["projectToolSettings"]?[view.Id]?.ToJsonString() + view.Prerequisites?.Signature;
         if (sig == threadSig || menuOpen) return;
-        var atBottom = threadScroll.Offset.Y + threadScroll.Viewport.Height >= threadScroll.Extent.Height - 120;
+        var atBottom = AtBottom;
         // The chat follows a new message once; after that it moves only if the user is at the bottom.
         var justSent = Pending != null && Pending != followedPending;
         followedPending = Pending;
@@ -352,6 +352,9 @@ public sealed partial class MainWindow
         }
         if (atBottom || justSent) Dispatcher.UIThread.Post(() => threadScroll.ScrollToEnd(), DispatcherPriority.Background);
     }
+
+    // Close enough to the end that the chat follows new messages.
+    bool AtBottom => threadScroll.Offset.Y + threadScroll.Viewport.Height >= threadScroll.Extent.Height - 120;
 
     static string ThreadItemSig(ThreadItem item) => item switch
     {
