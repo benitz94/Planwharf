@@ -23,7 +23,11 @@ public sealed class ProjectChecksTests : IDisposable
 
     public void Dispose()
     {
-        if (Directory.Exists(root)) Directory.Delete(root, true);
+        if (!Directory.Exists(root)) return;
+        // Git's own files are read-only, and Windows does not delete those.
+        if (Directory.Exists(Path.Combine(root, ".git")))
+            foreach (var file in Directory.GetFiles(Path.Combine(root, ".git"), "*", SearchOption.AllDirectories)) File.SetAttributes(file, FileAttributes.Normal);
+        Directory.Delete(root, true);
     }
 
     string Write(string relative, string text = "")
