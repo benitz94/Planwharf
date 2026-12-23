@@ -143,7 +143,11 @@ public sealed class PlanwharfApi
     public Task<JsonNode?> AddLocalModelsAsync() => PostAsync("/api/providers/connections", new { id = LocalModels.ProviderId, label = LocalModels.Label, adapter = "local", baseUrl = LocalModels.DefaultAddress });
 
     // Whether the program that serves them is on: "on", "starting", "off" or "missing" (not installed).
-    public async Task<string> LocalStateAsync() => (await GetAsync("/api/local-models"))["state"]?.GetValue<string>() ?? "";
+    public async Task<(string State, bool Changed)> LocalStateAsync()
+    {
+        var reply = await GetAsync("/api/local-models");
+        return (reply["state"]?.GetValue<string>() ?? "", reply["changed"]?.GetValue<bool>() == true);
+    }
     public async Task<string> SwitchLocalAsync(bool on) => (await PostAsync("/api/local-models", new { on }))?["state"]?.GetValue<string>() ?? "";
 
     // A model reached through an API. The key stays in an environment variable; only its name is stored.

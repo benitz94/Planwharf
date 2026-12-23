@@ -1015,6 +1015,62 @@ public sealed partial class CSharpEngineConnectionTests : IDisposable
         Assert.Equal("Model ID already exists.", takenErr.Message);
     }
 
+    // Owner, 23 December 2026: after "Turn on" only one of seven local models was left in Team, without the one at work.
+    [Fact]
+    public async Task Local_models_that_the_server_lists_later_come_in_and_keep_their_role()
+    {
+        var appRoot = CreateAppRoot(new JsonObject { ["schema"] = 3, ["providers"] = new JsonArray() });
+        await using var engine = new CSharpEngineConnection(Path.Combine(_root, "local-later"))
+        {
+            AppRootOverride = appRoot, RefreshModelsOverride = false,
+            DiscoverModels = provider => Planwharf.Engine.LocalModels.DiscoverAsync(provider!)
+        };
+        await engine.StartAsync("test", TimeSpan.FromSeconds(5));
+        var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        probe.Start();
+        var address = "http://127.0.0.1:" + ((System.Net.IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
+        const string small = "{\"id\":\"small\"}", large = "{\"id\":\"large\"}";
+        var list = small + "," + large;
+        using var server = new System.Net.HttpListener();
+        server.Prefixes.Add(address + "/");
+        server.Start();
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                while (true)
+                {
+                    var call = await server.GetContextAsync();
+                    await call.Response.OutputStream.WriteAsync(System.Text.Encoding.UTF8.GetBytes("{\"data\":[" + Volatile.Read(ref list) + "]}"));
+                    call.Response.Close();
+                }
+            }
+            catch (Exception) { /* the test closed the server */ }
+        });
+        Planwharf.Engine.LocalServer.TestPlace.Value = (address, _root);
+        try
+        {
+            await engine.AddConnectionAsync(new JsonObject { ["id"] = "local", ["label"] = "Local", ["adapter"] = "local", ["baseUrl"] = address });
+            await engine.ProviderModels!.RefreshAsync(true, "local");
+            JsonObject Large() => engine.Orchestrator.Roster().OfType<JsonObject>().Single(model => (string?)model["id"] == "local:large");
+            async Task<bool> Changed() => JsonNode.Parse((await engine.SendAsync("GET", "/api/local-models", null)).Body)!["changed"]!.GetValue<bool>();
+            Assert.Equal(200, (await engine.SendAsync("POST", "/api/models/roles", "{\"id\":\"local:large\",\"roles\":{\"worker\":true}}")).StatusCode);
+            Assert.False(await Changed());
+
+            Volatile.Write(ref list, small);
+            Assert.True(await Changed());
+            Assert.False(Large()["available"]!.GetValue<bool>());
+
+            Volatile.Write(ref list, small + "," + large);
+            Assert.True(await Changed());
+            Assert.True(Large()["available"]!.GetValue<bool>());
+            Assert.True(Large()["roles"]!["worker"]!.GetValue<bool>());
+            Assert.False(await Changed());
+        }
+        finally { Planwharf.Engine.LocalServer.TestPlace.Value = null; }
+    }
+
     // Job 81: a local server that is off saves nothing; once it answers, its models come in on the bench, without a role.
     [Fact]
     public async Task Local_models_connect_only_when_their_server_answers_and_start_on_the_bench()

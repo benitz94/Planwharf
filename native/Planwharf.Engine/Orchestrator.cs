@@ -336,6 +336,10 @@ public sealed partial class Orchestrator
             DispatchParts: DispatchPartsFor,
             Phase2: options.Phase2));
 
+        // What an earlier start said about the tools is not known to be true now, and every launch checks them again. Kept,
+        // the card went on showing a problem that an update had solved (owner, 23 December 2026).
+        foreach (var row in (_state.Store["projects"] as JsonObject ?? []).Select(pair => pair.Value).OfType<JsonObject>()) row.Remove("prerequisites");
+
         // The bridge shares the durable rows of the store: `store.researches` match, else the project row.
         // One copy of each row, no second store, no split brain.
         _bridge = Execution.CreateExecutionBridge(new ExecutionOptions

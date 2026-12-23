@@ -160,7 +160,7 @@ public sealed partial class MainWindow
     // The models this computer runs: how their program is, and one button to turn it on or off.
     string localState = "";
     bool localSwitching, localLoading;
-    DateTime localLooked;
+    DateTime localLooked, localFollowUntil;
 
     Control LocalSection(bool connected)
     {
@@ -206,6 +206,8 @@ public sealed partial class MainWindow
         {
             actionError = null;
             localState = await api.SwitchLocalAsync(on);
+            // Its models keep arriving for a while, also when Team is closed.
+            localFollowUntil = on ? DateTime.UtcNow.AddMinutes(10) : default;
             if (on && localState != LocalServer.On) done = Strings.T("The local models are still starting. Look here again in a minute.");
             else
             {
@@ -229,7 +231,7 @@ public sealed partial class MainWindow
         try
         {
             var before = localState;
-            var now = await api.LocalStateAsync();
+            var (now, changed) = await api.LocalStateAsync();
             if (closed || localSwitching) return;
             if (now != before) { localState = now; Render(); }
             if (snapshot is not { } state) return;
@@ -240,6 +242,7 @@ public sealed partial class MainWindow
             var switched = now != before && before.Length > 0 && now is LocalServer.On or LocalServer.Off;
             var notSeen = now == LocalServer.On && DateTime.UtcNow - localLooked > TimeSpan.FromSeconds(20)
                 && !team.Models.Any(model => model.ProviderId == LocalModels.ProviderId && model.Available && !model.NotOffered);
+            if (changed) { await RefreshAsync(readOnly: true, queueAfterCurrent: true); return; }
             if (!switched && !notSeen) return;
             localLooked = DateTime.UtcNow;
             await api.RefreshModelsAsync();
