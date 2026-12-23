@@ -182,12 +182,14 @@ public static partial class EngineRoutes
         // The diary follows the first snapshots: the owner's first C# start never answered one (3 December 2026).
         var diary = Interlocked.Increment(ref _snapshotsLogged) <= 3;
         void Step(string text) { if (diary) Planwharf.Engine.Diary.Log("snapshot: " + text); }
+        var clock = System.Diagnostics.Stopwatch.StartNew();
         Step("waiting for the start" + (readOnly ? " (read only)" : ""));
         await services.WaitStartupAsync(!quickRead, waitLegacy: true, ct).ConfigureAwait(false);
         Step("start finished; checking accounts");
         if (!quickRead)
             await services.SyncAccountsAsync(ct).ConfigureAwait(false);
         Step(readOnly ? "accounts checked; reading" : "accounts checked; waiting for the writer");
+        var ready = clock.ElapsedMilliseconds;
         var orchestra = services.Orchestrator;
         Task<OrchestratorStateSnapshot> Take() => team is null
             ? (readOnly ? orchestra.SnapshotAsync(cancellationToken: ct) : orchestra.TickAsync(cancellationToken: ct))
@@ -195,7 +197,12 @@ public static partial class EngineRoutes
         var snapshot = readOnly
             ? await Take().ConfigureAwait(false)
             : await services.InWriteQueueAsync(Take, ct).ConfigureAwait(false);
-        return SnapshotReply(snapshot, services, team);
+        var taken = clock.ElapsedMilliseconds;
+        var reply = SnapshotReply(snapshot, services, team);
+        // Which part of a slow answer took the time.
+        if (clock.ElapsedMilliseconds > 3000)
+            Planwharf.Engine.Diary.Log($"slow {(readOnly ? "reading" : "tick")}: accounts {ready} ms, state {taken - ready} ms, answer {clock.ElapsedMilliseconds - taken} ms, {(reply.Body?.Length ?? 0) / 1024} KB");
+        return reply;
     }
 
     static async Task<EngineReply> Ask(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken ct)

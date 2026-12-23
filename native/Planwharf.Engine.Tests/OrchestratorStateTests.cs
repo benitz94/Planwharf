@@ -681,13 +681,33 @@ public class OrchestratorStateTests
                 RefreshPhaseTwoResearch: (p, schedule, id) => { Assert.Equal("alpha", id); effects.Add(schedule ? "phase2" : "phase2-view"); },
                 RefreshResearch: () => effects.Add("research")));
             var snapshot = await state.TickAsync("alpha");
-            Assert.Equal(["restore", "plans", "read", "repositories", "decide", "phase2", "research", "phase2-view", "research"], effects);
+            Assert.Equal(["plans", "restore", "read", "repositories", "decide", "phase2", "research", "phase2-view", "research"], effects);
             Assert.Equal("Decision on alpha", snapshot.Projects.Single(p => p.Id == "alpha").Doing);
             var saved = JsonNode.Parse(File.ReadAllText(Path.Combine(dir, "orchestrator.json")))!;
             Assert.Equal("Decision on alpha", saved["projects"]!["alpha"]!["doing"]!.GetValue<string>());
             Assert.Equal("", state.Entry("beta").Doing);
         }
         finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
+    }
+
+    // Owner's computer, 23 December 2026: the quota took 3 seconds, and the window waited behind it.
+    [Fact]
+    public async Task A_reading_does_not_wait_for_the_quota()
+    {
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var quota = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var plan = new NotebookPlan([new("alpha", "Alpha")]);
+        var state = OrchestratorState.Load(null, new(
+            RefreshPlans: async (_, _) => { asked.TrySetResult(); await quota.Task; },
+            ReadPlan: _ => Task.FromResult(plan),
+            Decide: _ => { }));
+        var tick = Task.Run(() => state.TickAsync());
+        await asked.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var reading = Task.Run(() => state.Snapshot(plan));
+        var first = await Task.WhenAny(reading, Task.Delay(TimeSpan.FromSeconds(5)));
+        quota.SetResult();
+        await tick;
+        Assert.Same(reading, first);
     }
 
     [Fact]

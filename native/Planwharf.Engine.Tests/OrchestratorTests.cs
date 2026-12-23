@@ -853,19 +853,20 @@ public sealed class OrchestratorTests
             var plan = new NotebookPlan([new NotebookProject("alpha", "Alpha", dir, Github: "https://github.com/org/alpha")]);
             var inTick = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var armed = false;
             var orchestra = Orchestrator.Create(new OrchestratorOptions
             {
                 Dir = dir,
                 Phase2 = true,
                 SessionId = "gate-session",
                 Now = () => "2026-01-01T00:00:00.000Z",
-                ReadPlan = _ => Task.FromResult(plan),
+                // The tick waits here, holding the state gate.
+                ReadPlan = async _ => { if (armed) { armed = false; inTick.TrySetResult(); await release.Task; } return plan; },
                 Attempts = AttemptEngine.Create(Path.Combine(dir, "attempts")),
                 Models = FixtureModels(),
                 RepositoryPollMs = 0,
                 InspectFolder = _ => new JsonObject { ["git"] = false, ["dirty"] = new JsonArray(), ["fileCount"] = 0, ["names"] = new JsonArray() },
-                // The tick waits here, holding the state gate.
-                FetchPlans = async _ => { inTick.TrySetResult(); await release.Task; return new JsonArray(); },
+                FetchPlans = _ => { armed = true; return Task.FromResult(new JsonArray()); },
                 ReadRepository = (_, _, _) => Task.FromResult(new RepositoryInfo(DateTimeOffset.UtcNow.ToString("O"), dir, "https://github.com/org/alpha", null, null, null, null))
             });
             var tick = Task.Run(() => orchestra.TickAsync("alpha"));
