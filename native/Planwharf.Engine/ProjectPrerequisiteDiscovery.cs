@@ -62,6 +62,8 @@ public sealed class PrerequisiteDiscoveryOptions
     public int MaxDepth { get; init; } = ProjectPrerequisiteDiscovery.DefaultMaxDepth;
     public int MaxEntries { get; init; } = ProjectPrerequisiteDiscovery.DefaultMaxEntries;
     public IPrerequisiteFileSystem? FileSystem { get; init; }
+    // Folders that are not part of the project, relative to it, with forward slashes.
+    public IReadOnlySet<string>? IgnoredFolders { get; init; }
 }
 
 public readonly record struct PrerequisiteEntry(
@@ -215,7 +217,7 @@ public static partial class ProjectPrerequisiteDiscovery
             return new PrerequisiteDiscoveryResult(null, [], issues, false, false, false, 0);
         }
 
-        var collector = new DiscoveryCollector(root, fs, maxDepth, maxEntries, issues);
+        var collector = new DiscoveryCollector(root, fs, maxDepth, maxEntries, issues, opts.IgnoredFolders);
         collector.Walk(root, 0);
         return collector.BuildResult();
     }
@@ -238,7 +240,8 @@ public static partial class ProjectPrerequisiteDiscovery
         IPrerequisiteFileSystem fs,
         int maxDepth,
         int maxEntries,
-        List<DiscoveryIssue> issues)
+        List<DiscoveryIssue> issues,
+        IReadOnlySet<string>? ignoredFolders)
     {
         readonly Dictionary<PrerequisiteToolKind, List<ToolConstraint>> _constraints = new();
         readonly Dictionary<string, GlobalJsonEntry> _globalJsonByDir = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
@@ -291,7 +294,7 @@ public static partial class ProjectPrerequisiteDiscovery
 
                 if (entry.IsDirectory)
                 {
-                    if (!ShouldSkipDirectory(entry.Name))
+                    if (!ShouldSkipDirectory(entry.Name) && ignoredFolders?.Contains(Relative(entry.FullPath).Replace('\\', '/')) != true)
                         subdirs.Add(entry);
                 }
                 else

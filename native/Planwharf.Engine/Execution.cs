@@ -1454,7 +1454,7 @@ public sealed partial class ExecutionBridge
         {
             var why = Options.SpawnWorker is not null ? Options.ExplainNoWorker?.Invoke(requested, sub) : null;
             if (Execution.Truthy(why?["waiting"]))
-            { sub["status"] = "PENDING"; sub["waitingFor"] = why?["message"]?.DeepClone(); mega["nextAction"] = why?["message"]?.DeepClone(); return; }
+            { sub["status"] = "PENDING"; sub.Remove("waitingOn"); sub["waitingFor"] = why?["message"]?.DeepClone(); mega["nextAction"] = why?["message"]?.DeepClone(); return; }
             sub["status"] = "BLOCKED"; sub["waitingFor"] = null;
             mega["nextAction"] = Execution.Truthy(why?["message"]) ? why?["message"]?.DeepClone() :
                 JsonValue.Create($"Enable the exact worker {assigned}, verify its remaining quota, and resume.");
@@ -1480,10 +1480,10 @@ public sealed partial class ExecutionBridge
         if (LocalModels.Is(worker) && LocalStepRunning(sub) is not null)
         {
             var busy = Strings.T("The local model is busy with another step: this one starts when it finishes.");
-            sub["status"] = "PENDING"; sub["waitingFor"] = busy; mega["nextAction"] = busy; return;
+            sub["status"] = "PENDING"; sub["waitingOn"] = "local"; sub["waitingFor"] = busy; mega["nextAction"] = busy; return;
         }
         var previousWaiting = Execution.Text(sub["waitingFor"]);
-        sub["waitingFor"] = null;
+        sub["waitingFor"] = null; sub.Remove("waitingOn");
         if (!JsonNode.DeepEquals(worker["provider"], sub["proposedProvider"]) || !JsonNode.DeepEquals(worker["cli"], sub["proposedCli"]))
         { sub["status"] = "BLOCKED"; mega["nextAction"] = "Review changed provider/model configuration and explicitly reassign this slice on Resume."; return; }
         if (Execution.Text(sub["type"]) == "RESEARCH" && ProviderAdapters.AdapterFor(worker)?.SourceProtectedResearch != true)
@@ -1492,7 +1492,7 @@ public sealed partial class ExecutionBridge
         // step waiting (no attempt is claimed, nothing is spawned); it starts by itself once the tools are there.
         if (Execution.Text(sub["type"]) != "RESEARCH" && !Execution.Truthy(mega["detached"]) && Options.PrerequisiteBlock is not null
             && Options.PrerequisiteBlock(projectId, item["project"]?["folder"]?.GetValue<string>()) is { Length: > 0 } toolsMissing)
-        { sub["status"] = "PENDING"; sub["waitingFor"] = toolsMissing; mega["nextAction"] = toolsMissing; return; }
+        { sub["status"] = "PENDING"; sub["waitingOn"] = "tools"; sub["waitingFor"] = toolsMissing; mega["nextAction"] = toolsMissing; return; }
         if (!string.IsNullOrEmpty(previousWaiting) && Execution.Text(mega["nextAction"]) == previousWaiting)
             mega["nextAction"] = null;
         var claim = Options.ClaimAttempt(new JsonObject { ["taskId"] = sub["id"]?.DeepClone(),

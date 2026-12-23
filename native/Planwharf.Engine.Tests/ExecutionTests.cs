@@ -1164,6 +1164,7 @@ public sealed class ExecutionTests
             Assert.Equal("PENDING", Text(sub["status"]));
             Assert.Equal("a", Text(sub["assignedModelId"]));
             Assert.Contains("local model is busy", Text(sub["waitingFor"]));
+            Assert.Equal("local", Text(sub["waitingOn"]));
             return;
         }
         Assert.Equal(["a"], excluded);

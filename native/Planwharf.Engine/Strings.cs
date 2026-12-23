@@ -244,6 +244,8 @@ public static class Strings
         "The crew stopped: the time limit was reached.",
         "The crew stopped",
         "waiting for quota",
+        "Waiting for the project\u0027s tools: see the reason above.",
+        "Waiting for the local model: the crew starts again by itself when it is free.",
         "Check the work and fix what fails",
         "Stop the crew",
         "The crew is working. You can keep chatting with the lead and change models at any time.",
