@@ -12,7 +12,7 @@ namespace Planwharf.Native;
 // The project's team, as in the chat page: lead, models on the team and on the bench, AI tools, API connections.
 public sealed partial class MainWindow
 {
-    // Which folds of the Team panel the owner opened or closed: kept while the panel is drawn again.
+    // Which folds of Team and of the conversation the owner opened or closed: kept while they are drawn again.
     readonly Dictionary<string, bool> folds = new();
 
     string accountSignInCommand = "";

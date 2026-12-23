@@ -88,7 +88,7 @@ public sealed partial class MainWindow : Window
         var newProject = Look.Button(Strings.T("New project"), "plus", Look.Kind.Primary);
         newProject.HorizontalAlignment = HorizontalAlignment.Stretch; newProject.HorizontalContentAlignment = HorizontalAlignment.Center; newProject.Margin = new Thickness(0, 0, 0, 12);
         newProject.Click += async (_, _) => await NewProjectAsync();
-        projectList.SelectionChanged += (_, _) => { if (projectList.SelectedItem is ListBoxItem { Tag: string id } && id != projectId) { projectId = id; threadSig = sideSig = null; pullPayload = null; pullNotice = null; pullOffset = 0; OnLogsProjectChanged(); _ = RefreshAsync(readOnly: true); if (sideMode == "pulls") _ = LoadPullsAsync(false); } };
+        projectList.SelectionChanged += (_, _) => { if (projectList.SelectedItem is ListBoxItem { Tag: string id } && id != projectId) { KeepTeam(); projectId = id; UseKeptTeam(); threadSig = sideSig = null; pullPayload = null; pullNotice = null; pullOffset = 0; OnLogsProjectChanged(); Dispatcher.UIThread.Post(Render); _ = RefreshAsync(readOnly: true, queueAfterCurrent: true); if (sideMode == "pulls") _ = LoadPullsAsync(false); } };
         // The open project as in the chat page: a soft green row with round corners.
         foreach (var (key, value) in new (string, IBrush)[] { ("ListBoxItemBackgroundPointerOver", Palette.Surface2), ("ListBoxItemBackgroundPressed", Palette.Surface2),
             ("ListBoxItemBackgroundSelected", Palette.AccentSoft), ("ListBoxItemBackgroundSelectedPointerOver", Palette.AccentSoft), ("ListBoxItemBackgroundSelectedPressed", Palette.AccentSoft),
@@ -285,6 +285,28 @@ public sealed partial class MainWindow : Window
     }
 
 
+    // A state holds every project, but the team of one only. The project the owner clicks is shown at once from the state
+    // already read (owner, 22 December 2026: changing project waited for the next reading), with its team as last seen.
+    static readonly string[] TeamFields = ["models", "orchestratorId", "selectedOrchestratorId", "orchestratorLabel", "orchestrators", "orchestratorUnavailableReason",
+        "orchestratorFallbackFrom", "teamProjectId", "ownTeam", "leadOrder", "leadBackups", "leadBackupsAtLimit"];
+    readonly Dictionary<string, JsonObject> keptTeams = [];
+
+    void KeepTeam()
+    {
+        if (snapshot is JsonObject state && Str(state["teamProjectId"]) is { Length: > 0 } id)
+            keptTeams[id] = new JsonObject(TeamFields.Where(state.ContainsKey).Select(name => KeyValuePair.Create(name, state[name]?.DeepClone())));
+    }
+
+    void UseKeptTeam()
+    {
+        if (snapshot is not JsonObject state || projectId == null || !keptTeams.TryGetValue(projectId, out var kept)) return;
+        foreach (var name in TeamFields)
+            if (kept.TryGetPropertyValue(name, out var value)) state[name] = value?.DeepClone(); else state.Remove(name);
+    }
+
+    // False while the state on screen has the team of another project.
+    bool TeamRead => Str(snapshot?["teamProjectId"]) is not { Length: > 0 } id || id == projectId;
+
     async Task RefreshAsync(bool readOnly, bool queueAfterCurrent = false)
     {
         if (api == null) return;
@@ -297,9 +319,11 @@ public sealed partial class MainWindow : Window
         try
         {
             var edits = teamEdits;
-            var state = await api.SnapshotAsync(readOnly, projectId);
-            // Read before the team changed: showing it would put a button back for a moment.
-            if (edits == teamEdits) Show(state); else decisionRefreshPending = true;
+            var asked = projectId;
+            var state = await api.SnapshotAsync(readOnly, asked);
+            // Read before the team or the open project changed: showing it would put a button back for a moment, or show
+            // the team of the project just left.
+            if (edits == teamEdits && (asked == null || asked == projectId)) Show(state); else decisionRefreshPending = true;
             await RefreshPhoneStatusAsync();
             if (sideMode == "team") _ = LoadLocalStateAsync();
             if (sideMode == "pulls" && pullPayload?["fixing"] is JsonArray { Count: > 0 } && ticks % 2 == 0) _ = LoadPullsAsync(false);
@@ -429,6 +453,15 @@ public sealed partial class MainWindow : Window
     // A section that opens and closes, as the chat page's details: a small line with a triangle, the
     // content in a soft box below.
     static FoldBox Fold(string header, Control content) => new(header, content);
+
+    // The conversation is drawn again at every change: a section stays as the owner left it (owner, 22 December 2026:
+    // "Steps and results" closed by itself).
+    FoldBox Kept(string key, FoldBox fold, bool open = false)
+    {
+        fold.IsExpanded = folds.TryGetValue(key, out var left) ? left : open;
+        fold.Toggled += opened => folds[key] = opened;
+        return fold;
+    }
 
     sealed class FoldBox : StackPanel
     {
@@ -679,9 +712,7 @@ public sealed partial class MainWindow : Window
                 details.Children.Add(usage);
             }
 
-            var fold = Fold(Strings.T("Steps and results"), details);
-            fold.IsExpanded = false;
-            panel.Children.Add(fold);
+            panel.Children.Add(Kept("results:" + work.Id, Fold(Strings.T("Steps and results"), details)));
         }
         else
         {
@@ -703,7 +734,7 @@ public sealed partial class MainWindow : Window
             }
             if (proposal) panel.Children.Add(Line(card.AutoApprove ? Strings.T("The crew approves this by itself.") : Strings.T("Press Approve and start below, or tell the lead what to change."), Palette.Muted, 14));
             if (!stopped && !proposal && card.Activity.Text.Length > 0)
-                panel.Children.Add(Fold(Strings.Format("What {0} is doing", card.Activity.Who), new SelectableTextBlock { Text = card.Activity.Text, TextWrapping = TextWrapping.Wrap, FontFamily = new FontFamily("Consolas, Menlo, monospace"), FontSize = 14, Foreground = Palette.Muted }));
+                panel.Children.Add(Kept("activity:" + work.Id, open: true, fold: Fold(Strings.Format("What {0} is doing", card.Activity.Who), new SelectableTextBlock { Text = card.Activity.Text, TextWrapping = TextWrapping.Wrap, FontFamily = new FontFamily("Consolas, Menlo, monospace"), FontSize = 14, Foreground = Palette.Muted })));
             if (stopped && card.Usage.Count > 0)
             {
                 var usage = new StackPanel { Spacing = 6, Margin = new Thickness(0, 4, 0, 0), Children = {
@@ -838,9 +869,7 @@ public sealed partial class MainWindow : Window
         var details = new StackPanel { Spacing = 8 };
         foreach (var step in work.Steps) details.Children.Add(StepRow(step, team, editable: false));
         if (work.Results.Count > 0) details.Children.Add(List(Strings.T("What each worker reported"), work.Results));
-        var fold = Fold(Strings.T("Steps and results"), details);
-        fold.IsExpanded = false;
-        panel.Children.Add(fold);
+        panel.Children.Add(Kept("results:" + work.Id, Fold(Strings.T("Steps and results"), details)));
         return panel;
     }
 
@@ -870,9 +899,7 @@ public sealed partial class MainWindow : Window
         if (lineText.Length > 0) main.Children.Add(Line(lineText, Palette.Text, 14));
         if (step.Instruction.Length > 0 && step.Instruction != lineText)
         {
-            var fold = Fold(Strings.T("Instructions"), new SelectableTextBlock { Text = step.Instruction, TextWrapping = TextWrapping.Wrap, FontFamily = new FontFamily("Consolas, Menlo, monospace"), FontSize = 14, Foreground = Palette.Muted });
-            fold.IsExpanded = false;
-            main.Children.Add(fold);
+            main.Children.Add(Kept("instructions:" + step.Id, Fold(Strings.T("Instructions"), new SelectableTextBlock { Text = step.Instruction, TextWrapping = TextWrapping.Wrap, FontFamily = new FontFamily("Consolas, Menlo, monospace"), FontSize = 14, Foreground = Palette.Muted })));
         }
         var good = step.Status == "done"; var bad = step.Status is "blocked" or "failed";
         var status = Look.Badge((good ? "✓ " : "") + Strings.T(step.Status), good ? Palette.Good : bad ? Palette.Danger : Palette.Warn, good ? Palette.GoodSoft : bad ? Palette.DangerSoft : Palette.WarnSoft);
@@ -1296,7 +1323,7 @@ public sealed partial class MainWindow : Window
         var team = TeamViews.Team(snapshot);
         var row = (snapshot["projects"] as JsonArray ?? []).OfType<JsonObject>().FirstOrDefault(item => item["id"]?.GetValue<string>() == projectId);
         var folder = row?["folder"]?.GetValue<string>() ?? "";
-        var sig = sideMode + projectId + (view?.SavingMode ?? "") + folder + projectsRoot + (sideMode == "settings" ? SettingsSignature() : "") + team.LeadId + string.Join(",", team.Models.Select(m => m.Id + m.Build + m.Verify + m.Review + m.QuotaLeft + m.Available + m.Bench + m.Enabled + m.UnavailableReason)) + string.Join(",", team.Providers);
+        var sig = sideMode + projectId + TeamRead + (view?.SavingMode ?? "") + folder + projectsRoot + (sideMode == "settings" ? SettingsSignature() : "") + team.LeadId + string.Join(",", team.Models.Select(m => m.Id + m.Build + m.Verify + m.Review + m.QuotaLeft + m.Available + m.Bench + m.Enabled + m.UnavailableReason)) + string.Join(",", team.Providers);
         if (sideMode == "team") sig += localState + localSwitching + snapshot["projectToolSettings"]?[projectId ?? ""]?.ToJsonString();
         var progress = sideMode == "progress" && projectId != null ? PanelViews.Progress(snapshot, projectId, view?.Status ?? "") : null;
         var usage = sideMode == "usage" ? PanelViews.Usage(snapshot) : null;
@@ -1316,6 +1343,7 @@ public sealed partial class MainWindow : Window
         side.Children.Clear();
         switch (sideMode)
         {
+            case "team" when !TeamRead: side.Children.Add(Explain(Strings.T("Reading this project\u0027s team\u2026"))); break;
             case "team": TeamPanel(team, view?.Name ?? "", view?.SavingMode ?? SavingModes.Normal); break;
             case "progress" when progress != null: ProgressSide(progress); break;
             case "usage" when usage != null: UsageSide(usage); break;
