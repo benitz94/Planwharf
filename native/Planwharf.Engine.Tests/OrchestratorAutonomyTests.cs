@@ -313,8 +313,12 @@ public sealed class OrchestratorAutonomyTests
         finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
     }
 
-    [Fact]
-    public async Task Autonomy_evaluation_blocks_CleanFinish_when_RunChecks_passes_but_MegaTask_has_unresolved_check()
+    // Owner, 23 December 2026: how a worker words its report no longer stops work whose tests Planwharf saw pass. The
+    // lead still judges it. A check that the worker says failed stops it.
+    [Theory]
+    [InlineData("PASSED", "GOAL_REACHED")]
+    [InlineData("FAILED", "CHECKS_UNMET")]
+    public async Task Autonomy_evaluation_asks_the_lead_when_RunChecks_passes_but_a_check_is_only_reported(string status, string stop)
     {
         var dir = Path.Combine(ScenarioParityTests.RealRootForTests(Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar)), "planwharf-eval-merge-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
@@ -347,7 +351,7 @@ public sealed class OrchestratorAutonomyTests
 
             SeedCompleteMegaTask(root, "a", "MT-1",
                 CompleteResult("MT-1", "ST-1", "att-1", CheckOutcomes.Aggregate([
-                    new JsonObject { ["command"] = "dotnet test", ["provenance"] = "reported", ["status"] = "PASSED", ["required"] = true, ["runtime"] = true }
+                    new JsonObject { ["command"] = "dotnet test", ["provenance"] = "reported", ["status"] = status, ["evidence"] = "both timed out cases were looked at", ["required"] = true, ["runtime"] = true }
                 ])),
                 CompleteResult("MT-1", "ST-2", "att-2", CheckOutcomes.Aggregate([])));
 
@@ -355,8 +359,8 @@ public sealed class OrchestratorAutonomyTests
 
             var call = Assert.Single(lead.Invocations);
             Assert.Contains("dotnet test", call.Question);
-            Assert.Equal("CHECKS_UNMET", Text(settings["stopReason"]));
-            Assert.NotEqual("GOAL_REACHED", Text(settings["stopReason"]));
+            Assert.Equal(status == "PASSED", call.Question.Contains("Known only from the workers' reports", StringComparison.Ordinal));
+            Assert.Equal(stop, Text(settings["stopReason"]));
         }
         finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
     }

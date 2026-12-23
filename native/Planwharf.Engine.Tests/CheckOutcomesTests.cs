@@ -267,6 +267,28 @@ public class CheckOutcomesTests
         Assert.Equal(CheckOutcomes.TimedOut, CheckOutcomes.Classify(raw)["outcome"]!.GetValue<string>());
     }
 
+    [Fact]
+    public void Planwharfs_own_run_settles_what_was_only_said_and_not_what_failed()
+    {
+        JsonObject Own(int exit) => (JsonObject)CheckOutcomes.NormalizeCheckResult(new ProjectChecks.CheckResult("npm test", exit, false, 1, "ok 3 - says timed out"))["entries"]![0]!.DeepClone();
+        JsonObject Said(string status, string evidence) { var raw = Evidence("dotnet test", status: status); raw["evidence"] = evidence; return raw; }
+        bool Unmet(params JsonObject[] entries) => CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate(entries));
+
+        var worded = Evidence("node a.js", 0);
+        worded["output"] = "the old run timed out";
+        foreach (var said in new[] { Said("PASSED", "ok"), Said("PASSED", "one timed out case passes now"), Said("passed; the slow suite was not run again", ""), worded })
+        {
+            Assert.True(Unmet(said));
+            Assert.False(Unmet(said, Own(0)));
+            Assert.True(Unmet(said, Own(1)));
+            // Only a run made after the work counts.
+            Assert.True(Unmet(Own(0), said));
+            Assert.Single(CheckOutcomes.SetAside(CheckOutcomes.Aggregate([said, Own(0)])));
+        }
+        foreach (var bad in new[] { Said("FAILED", "2 failed"), Said("2 tests failed", ""), Said("NOT_RUN", ""), Evidence("dotnet test", 1), Evidence("dotnet test", 127) })
+            Assert.True(Unmet(bad, Own(0)));
+    }
+
     [Theory]
     [InlineData("timeout")]
     [InlineData("TIMEOUT")]

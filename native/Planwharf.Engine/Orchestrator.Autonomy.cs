@@ -139,6 +139,7 @@ public sealed partial class Orchestrator
             .FirstOrDefault(e => Text(e["projectId"]) == projectId);
         var alerts = supervisorEntry?["alerts"] as JsonArray ?? new JsonArray();
         var nowMs = AutonomyParseTimeMs(_now());
+        await GoalSplitRunOwnTestsAsync(projectId, cancellationToken).ConfigureAwait(false);
         GoalSplitTrackBuilt(projectId);
         if (GoalSplitRecord(projectId) is { } transition && !Truthy(transition["chainPaused"])
             && (Text(transition["stage"]) == "merged" || (int?)transition["partNumber"] >= 2
@@ -302,31 +303,7 @@ public sealed partial class Orchestrator
             if (folder is not null)
             {
                 try { checks = await AutonomyRunChecksAsync(folder, cancellationToken).ConfigureAwait(false); } catch { checks = null; }
-                if (checks is not null)
-                {
-                    var label = Text(checks["label"]);
-                    var timedOut = Truthy(checks["timedOut"]);
-                    var exitCode = AutonomyNum(checks["exitCode"]);
-                    var seconds = Text(checks["seconds"]) is { Length: > 0 } secText
-                        ? secText
-                        : AutonomyNum(checks["seconds"])?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "0";
-                    var checksOutcomes = checks["checkOutcomes"] as JsonObject;
-                    var outcomeState = CheckOutcomes.CanonicalState(Text(checksOutcomes?["outcome"]));
-                    var verdict = timedOut || outcomeState == CheckOutcomes.TimedOut
-                        ? "timed out"
-                        : exitCode == 127
-                            ? "did not run (exit 127)"
-                            : outcomeState == CheckOutcomes.DidNotRun
-                                ? (exitCode.HasValue ? $"did not run (exit {(int)exitCode.Value})" : "did not run")
-                                : exitCode == 0 && !CheckOutcomes.HasUnmetRequiredChecks(checksOutcomes)
-                                    ? "passed"
-                                    : exitCode.HasValue
-                                        ? "failed, exit " + (int)exitCode.Value
-                                        : CheckOutcomes.HasUnmetRequiredChecks(checksOutcomes)
-                                            ? "did not run"
-                                            : "failed";
-                    Note(projectId, $"Planwharf ran {label}: {verdict} in {seconds} s.");
-                }
+                if (checks is not null) NoteOwnRun(projectId, evalMegaId, checks);
             }
             var megaOutcomes = AutonomyMegaCheckOutcomes(projectId, evalMegaId);
             var derivedOutcomes = AutonomyMergeCheckOutcomes(megaOutcomes, checks, evalMegaId);
@@ -1262,6 +1239,39 @@ public sealed partial class Orchestrator
                 });
             }
         }
+    }
+
+    // Says how Planwharf's own run went and, when it passed, keeps it with the finished work.
+    void NoteOwnRun(string projectId, string megaTaskId, JsonObject checks)
+    {
+        var label = Text(checks["label"]);
+        var timedOut = Truthy(checks["timedOut"]);
+        var exitCode = AutonomyNum(checks["exitCode"]);
+        var seconds = Text(checks["seconds"]) is { Length: > 0 } secText
+            ? secText
+            : AutonomyNum(checks["seconds"])?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "0";
+        var checksOutcomes = checks["checkOutcomes"] as JsonObject;
+        var outcomeState = CheckOutcomes.CanonicalState(Text(checksOutcomes?["outcome"]));
+        var verdict = timedOut || outcomeState == CheckOutcomes.TimedOut
+            ? "timed out"
+            : exitCode == 127
+                ? "did not run (exit 127)"
+                : outcomeState == CheckOutcomes.DidNotRun
+                    ? (exitCode.HasValue ? $"did not run (exit {(int)exitCode.Value})" : "did not run")
+                    : exitCode == 0 && !CheckOutcomes.HasUnmetRequiredChecks(checksOutcomes)
+                        ? "passed"
+                        : exitCode.HasValue
+                            ? "failed, exit " + (int)exitCode.Value
+                            : CheckOutcomes.HasUnmetRequiredChecks(checksOutcomes)
+                                ? "did not run"
+                                : "failed";
+        Note(projectId, $"Planwharf ran {label}: {verdict} in {seconds} s.");
+        var mega = (Store["execution"]?["megaTasks"] as JsonArray ?? []).OfType<JsonObject>()
+            .FirstOrDefault(candidate => Text(candidate["id"]) == megaTaskId && Text(candidate["projectId"]) == projectId);
+        if (mega is null) return;
+        if (verdict == "passed") mega[CheckOutcomes.OwnRun] = new JsonObject { ["label"] = label, ["exitCode"] = 0, ["timedOut"] = false, ["at"] = _now(), ["attemptId"] = "autonomy-eval:" + megaTaskId };
+        else mega.Remove(CheckOutcomes.OwnRun);
+        Persist();
     }
 
     // Run checks in the project folder using the injected delegate when supplied, or ProjectChecks.RunChecks.

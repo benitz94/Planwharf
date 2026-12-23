@@ -728,6 +728,8 @@ public sealed partial class Orchestrator
         var checkOutcomes = GoalSplitMegaCheckOutcomes(mega);
         if (CheckOutcomes.HasUnmetRequiredChecks(checkOutcomes))
         {
+            // Planwharf runs the project's tests itself before it stops the work; the next tick does that.
+            if (OwnTestsDue(projectId, mega)) return false;
             // One pause per part, as for a failure: after Let the crew do it the owner's choice stands,
             // so a new goal can start instead of the same unmet checks stopping it again.
             if (Text(record["uncheckedMegaTaskId"]) == megaId) return false;
@@ -832,6 +834,29 @@ public sealed partial class Orchestrator
 
     readonly ConcurrentDictionary<string, byte> _checksReadAgain = new(StringComparer.Ordinal);
 
+    // The tests of a finished split part whose checks could not be confirmed have not been run by Planwharf yet.
+    bool OwnTestsDue(string projectId, JsonObject mega) =>
+        !Truthy(mega["ownRunTried"]) && Text(mega["status"]) == "COMPLETE" && Text(GoalSplitRecord(projectId)?["replacementMegaTaskId"]) == Text(mega["id"])
+        && ProjectWorkspace.LinkedWorkspace(Text(GoalSplitRecord(projectId)?["folder"])) is { } folder
+        && (_options.RunChecks is not null || ProjectChecks.TestCommand(folder) is not null)
+        && CheckOutcomes.HasUnmetRequiredChecks(PaintMegaCheckOutcomes(mega));
+
+    // A part is not evaluated by the lead, so its unconfirmed checks stopped it at once (owner's AI_COMPANION_3D,
+    // 23 December 2026: every test had passed). Once per finished part, Planwharf runs the tests and that decides.
+    async Task GoalSplitRunOwnTestsAsync(string projectId, CancellationToken cancellationToken)
+    {
+        var megaId = Text(GoalSplitRecord(projectId)?["replacementMegaTaskId"]);
+        var mega = megaId.Length == 0 ? null : (Store["execution"]?["megaTasks"] as JsonArray ?? []).OfType<JsonObject>()
+            .FirstOrDefault(candidate => Text(candidate["id"]) == megaId && Text(candidate["projectId"]) == projectId);
+        if (mega is null || !OwnTestsDue(projectId, mega)) return;
+        mega["ownRunTried"] = true;
+        JsonObject? checks;
+        try { checks = await AutonomyRunChecksAsync(Text(GoalSplitRecord(projectId)!["folder"]), cancellationToken).ConfigureAwait(false); }
+        catch (OperationCanceledException) { mega.Remove("ownRunTried"); throw; }
+        catch { checks = null; }
+        if (checks is not null) NoteOwnRun(projectId, megaId, checks);
+    }
+
     // Finished work whose checks were unmet is read once more after every start: a later version may understand its log
     // better, and nothing else looks at finished work, which has no Resume (owner's AI_COMPANION_3D, 23 December 2026).
     // When the checks are met now, a part stopped only for them goes on.
@@ -847,7 +872,7 @@ public sealed partial class Orchestrator
             _checksReadAgain.TryRemove(megaId, out _);
             return;
         }
-        if (!CheckOutcomes.HasUnmetRequiredChecks(mega["checkOutcomes"] as JsonObject)
+        if (!(CheckOutcomes.HasUnmetRequiredChecks(mega["checkOutcomes"] as JsonObject) || Text(split?["uncheckedMegaTaskId"]) == megaId)
             || CheckOutcomes.HasUnmetRequiredChecks(PaintMegaCheckOutcomes(mega))) return;
         Note(projectId, "The checks of the finished work were read again: they passed.");
         if (split is not null && Text(split["replacementMegaTaskId"]) == megaId && Text(split["uncheckedMegaTaskId"]) == megaId)
@@ -873,6 +898,7 @@ public sealed partial class Orchestrator
     async Task<bool> GoalSplitContinueCoreAsync(string projectId, CancellationToken cancellationToken)
     {
         if (IsShuttingDown) return false;
+        await GoalSplitRunOwnTestsAsync(projectId, cancellationToken).ConfigureAwait(false);
         ReadUnmetChecksAgain(projectId);
         if (GoalSplitRecord(projectId) is not { } record
             || Truthy(record["chainPaused"]) || Text(EntryRow(projectId)["goalSize"]?["override"]) == "whole") return false;
