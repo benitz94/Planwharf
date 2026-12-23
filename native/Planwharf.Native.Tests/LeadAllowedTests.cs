@@ -78,6 +78,10 @@ public class LeadAllowedTests
             Assert.Contains("Off", Texts(window));
             Assert.Contains("Turn on", Texts(window));
             Assert.DoesNotContain("Connect the local models", Texts(window));
+            Assert.DoesNotContain("Connect Ollama's models", Texts(window));
+            window.ShowLocalState("off", ollama: true);
+            Assert.Contains("Connect Ollama's models", Texts(window));
+            Assert.Contains("Turn on", Texts(window));
             window.ShowLocalState("missing");
             Assert.Contains("Get Magnitude", Texts(window));
             window.ShowLocalState("on");

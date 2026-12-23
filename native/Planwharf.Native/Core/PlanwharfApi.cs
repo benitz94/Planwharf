@@ -142,11 +142,13 @@ public sealed class PlanwharfApi
     // The models Magnitude serves on this computer.
     public Task<JsonNode?> AddLocalModelsAsync() => PostAsync("/api/providers/connections", new { id = LocalModels.ProviderId, label = LocalModels.Label, adapter = "local", baseUrl = LocalModels.DefaultAddress });
 
+    public Task<JsonNode?> AddOllamaModelsAsync() => PostAsync("/api/providers/connections", new { id = Ollama.ProviderId, label = Ollama.Label, adapter = "local", baseUrl = Ollama.HomeAddress });
+
     // Whether the program that serves them is on: "on", "starting", "off" or "missing" (not installed).
-    public async Task<(string State, bool Changed)> LocalStateAsync()
+    public async Task<(string State, bool Changed, bool Ollama)> LocalStateAsync()
     {
         var reply = await GetAsync("/api/local-models");
-        return (reply["state"]?.GetValue<string>() ?? "", reply["changed"]?.GetValue<bool>() == true);
+        return (reply["state"]?.GetValue<string>() ?? "", reply["changed"]?.GetValue<bool>() == true, reply["ollama"]?.GetValue<bool>() == true);
     }
     public async Task<string> SwitchLocalAsync(bool on) => (await PostAsync("/api/local-models", new { on }))?["state"]?.GetValue<string>() ?? "";
 

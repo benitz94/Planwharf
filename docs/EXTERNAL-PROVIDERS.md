@@ -2,6 +2,19 @@
 
 ## Models on this computer
 
+Two programs can serve them: **Ollama**, best for a small model that fits whole in the graphics card, and **Magnitude**, which can also keep part of a large model in the computer's memory. A large model needs a lot of that memory, and the projects at work need it too.
+
+### Ollama
+
+1. Install [Ollama](https://ollama.com) and download a model that can use tools, for example with `ollama pull qwen3.5:9b`.
+2. In **Team**, under **Models on this computer**, press **Connect Ollama's models**. They come in on the bench.
+3. Under **AI tools**, press **Works without asking** on Ollama, so that its models can edit files and run commands.
+4. Press **Lead**, **Build** or **Verify** on the one you want.
+
+There is no switch: Ollama loads a model when a step needs it and frees the graphics card after five minutes without work. Only models that use tools and hold at least 49,152 tokens are offered; the ones Ollama runs on its own servers never are. By default Ollama gives a model 4,096 tokens on a card with less than 24 GB, too few to build, so Planwharf makes a copy named `planwharf-<model>` with up to 65,536. The copy uses no extra disk space for the model. Before each step Planwharf loads the model and checks that all of it is in the graphics card. If not, it unloads it and the step says so, instead of filling the computer's memory. On a computer without a graphics card Ollama can use, its models are therefore refused.
+
+### Magnitude
+
 A model that [Magnitude](https://github.com/magnitudedev/magnitude) serves on this computer, such as Qwen4, can lead, build and verify with no quota and no cost.
 
 1. Install Magnitude and download a model with it.
@@ -10,9 +23,11 @@ A model that [Magnitude](https://github.com/magnitudedev/magnitude) serves on th
 
 The section always says how Magnitude is: **On, ready to work**, **Starting** or **Off**. **Turn off** frees the graphics card; it is refused while a local model works on a step. Magnitude stays on when Planwharf closes. If you set it up as a background service, Planwharf turns that service on and off, and it starts again when you next sign in. A Magnitude app that is open is yours to quit.
 
+### How Planwharf uses them
+
 **When Planwharf uses it.** It costs no quota, so with **Build** on it builds first, and Planwharf learns from the results how much to give it. It starts with the small parts of a split job. Three good parts in a row, with nothing the final check had to fix in them, and it gets normal parts too, then hard ones; two bad parts among the last five and it goes back a level. If even the small ones go wrong it no longer builds first. The project log says when this changes. The rest of the work stays with the other models of the team.
 
-Planwharf runs it through the Claude Code CLI (it must be installed, no Claude account is used) pointed at `http://127.0.0.1:10100`, with its own settings folder. Only an address on this computer is accepted. How well it leads or verifies depends on the model and on your computer: a small one may plan less well or miss mistakes. It takes over from another lead only if you gave it the **Lead** role. Only one local worker runs at a time; the next one waits. Before each step Planwharf checks that Magnitude answers and that the model has a context of at least 49,152 tokens; if not, the step says so with the command that fixes it (`magnitude models context <model> 65536`).
+Planwharf runs it through the Claude Code CLI (it must be installed, no Claude account is used) pointed at `http://127.0.0.1:10100` for Magnitude or `http://127.0.0.1:11434` for Ollama, with its own settings folder. Only an address on this computer is accepted. How well it leads or verifies depends on the model and on your computer: a small one may plan less well or miss mistakes. It takes over from another lead only if you gave it the **Lead** role. Only one local worker runs at a time; the next one waits. Before each step with Magnitude, Planwharf checks that it answers and that the model has a context of at least 49,152 tokens; if not, the step says so with the command that fixes it (`magnitude models context <model> 65536`).
 
 ## Models reached through an API
 

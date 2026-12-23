@@ -471,7 +471,7 @@ public static class Autonomy
             {
                 quota = ", " + JsNumber(leftVal) + "% quota left";
             }
-            else quota = provider == LocalModels.ProviderId ? ", on this computer: no quota used" : ", quota not reported";
+            else quota = LocalModels.IsProvider(provider) ? ", on this computer: no quota used" : ", quota not reported";
             return $"{id} ({label}, provider {provider}, {tier}{quota})";
         }
 
@@ -701,7 +701,7 @@ public static class Autonomy
 
     // Free work first (owner, 22 December 2026): a model of this computer uses no quota, so it takes every part up to
     // the weight its results earned (LocalModels.Learned), and is never given a harder one to spread the load.
-    static bool IsLocal(JsonObject model) => model["provider"] is JsonValue provider && provider.TryGetValue<string>(out var text) && text == LocalModels.ProviderId;
+    static bool IsLocal(JsonObject model) => model["provider"] is JsonValue provider && provider.TryGetValue<string>(out var text) && LocalModels.IsProvider(text);
     static bool LocalCan(JsonObject model, string size) => IsLocal(model) && model["first"]?.GetValueKind() != JsonValueKind.False && model["tier"] is JsonValue value && value.TryGetValue<string>(out var tier)
         && Array.IndexOf(FITS["heavy"], tier) is >= 0 and var strength && strength <= (size switch { "light" => 2, "normal" => 1, _ => 0 });
 
