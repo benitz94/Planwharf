@@ -2033,6 +2033,45 @@ public sealed class OrchestratorGoalSplittingTests
         Assert.Equal(1, f.Notes("Part 1 finished, but required checks are unmet"));
     }
 
+    // Owner, 23 December 2026 (AI_COMPANION_3D): the update could read the checks, but nothing read finished work again.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task Finished_work_stopped_for_unread_checks_goes_on_after_a_start_that_reads_them(int exitCode)
+    {
+        using var f = new Fixture(canSplit: true);
+        await SplitByApprovalAsync(f);
+        await f.EnableAutonomyAsync();
+        f.Git.Head = "bbbbbbb2222222222222222222222222222222bb";
+        for (var i = 0; i < 10; i++)
+        {
+            var pending = f.Spawned.Where(w => !f.Finished.Contains(f.Spawned.IndexOf(w) + 4001)).ToList();
+            if (pending.Count == 0) break;
+            foreach (var worker in pending) f.Complete(worker, "COMPLETE", CheckTestsArray("dotnet test", "PASSED", "ok"));
+            await f.Root.TickAsync("a");
+        }
+        await f.Root.GoalSplitTickAsync();
+        Assert.Equal("CHECKS_UNMET", Text(f.Split()?["pauseReason"]));
+
+        foreach (var result in f.Root.Store["execution"]!["results"]!.AsArray().OfType<JsonObject>())
+        {
+            result.Remove("checkOutcomes");
+            var log = Text(result["logPath"]);
+            Directory.CreateDirectory(Path.GetDirectoryName(log)!);
+            File.WriteAllText(log, (Text(result["provider"]) != "claude" ? ObservedCommandLog("dotnet test", exitCode)
+                : """{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","name":"Bash","input":{"command":"dotnet test"}}]}}""" + "\n"
+                    + (exitCode == 0 ? """{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","content":"ok","is_error":false}]}}"""
+                        : """{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","content":"Exit code 1","is_error":true}]}}""")) + "\n");
+        }
+        f.Root.Persist();
+        f.Root = f.Open();
+        await f.Root.GoalSplitTickAsync();
+
+        Assert.Equal(exitCode == 0 ? "built" : "proposed", Text(f.Split()?["stage"]));
+        Assert.Equal(exitCode != 0, (bool)f.Split()!["chainPaused"]!);
+        Assert.Equal(exitCode == 0 ? 1 : 0, f.Notes("The checks of the finished work were read again"));
+    }
+
     // A preparation error pauses the chain before any task or approval; Resume continues it once.
     [Fact]
     public async Task Preparation_error_pauses_the_chain_until_resume()

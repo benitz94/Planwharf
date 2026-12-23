@@ -30,6 +30,8 @@ public static class CheckOutcomes
         @"\b(?:timed[ _-]?out|etimedout)\b|\btimeouts?\b[^.\n]{0,40}?\b(?:exceeded|expired|reached|elapsed)\b|\b(?:exceeded|reached|hit)\s+(?:the\s+|its\s+|a\s+)?(?:\w+\s+)?timeout\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+    static readonly Regex SaysExitZero = new(@"^\s*exit(?:ed)?(?:\s+with)?(?:\s+(?:code|status))?\s*[:=]?\s*0(?![\d.])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
     public static string CanonicalState(string? state) => state?.Trim().ToLowerInvariant() switch
     {
         "pass" or "passed" => Passed,
@@ -72,6 +74,12 @@ public static class CheckOutcomes
         // reading itself (owner's attempt-277, 23 December 2026).
         if (observed && exit == 0 && CommandProof.OnlyLooks(Text(raw["command"]))) signal = null;
         var claimed = CanonicalState(Text(raw["status"]) ?? Text(raw["state"]));
+        // "Exit 0; both previously timed out cases passed" tells of a run before this one. Read as a timeout, it had the
+        // same finished work checked again and again (owner's attempt-296, 23 December 2026). It is still only a
+        // claim: without an observed exit it proves nothing.
+        if (!observed && claimed == Passed && SaysExitZero.IsMatch(Text(raw["evidence"]) ?? "") &&
+            NegativeControl(string.Join("\n", new[] { "status", "state", "output", "summary", "blockers" }.Select(key => raw[key]?.ToString() ?? ""))) is null)
+            signal = null;
         var outcome = exit == 127 || Flag(raw, "launchFailed") || signal == DidNotRun ? DidNotRun
             : Flag(raw, "timedOut") || signal == TimedOut ? TimedOut
             : observed && exit.HasValue ? (exit == 0 ? Passed : Failed)

@@ -23,7 +23,11 @@ public sealed class ProjectChecksTests : IDisposable
 
     public void Dispose()
     {
-        if (Directory.Exists(root)) Directory.Delete(root, true);
+        if (!Directory.Exists(root)) return;
+        // Git's own files are read-only, and Windows does not delete those.
+        if (Directory.Exists(Path.Combine(root, ".git")))
+            foreach (var file in Directory.GetFiles(Path.Combine(root, ".git"), "*", SearchOption.AllDirectories)) File.SetAttributes(file, FileAttributes.Normal);
+        Directory.Delete(root, true);
     }
 
     string Write(string relative, string text = "")
@@ -141,6 +145,28 @@ public sealed class ProjectChecksTests : IDisposable
         File.WriteAllText(Path.Combine(bare, "package.json"), """{"scripts":{"test":"0"}}""");
         Assert.Equal("npm test", ProjectChecks.TestCommand(bare)!.Label);
         Assert.Null(ProjectChecks.TestCommand(Path.Combine(root, "test", "a.test.cjs")));
+    }
+
+    [Fact]
+    public void Node_runs_the_projects_own_tests_and_not_copies_in_folders_that_git_ignores()
+    {
+        // The owner's Planwharf folder, 23 December 2026: old copies in the crew's logs failed every final check.
+        void Git(params string[] args) => Assert.Equal(0, Worktrees.RunGit(new(root, args, 10000, 1 << 20)).Status);
+        Write("engine/a.test.cjs");
+        Write("test/deep/b.js");
+        Write("engine/latest.js");
+        Write("node_modules/pkg/test/c.js");
+        Git("init", "-q");
+        Write(".gitignore", "logs/\nnode_modules/\n");
+        Assert.Equal(["--test"], ProjectChecks.TestCommand(root)!.Args);
+
+        Write("logs/attempt-1/copy/engine/a.test.cjs");
+        Git("add", "engine");
+        Assert.Equal(["--test", "./engine/a.test.cjs", "./test/deep/b.js"], ProjectChecks.TestCommand(root)!.Args);
+        Assert.Equal("node --test", ProjectChecks.TestCommand(root)!.Label);
+
+        Write("engine/typed.test.ts");
+        Assert.Equal(["--test"], ProjectChecks.TestCommand(root)!.Args);
     }
 
     async Task<ProjectChecks.CheckResult> Run(string folder, Action<ProjectChecks.CheckEvents> drive, ProjectChecks.CheckOptions? options = null, Action<ProjectChecks.CheckRequest>? observe = null)

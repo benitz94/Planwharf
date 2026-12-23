@@ -1863,6 +1863,37 @@ public sealed class ExecutionTests
         if (savedAsMissed)
         {
             Assert.True(CheckOutcomes.HasUnmetRequiredChecks(f.Bridge.Paint(f.Mega)["checkOutcomes"] as JsonObject));
+            // The version before marked it as read, with a reader that knew one way of writing the exit.
+            f.Bridge.Data.Results[0]!.AsObject()["checksReadAgain"] = true;
+            f.Files.Content[path] = Encoding.UTF8.GetBytes(log);
+        }
+
+        var checks = f.Bridge.Paint(f.Mega)["checkOutcomes"] as JsonObject;
+        Assert.Equal(CheckOutcomes.Passed, Text(checks!["outcome"]));
+        Assert.False(CheckOutcomes.HasUnmetRequiredChecks(checks));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_codex_check_counts_from_the_whole_log_even_when_it_was_saved_as_missed(bool savedAsMissed)
+    {
+        // The owner's attempt-296, 23 December 2026: the suites ran first, then diffs and documents filled the tail.
+        var f = new CollectionFixture();
+        f.Models[0]["adapter"] = "codex";
+        f.Models[0]["provider"] = "codex";
+        f.Sub["provider"] = "codex";
+        var log = "exec\n/bin/bash -lc 'dotnet test' in /home/me/project\n succeeded in 44ms:\nPassed!\n\ncodex\nNow the documents.\n"
+            + string.Concat(Enumerable.Repeat("+a line of a document that the worker wrote after its checks\n", 3000));
+        var path = Text(f.Part["logPath"]);
+        f.Files.Content[path] = Encoding.UTF8.GetBytes(savedAsMissed ? "codex\n" : log);
+        var result = f.Result();
+        result["tests"] = new JsonArray(PassedTestClaim());
+        f.Evidence(result);
+        f.Collect();
+        if (savedAsMissed)
+        {
+            Assert.True(CheckOutcomes.HasUnmetRequiredChecks(f.Bridge.Paint(f.Mega)["checkOutcomes"] as JsonObject));
             f.Bridge.Data.Results[0]!.AsObject().Remove("checksReadAgain");
             f.Files.Content[path] = Encoding.UTF8.GetBytes(log);
         }

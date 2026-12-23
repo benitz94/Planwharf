@@ -43,8 +43,11 @@ public class AntigravityCheckEvidenceTests
     {
         const string path = "PATH=\"$HOME/.nvm/versions/node/v22.24.0/bin:$PATH\" ";
         string[] verified = [path + "npm --prefix packages/brain run typecheck", path + "node --test packages/brain/test/provider.test.ts",
-            path + "node --test packages/brain/test/cerebellum.test.ts", path + "npm --prefix packages/brain test", "git diff --check"];
-        var log = string.Concat(verified.Select(command => Ran(command, "Command exited with code 0.\n\nCommand output:\n ok\r\n")));
+            path + "node --test packages/brain/test/cerebellum.test.ts", path + "npm --prefix packages/brain test", "git diff --check", "git status --short"];
+        var log = string.Concat(verified.Select(command => Ran(command,
+            // Its longest output, the whole suite, began with a notice.
+            (command.EndsWith("brain test", StringComparison.Ordinal) ? "The tool's output was truncated due to being too long. You can find the full output in a file at file:///home/me/output.txt.\n\nHere is a preview with the middle of the output truncated:\n" : "")
+            + "Command exited with code 0.\n\nCommand output:\n ok\r\n")));
         string[] built = [path + "node --test test/provider.test.ts", path + "node --test test/cerebellum.test.ts", path + "npm test"];
         var entries = built.Select(command => new JsonObject { ["command"] = command, ["attemptId"] = "attempt-287", ["status"] = "PASSED", ["provenance"] = "reported" }).ToList();
         foreach (var entry in Classify(log, verified)["entries"]!.AsArray().OfType<JsonObject>())
@@ -55,6 +58,30 @@ public class AntigravityCheckEvidenceTests
         var checks = CheckOutcomes.Aggregate(entries);
         Assert.Null(CheckOutcomes.FormatUnmetSummary(checks));
         Assert.False(CheckOutcomes.HasUnmetRequiredChecks(checks));
+    }
+
+    // The three ways in the owner's logs (23 December 2026): 1013 plain, 241 with the notice, 187 with a duration.
+    [Theory]
+    [InlineData("")]
+    [InlineData("Duration: 3s\n")]
+    [InlineData("Duration: 1m20s\n")]
+    [InlineData("The tool's output was truncated due to being too long. You can find the full output in a file at file:///home/me/.gemini/antigravity-cli/brain/74c0/.system_generated/steps/37/output.txt.\n\nHere is a preview with the middle of the output truncated:\n")]
+    [InlineData("The tool's output was truncated due to being too long. You can find the full output in a file at file:///home/me/output.txt.\n\nHere is a preview with the middle of the output truncated:\nDuration: 12s\n")]
+    public void An_exit_is_read_after_the_notices_before_it(string before)
+    {
+        foreach (var (code, outcome) in new[] { (0, "passed"), (1, "failed") })
+        {
+            var log = Ran("npm test", before + $"Command exited with code {code}.\n\nCommand output:\n\r\n> test\r\n");
+            Assert.Equal(outcome, Outcome(Classify(log, "npm test")));
+            var tail = ActivityEvidence.TechnicalEvidence(log, new JsonObject { ["adapter"] = "antigravity", ["provider"] = "antigravity" });
+            Assert.Equal(code, tail["entries"]![0]!["exitCode"]!.GetValue<int>());
+        }
+    }
+
+    [Fact]
+    public void An_exit_printed_by_the_command_itself_is_not_its_exit()
+    {
+        Assert.Equal("unknown", Outcome(Classify(Ran("npm test", "log of another run:\nCommand exited with code 0.\n"), "npm test")));
     }
 
     [Fact]

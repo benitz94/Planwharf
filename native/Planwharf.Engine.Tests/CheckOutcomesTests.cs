@@ -246,6 +246,27 @@ public class CheckOutcomesTests
         Assert.Equal(CheckOutcomes.Passed, CheckOutcomes.Classify(raw)["outcome"]!.GetValue<string>());
     }
 
+    [Fact]
+    public void A_pass_that_tells_of_an_earlier_timeout_is_not_one_and_still_needs_an_observed_exit()
+    {
+        // The owner's attempt-296, 23 December 2026: the same finished work was checked again and again.
+        var raw = Evidence(status: "PASSED");
+        raw["evidence"] = "Exit 0; both previously timed out cases passed in 1 second with restricted PATH.";
+        Assert.Equal(CheckOutcomes.Passed, CheckOutcomes.Classify(raw)["outcome"]!.GetValue<string>());
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([raw])));
+        var ran = Evidence(exit: 0);
+        Assert.False(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([ran, raw])));
+
+        foreach (var words in new[] { "timed out after 30 s", "Exit 124; timed out", "Exit 0.5; timed out" })
+        {
+            raw["evidence"] = words;
+            Assert.Equal(CheckOutcomes.TimedOut, CheckOutcomes.Classify(raw)["outcome"]!.GetValue<string>());
+        }
+        raw["evidence"] = "Exit 0; ok";
+        raw["output"] = "the run timed out";
+        Assert.Equal(CheckOutcomes.TimedOut, CheckOutcomes.Classify(raw)["outcome"]!.GetValue<string>());
+    }
+
     [Theory]
     [InlineData("timeout")]
     [InlineData("TIMEOUT")]

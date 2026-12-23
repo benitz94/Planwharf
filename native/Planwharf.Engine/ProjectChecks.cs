@@ -76,8 +76,26 @@ public static class ProjectChecks
             // No usable package script. Fall through to test files.
         }
         return TestFiles(folder).Length > 0
-            ? new CheckSpec(NodeProgram(), ["--test"], "node --test")
+            ? new CheckSpec(NodeProgram(), ["--test", .. OwnNodeTests(folder)], "node --test")
             : null;
+    }
+
+    // What `node --test` looks for by itself. Newer versions also take TypeScript.
+    static readonly Regex NodeTest = new(@"(?:^|/)(?:test/(?:.+/)?[^/]+|(?:[^/]+[.\-_])?test|test-[^/]+)\.[cm]?(?<kind>[jt])s$", RegexOptions.CultureInvariant);
+
+    // Alone, `node --test` also runs the tests inside folders that git ignores. The crew's logs held whole old copies of
+    // Planwharf: their tests failed, so finished work never passed and the crew went round (owner, 23 December 2026).
+    // The project's own test files are then named one by one. Empty: node looks for them, as before.
+    static string[] OwnNodeTests(string folder)
+    {
+        if (ProjectPrerequisites.IgnoredByGit(folder)?.Any(path => Path.GetFileName(path) != "node_modules") != true) return [];
+        var reply = Worktrees.RunGit(new(folder, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], 10000, 8 * 1024 * 1024));
+        if (reply.Status != 0) return [];
+        var found = reply.Stdout.Split('\0').Distinct(StringComparer.Ordinal).Where(path => !("/" + path).Contains("/node_modules/", StringComparison.Ordinal))
+            .Select(path => (Path: path, Match: NodeTest.Match(path))).Where(item => item.Match.Success && File.Exists(Path.Combine(folder, item.Path))).ToArray();
+        // Only node knows if it can run TypeScript, and Windows takes no more than 32767 characters.
+        return found.Any(item => item.Match.Groups["kind"].Value == "t") || found.Sum(item => item.Path.Length + 3) > 30000 ? []
+            : found.Select(item => "./" + item.Path).Order(StringComparer.Ordinal).ToArray();
     }
 
     // JavaScript uses process.execPath, which is node. This process is Planwharf, so the same choice
