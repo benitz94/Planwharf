@@ -68,6 +68,9 @@ public static class CheckOutcomes
         // node run" there made every observed passing command read as "Tests did not run" (job 77a, 13 December 2026).
         var signal = NegativeControl(string.Join("\n", (observed ? new[] { "output", "evidence" } : new[] { "status", "state", "output", "evidence", "summary", "blockers" })
             .Select(key => raw[key]?.ToString() ?? "")));
+        // What a command that only reads shows is the text of a file: "(not run)" in a notebook says nothing of the
+        // reading itself (owner's attempt-277, 23 December 2026).
+        if (observed && exit == 0 && CommandProof.OnlyLooks(Text(raw["command"]))) signal = null;
         var claimed = CanonicalState(Text(raw["status"]) ?? Text(raw["state"]));
         var outcome = exit == 127 || Flag(raw, "launchFailed") || signal == DidNotRun ? DidNotRun
             : Flag(raw, "timedOut") || signal == TimedOut ? TimedOut
@@ -170,7 +173,8 @@ public static class CheckOutcomes
                 Text(command["rawEvidence"]?["output"]), Text(command["attemptId"]));
             // What a builder only says it ran is no proof, and it is not needed once the independent check of the whole
             // work really ran and passed. A failure is never set aside this way.
-            var checkedLater = Text(command["outcome"]) == Passed && !IsObservedPass(command) && group.Last().Index < verified;
+            // The same holds for what it says did not run: "the checked-but-not-run note" in a summary.
+            var checkedLater = Text(command["outcome"]) is Passed or DidNotRun && Text(command["provenance"]) == Reported && group.Last().Index < verified;
             command["required"] = !onlyShown && !onlyReport && !checkedLater && group.Any(item => Flag(item.Entry, "required"));
             command["runtime"] = group.Any(item => Flag(item.Entry, "runtime"));
             command["evidenceIndexes"] = new JsonArray(group.Select(item => (JsonNode?)JsonValue.Create(item.Index)).ToArray());

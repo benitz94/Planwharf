@@ -321,6 +321,41 @@ public class CheckOutcomesTests
         Assert.Equal(CheckOutcomes.Passed, CheckOutcomes.Deserialize(CheckOutcomes.Serialize(result))["outcome"]!.GetValue<string>());
     }
 
+    // The commands and words of the owner's attempt-277, 23 December 2026.
+    [Theory]
+    [InlineData("rg -n \"Current clarification|ST-03\" .planwharf/plan.md")]
+    [InlineData("test ! -e results/attempt-277.json")]
+    public void What_a_file_says_is_not_the_outcome_of_reading_it(string command)
+    {
+        JsonObject Run(string text, int exit) => CheckOutcomes.Classify(new JsonObject
+        {
+            ["command"] = text, ["exitCode"] = exit, ["provenance"] = CheckOutcomes.Observed, ["attemptId"] = "attempt-277",
+            ["output"] = "47:The checked step labelled `Final independent verifier (not run)` records the earlier check"
+        });
+        Assert.Equal(CheckOutcomes.Passed, Run(command, 0)["outcome"]!.GetValue<string>());
+        Assert.NotEqual(CheckOutcomes.Passed, Run(command, 1)["outcome"]!.GetValue<string>());
+        Assert.Equal(CheckOutcomes.DidNotRun, Run("npm test", 0)["outcome"]!.GetValue<string>());
+        Assert.Equal(CheckOutcomes.DidNotRun, Run(command + " && npm test", 0)["outcome"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void What_a_builder_says_did_not_run_is_settled_by_the_independent_check()
+    {
+        JsonObject Said() => new()
+        {
+            ["command"] = "(worker report summary)", ["status"] = "NOT_RUN", ["provenance"] = CheckOutcomes.Reported, ["attemptId"] = "attempt-277",
+            ["evidence"] = "appended the current checked-but-not-run clarification"
+        };
+        JsonObject Check(int exit) => Verifying(new JsonObject
+        {
+            ["command"] = "npm run check", ["exitCode"] = exit, ["provenance"] = CheckOutcomes.Observed, ["attemptId"] = "attempt-278"
+        });
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([Said()])));
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([Said(), Check(1)])));
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([Check(0), Said()])));
+        Assert.False(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([Said(), Check(0)])));
+    }
+
     static JsonObject Verifying(JsonObject entry) { entry[CheckOutcomes.Verification] = true; return entry; }
 
     // The owner's attempts 254 to 257, 22 December 2026: the work was good and was sent back twice.
