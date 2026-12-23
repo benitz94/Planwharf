@@ -65,6 +65,7 @@ public static class Strings
         "{0} minutes",
         "Thinking\u2026",
         "Copied",
+        "Go to the bottom",
         "Close",
         "Ignored.",
         "Summary",
@@ -1105,6 +1106,7 @@ public static class Strings
     // Explicit translations for the whole-goal contract; the app's default language remains English.
     static readonly Dictionary<string, string> Italian = new(StringComparer.Ordinal)
     {
+        ["Go to the bottom"] = "Torna giù",
         ["1. Paste the bot token"] = "1. Incolla il token del bot",
         ["2. Turn Telegram on"] = "2. Attiva Telegram",
         ["3. Send this code"] = "3. Invia questo codice",

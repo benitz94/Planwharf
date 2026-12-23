@@ -22,6 +22,7 @@ public sealed partial class MainWindow : Window
     readonly TextBlock badgeText = new() { FontSize = 12, Foreground = Palette.Muted };
     readonly StackPanel thread = new() { Spacing = 14, Margin = new Thickness(20, 20), MaxWidth = 780 };
     readonly ScrollViewer threadScroll;
+    readonly Button toBottom;
     readonly Button actionButton = Look.Button(Strings.T("Let the crew do it"), "rocket", Look.Kind.Primary);
     readonly ChatModeBar chatModes = new() { IsVisible = false };
     // Next to Resume: close the stopped work to start something new.
@@ -79,7 +80,16 @@ public sealed partial class MainWindow : Window
         this.version = version;
         Closed += (_, _) => { closed = true; CancelLogsLoad(); };
         Title = Strings.T("Planwharf"); Width = 1360; Height = 860; MinWidth = 960; MinHeight = 560; Background = Palette.Background;
-        threadScroll = new ScrollViewer { Content = thread, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        // The bar is always there and wide enough to take with the mouse: alone it shrank to a thin line (owner, 23 December 2026).
+        threadScroll = new ScrollViewer { Content = thread, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, AllowAutoHide = false };
+        foreach (var (key, value) in new (string, object)[] { ("ScrollBarSize", 14d), ("ScrollBarTrackFill", Palette.Panel), ("ScrollBarTrackFillPointerOver", Palette.Panel),
+            ("ScrollBarPanningThumbBackground", Palette.Muted), ("ScrollBarThumbFillPointerOver", Palette.Accent), ("ScrollBarThumbFillPressed", Palette.Accent) })
+            threadScroll.Resources[key] = value;
+        toBottom = Look.Button(Strings.T("Go to the bottom"), "down", Look.Kind.Small);
+        toBottom.HorizontalAlignment = HorizontalAlignment.Center; toBottom.VerticalAlignment = VerticalAlignment.Bottom;
+        toBottom.Margin = new Thickness(0, 0, 0, 12); toBottom.CornerRadius = new CornerRadius(99); toBottom.IsVisible = false;
+        toBottom.Click += (_, _) => threadScroll.ScrollToEnd();
+        threadScroll.ScrollChanged += (_, _) => toBottom.IsVisible = !AtBottom;
 
         var brand = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 9, Margin = new Thickness(0, 0, 0, 12), Children = {
             BrandMark(),
@@ -150,7 +160,7 @@ public sealed partial class MainWindow : Window
             var id = projectId;
             await DoAsync(() => api.SetChatModeAsync(id, mode), Strings.T("Saved."));
         });
-        var middle = new DockPanel { Children = { header, footer, threadScroll } };
+        var middle = new DockPanel { Children = { header, footer, new Panel { Children = { threadScroll, toBottom } } } };
         DockPanel.SetDock(header, Dock.Top); DockPanel.SetDock(footer, Dock.Bottom);
         var close = Look.Button("", "close", Look.Kind.Quiet);
         close.Content = Look.Icon("close", 18); close.Padding = new Thickness(6); close.Foreground = Palette.Text;

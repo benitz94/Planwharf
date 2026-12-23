@@ -35,6 +35,7 @@ static class Look
         ["alert"] = """<path d="M12 3.5l9.5 17h-19z"/><path d="M12 10v4.5M12 17.5v.5"/>""",
         ["play"] = """<path d="M7 5v14l12-7z"/>""",
         ["stop"] = """<rect x="6" y="6" width="12" height="12" rx="2"/>""",
+        ["down"] = """<path d="M12 5v14M6 13l6 6 6-6"/>""",
         ["pencil"] = """<path d="M4 20h4L19 9l-4-4L4 16z"/>""",
         ["clock"] = """<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>""",
         ["box"] = """<path d="M4 8l8-4 8 4v8l-8 4-8-4z"/><path d="M4 8l8 4 8-4M12 12v8"/>""",
