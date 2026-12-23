@@ -221,11 +221,29 @@ public sealed partial class MainWindow : Window
             Closing += (_, _) => desktopAlerts.Dispose();
         }
         var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
-        timer.Tick += async (_, _) => await RefreshAsync(readOnly: ticks++ % 5 != 0);
+        timer.Tick += async (_, _) => await TimedReadAsync();
         timer.Start();
         // A window replaced by a new look stops asking the server.
         Closed += (_, _) => timer.Stop();
         _ = RefreshAsync(readOnly: false);
+    }
+
+    // A reading copies the whole state. Every 2 seconds it kept one processor core more than half busy, and warm, with
+    // nothing going on (owner's computer, 23 December 2026). With nobody at work, one in five is enough: that one also
+    // moves the work on. Whatever the owner does in the window reads at once, as always.
+    internal Task TimedReadAsync()
+    {
+        var full = ticks++ % 5 == 0;
+        return full || !Quiet() ? RefreshAsync(readOnly: !full) : Task.CompletedTask;
+    }
+
+    bool Quiet()
+    {
+        if (snapshot == null || busy || timedStop != null || pendingByProject.Count > 0 || savingTeam.Count > 0) return false;
+        if (Flag(snapshot["modelsChecking"]) || snapshot["thinkingByProject"] is JsonObject { Count: > 0 } || pullPayload?["fixing"] is JsonArray { Count: > 0 }) return false;
+        if ((snapshot["researches"] as JsonArray ?? []).OfType<JsonObject>().Any(row => Str(row["status"]) == "watching")) return false;
+        return ProjectViews.Projects(snapshot).All(project => WorkingNow(project.Id) == null
+            && ProjectViews.Project(snapshot, project.Id)?.Action is not (CrewAction.StopTheCrew or CrewAction.StopWork));
     }
 
     // The same window drawn again with the current look: same project, same panel, same server.
