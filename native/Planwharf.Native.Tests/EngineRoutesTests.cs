@@ -974,6 +974,26 @@ public sealed class EngineRoutesTests
         Assert.NotNull(skipJson["snapshot"]);
     }
 
+    // Owner, 23 December 2026: 13 MB at every reading, most of it the evidence of the checks of past work.
+    [Fact]
+    public async Task A_reading_leaves_out_the_evidence_of_past_checks_and_keeps_it_stored()
+    {
+        using var world = new World();
+        JsonObject Checks() => new() { ["outcome"] = "passed", ["entries"] = new JsonArray(new JsonObject { ["command"] = "npm test", ["exitCode"] = 0, ["provenance"] = "observed" }) };
+        var work = (JsonObject)world.Orchestrator.Store["execution"]!;
+        ((JsonArray)work["megaTasks"]!).Add((JsonNode)new JsonObject { ["id"] = "past", ["projectId"] = "alpha", ["taskId"] = "gone", ["status"] = "COMPLETE", ["goal"] = "Old work", ["checkOutcomes"] = Checks() });
+        ((JsonArray)work["results"]!).Add((JsonNode)new JsonObject { ["resultId"] = "R-past", ["megaTaskId"] = "past", ["summary"] = "Done", ["checkOutcomes"] = Checks() });
+
+        var read = JsonNode.Parse((await world.Send("GET", "/api/orchestrator?readOnly=1")).Body)!["execution"]!;
+        var mega = read["megaTasks"]!.AsArray().OfType<JsonObject>().Single(row => row["id"]!.GetValue<string>() == "past");
+        var result = read["results"]!.AsArray().OfType<JsonObject>().Single(row => row["resultId"]!.GetValue<string>() == "R-past");
+        Assert.Equal("Old work", mega["goal"]!.GetValue<string>());
+        Assert.Equal("Done", result["summary"]!.GetValue<string>());
+        Assert.False(mega.ContainsKey("checkOutcomes"));
+        Assert.False(result.ContainsKey("checkOutcomes"));
+        Assert.NotNull(world.Orchestrator.Store["execution"]!["results"]!.AsArray().OfType<JsonObject>().Single(row => (string?)row["resultId"] == "R-past")["checkOutcomes"]);
+    }
+
     [Fact]
     public async Task Start_with_missing_tools_is_refused_and_check_again_clears_the_block_without_starting()
     {

@@ -190,9 +190,13 @@ public sealed partial class ExecutionBridge
     public void Observe(JsonObject item)
     {
         var projectId = Execution.Text(item["project"]?["id"]);
+        // What is already in the timeline, read once. It was read again for every note at every reading: half a second
+        // with 1000 notes, while everything else waited (owner, 23 December 2026).
+        var known = Data.Timeline.OfType<JsonObject>().Select(row => Execution.Text(row["key"])).ToHashSet(StringComparer.Ordinal);
         foreach (var revision in (item["revisions"] as JsonArray ?? []).OfType<JsonObject>())
         {
             var id = Execution.Text(revision["id"]);
+            if (!known.Add($"revision:{projectId}:{id}")) continue;
             var title = Execution.Text(revision["title"]);
             if (title.Length == 0) title = Execution.Text(revision["direction"]);
             Event(projectId, "PLAN_REVISION", $"Living Plan R{id}: {title}",
@@ -201,6 +205,7 @@ public sealed partial class ExecutionBridge
         foreach (var note in (item["home"]?["notes"] as JsonArray ?? []).OfType<JsonObject>())
         {
             var id = Execution.Text(note["id"]);
+            if (!known.Add($"note:{projectId}:{id}")) continue;
             Event(projectId, "USER_NOTE", Execution.Text(note["text"]),
                 new JsonObject { ["noteId"] = note["id"]?.DeepClone() }, $"note:{projectId}:{id}");
         }

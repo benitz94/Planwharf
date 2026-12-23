@@ -600,6 +600,9 @@ public sealed partial class Orchestrator
         return string.IsNullOrEmpty(id) ? null : id;
     }
 
+    /// <summary>Reads several things of a team in one turn: asked one by one, each waited for the work of the others.</summary>
+    public T ReadTogether<T>(string? projectId, Func<T> read) => WithTeam(projectId, () => WithTeamState(read));
+
     public JsonObject? LeadModel() => WithTeamState(() => OrchestratorTeamModels.SelectLead(RosterContext()));
 
     public string ProjectLeadLabel(string projectId) => ProjectLeadLabel(projectId, LeadModel());
