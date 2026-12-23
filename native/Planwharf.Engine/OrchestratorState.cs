@@ -2010,7 +2010,11 @@ public sealed class OrchestratorState
 
     public OrchestratorStateSnapshot Snapshot(NotebookPlan plan, string? projectId = null)
     {
+        // Where a slow reading spends its time, for the diary.
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var pausedBefore = GC.GetTotalPauseDuration();
         using var _ = EnterGate();
+        var waited = clock.ElapsedMilliseconds;
         var projectList = plan.Projects ?? [];
         RememberStartup(plan);
         var bridge = SharedBridge();
@@ -2043,14 +2047,20 @@ public sealed class OrchestratorState
         else RefreshPhaseTwoResearch(plan, false, projectId);
         if (_collaborators.RefreshResearch is not null) _collaborators.RefreshResearch();
         else RefreshResearch();
+        var collected = clock.ElapsedMilliseconds;
         var projects = new List<ProjectSnapshot>();
         foreach (var item in projectList)
         {
             var row = EntryRow(item.Id);
             projects.Add(ProjectSnapshotOf(item, row));
         }
+        var described = clock.ElapsedMilliseconds;
         var models = ModelsFromStore();
         var execution = ExecutionFromStore();
+        if (clock.ElapsedMilliseconds > 2000)
+            Diary.Log($"snapshot: {clock.ElapsedMilliseconds} ms: waiting for its turn {waited}, collecting the work {collected - waited}, projects {described - collected}, "
+                + $"copying the work {clock.ElapsedMilliseconds - described}; memory cleaning {(GC.GetTotalPauseDuration() - pausedBefore).TotalMilliseconds:0}, "
+                + $"work queued {ThreadPool.PendingWorkItemCount}");
         var selectedLeadId = ResolveLeadId(projectId);
         var leadModel = ResolveLeadModel(models, selectedLeadId);
         var grillPropose = !(_store["grillPropose"] is JsonValue gp && gp.TryGetValue<bool>(out var gpv) && !gpv);
@@ -2767,18 +2777,18 @@ public sealed class OrchestratorState
         var clock = System.Diagnostics.Stopwatch.StartNew();
         void Step(string text) { if (diary || clock.ElapsedMilliseconds > 5000) Diary.Log($"tick: {text} ({clock.ElapsedMilliseconds} ms)"); }
         Step("start");
+        // The quota comes from the network and takes seconds. Read before the gate: behind it every reading of the
+        // window waited too (owner's computer, 23 December 2026).
+        if (_collaborators.RefreshPlans is not null)
+            await _collaborators.RefreshPlans(false, cancellationToken).ConfigureAwait(false);
+        if (clock.ElapsedMilliseconds > 1000) Diary.Log($"tick: the quota took {clock.ElapsedMilliseconds} ms");
+        Step("quota read");
         var gateAcquired = await WaitGateIfNeededAsync(cancellationToken).ConfigureAwait(false);
         using var _ = PushGateScope(gateAcquired);
         cancellationToken.ThrowIfCancellationRequested();
 
         if (_collaborators.RestoreUnavailableModels is not null) _collaborators.RestoreUnavailableModels();
         else RestoreUnavailableModels();
-        Step("reading quota");
-        var quotaAt = clock.ElapsedMilliseconds;
-        if (_collaborators.RefreshPlans is not null)
-            await _collaborators.RefreshPlans(false, cancellationToken).ConfigureAwait(false);
-        if (clock.ElapsedMilliseconds - quotaAt > 1000) Diary.Log($"tick: the quota took {clock.ElapsedMilliseconds - quotaAt} ms");
-        Step("quota read");
         cancellationToken.ThrowIfCancellationRequested();
         var plan = _collaborators.ReadPlan is null ? new NotebookPlan([])
             : await _collaborators.ReadPlan(cancellationToken).ConfigureAwait(false);
