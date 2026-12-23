@@ -152,7 +152,8 @@ public static class ActivityEvidence
     }
 
     /// <summary>
-    /// The same for an Antigravity worker, whose finished commands start their output with "Command exited with code N.".
+    /// The same for an Antigravity worker, whose finished commands start their output with "Command exited with code N.",
+    /// after a notice when the output is long and after "Duration: 3s" when it took a while.
     /// What it reads and writes after a check pushes that check out of the bounded tail: checks the verifier had really
     /// run read as "reported only", and finished work stopped (owner's attempt-288, 23 December 2026).
     /// </summary>
@@ -175,6 +176,31 @@ public static class ActivityEvidence
             order.Add(new JsonObject
             {
                 ["protocol"] = "antigravity-step", ["provenance"] = "observed", ["tool"] = "run_command", ["command"] = command,
+                ["exitCode"] = code, ["output"] = safe.Length > 1000 ? safe[^1000..] : safe
+            });
+        }
+        return Settling(order, checks);
+    }
+
+    /// <summary>
+    /// The same for a Codex worker. Its commits, diffs and notes after the long suites pushed those out of the tail, and
+    /// a whole verification read as "reported only" (owner's attempt-296, 23 December 2026).
+    /// </summary>
+    public static JsonObject CodexCheckEvidence(string? log, IEnumerable<string> checks)
+    {
+        var order = new List<JsonObject>();
+        foreach (var line in (CompactCodexPlain(log) ?? "").Split('\n'))
+        {
+            if (!line.Contains("\"command_execution\"", StringComparison.Ordinal)) continue;
+            JsonObject? row;
+            try { row = JsonNode.Parse(line) as JsonObject; }
+            catch (JsonException) { continue; }
+            if (TryString(row?["type"]) != "item.completed" || row!["item"] is not JsonObject item || TryString(item["type"]) != "command_execution"
+                || TryString(item["command"]) is not { } command || item["exit_code"] is not JsonValue exit || !exit.TryGetValue<int>(out var code)) continue;
+            var safe = Redact(TryString(item["aggregated_output"]) ?? "");
+            order.Add(new JsonObject
+            {
+                ["protocol"] = "item-events", ["provenance"] = "observed", ["tool"] = "command_execution", ["command"] = UnwrapShell(command),
                 ["exitCode"] = code, ["output"] = safe.Length > 1000 ? safe[^1000..] : safe
             });
         }
@@ -287,7 +313,9 @@ public static class ActivityEvidence
     static readonly Regex KnownTokens = new(@"\b(?:sk-[\w-]{8,}|gh[pousr]_[\w]{8,}|github_pat_[\w]+)\b", Js);
     static readonly Regex UrlCredentials = new("(https?:\\/\\/)[^" + JsWs + "/@]+:[^" + JsWs + "/@]+@", Js);
     static readonly Regex EncodedValue = new(@"^[A-Za-z0-9+/=]{48,}$", JsM);
-    static readonly Regex AntigravityExit = new(@"^\s*Command exited with code (-?\d+)\.", Js);
+    static readonly Regex AntigravityExit = new(
+        @"^\s*(?:The tool's output was truncated due to being too long\.[^\n]*\n\s*Here is a preview with the middle of the output truncated:\s*)?"
+        + @"(?:Duration: [\dhms. ]+\r?\n\s*)?Command exited with code (-?\d+)\.", Js);
     static readonly Regex StructuredHint = new(@"^\s*[\[{]|""(?:event|step_update|tool_name|tool_info|item|type)""\s*:", Js);
 
     public static string Redact(string? value)

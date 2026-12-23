@@ -452,14 +452,14 @@ public sealed partial class ExecutionBridge
         {
             var tail = ReadTailText(logPath);
             recent = tail.Length > 0 ? ActivityEvidence.TechnicalEvidence(tail, context) : null;
-            if (adapter != "antigravity" || recent is null || result is null) return recent;
+            if (adapter is not ("antigravity" or "codex") || recent is null || result is null) return recent;
         }
         string log;
         try { log = Encoding.UTF8.GetString(Options.Files.Read(logPath)); }
         catch { return recent; }
         var checks = StructuredFinal.TestClaims(result).OfType<JsonObject>().Select(claim => Execution.Text(claim["command"]));
         if (recent is null) return ActivityEvidence.ClaudeCheckEvidence(log, checks);
-        var whole = (JsonArray)ActivityEvidence.AntigravityCheckEvidence(log, checks)["entries"]!;
+        var whole = (JsonArray)(adapter == "codex" ? ActivityEvidence.CodexCheckEvidence(log, checks) : ActivityEvidence.AntigravityCheckEvidence(log, checks))["entries"]!;
         if (recent["entries"] is not JsonArray seen) recent["entries"] = seen = [];
         foreach (var entry in whole) seen.Add(entry!.DeepClone());
         return recent;
@@ -600,17 +600,22 @@ public sealed partial class ExecutionBridge
         return CheckOutcomes.Recompute(checks);
     }
 
+    // One more each time a worker's log is understood better, so checks saved as unmet are read once more.
+    const int CheckReader = 3;
+
     JsonObject ResultCheckOutcomes(JsonObject result, JsonObject mega, JsonObject? sub)
     {
         var subTaskId = Execution.Text(result["subTaskId"] ?? sub?["id"]);
-        // Checks saved while the exits of an Antigravity worker were missed are read once more from its log.
+        // Checks saved while the exits of an Antigravity or Codex worker were missed are read once more from its log.
         var context = TechnicalContext(mega, sub, result);
         JsonObject? technical = null;
-        if (result["checkOutcomes"] is JsonObject saved && !result.ContainsKey("checksReadAgain") && CheckOutcomes.HasUnmetRequiredChecks(saved)
-            && Execution.Text(context["adapter"] ?? context["provider"]) == "antigravity")
+        if (result["checkOutcomes"] is JsonObject saved && !(result["checksReadAgain"] is JsonValue read && read.TryGetValue<int>(out var reader) && reader >= CheckReader) && CheckOutcomes.HasUnmetRequiredChecks(saved)
+            && Execution.Text(context["adapter"] ?? context["provider"]) is "antigravity" or "codex"
+            // A worker that was stopped or did not start stays so: its log does not tell.
+            && !(saved["entries"] as JsonArray ?? []).OfType<JsonObject>().Any(entry => Execution.Text(entry["command"]) == "(worker process)"))
         {
             technical = CommandEvidence(Execution.Text(result["logPath"]), context, result);
-            if (technical is not null) result["checksReadAgain"] = true;
+            if (technical is not null) result["checksReadAgain"] = CheckReader;
         }
         if (technical is null && result["checkOutcomes"] is JsonObject stored)
         {

@@ -93,7 +93,7 @@ public static class ProjectPrerequisites
 
     // What git ignores is not the project. The crew's logs held whole copies of Planwharf, each with its own manifests:
     // more roots than the check allows, and the work could not go on (owner, 23 December 2026).
-    static HashSet<string>? IgnoredByGit(string? folder)
+    internal static HashSet<string>? IgnoredByGit(string? folder)
     {
         if (ProjectWorkspace.LinkedWorkspace(folder) is not { } root) return null;
         var reply = Worktrees.RunGit(new(root, ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"], 10000, 8 * 1024 * 1024));
