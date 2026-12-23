@@ -223,6 +223,8 @@ public static class Autonomy
         if (CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.NormalizeCheckResult(checks))) return false;
         if (checks["checkOutcomes"] is JsonObject checksOutcomes && CheckOutcomes.HasUnmetRequiredChecks(checksOutcomes)) return false;
         if (CheckOutcomes.HasUnmetRequiredChecks(checkOutcomes)) return false;
+        // Something is known only from a worker's words: the lead judges it.
+        if (CheckOutcomes.SetAside(checkOutcomes).Count > 0) return false;
 
         foreach (var r in results)
         {
@@ -254,7 +256,10 @@ public static class Autonomy
         var state = CheckOutcomes.CanonicalState(TryString(effective["outcome"]));
         return state switch
         {
-            CheckOutcomes.Passed => ["Derived check outcomes: passed."],
+            CheckOutcomes.Passed => CheckOutcomes.SetAside(effective) is { Count: > 0 } said
+                ? ["Derived check outcomes: passed. Planwharf ran the project's tests itself and they passed.",
+                    "Known only from the workers' reports, not seen by Planwharf: " + string.Join("; ", said.Take(5)) + (said.Count > 5 ? $" (+{said.Count - 5} more)" : "") + ". Do not order the same verification again for this alone."]
+                : ["Derived check outcomes: passed."],
             CheckOutcomes.Skipped => ["Derived check outcomes: skipped."],
             _ => ["Derived check outcomes: no required runtime checks recorded."]
         };

@@ -20,6 +20,15 @@ public static class CheckOutcomes
     /// <summary>Marks the evidence of the step that checks the whole work independently.</summary>
     public const string Verification = "verification";
 
+    /// <summary>Marks the run that Planwharf made itself, in the project folder, after the work was finished.</summary>
+    public const string OwnRun = "ownRun";
+
+    // The only words that overrule exit 0 of Planwharf's own run: the shell saying that the program is not there,
+    // or a line that starts with NOT_RUN.
+    // Any other, such as "timed out", can be the name of a test that passed.
+    static readonly Regex ProgramMissing = new(@"^(?:\S+: )(?:.*: )?(?:command )?not found\s*$|^\s*not[_ -]run\b|is not recognized as (?:an internal|the name)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Multiline);
+
     static readonly Regex NotRunSignal = new(
         @"\b(not[_ -]run|not[_ -]executed|did[_ -]not[_ -]run|command[_ -]not[_ -]found|enoent|launch[- ]fail(?:ure|ed)|spawn[- ](?:error|failed)|failed to (?:start|launch|spawn)|is not recognized as (?:an internal|the name|a name))\b|\bexit(?:ed)?(?:\s+with)?(?:[ _-]*(?:code|status))?\s*[""']?\s*[:=]?\s*127\b|:\s*not found\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -73,6 +82,7 @@ public static class CheckOutcomes
         // What a command that only reads shows is the text of a file: "(not run)" in a notebook says nothing of the
         // reading itself (owner's attempt-277, 23 December 2026).
         if (observed && exit == 0 && CommandProof.OnlyLooks(Text(raw["command"]))) signal = null;
+        if (observed && exit == 0 && Flag(raw, OwnRun)) signal = ProgramMissing.IsMatch(Text(raw["output"]) ?? "") ? DidNotRun : null;
         var claimed = CanonicalState(Text(raw["status"]) ?? Text(raw["state"]));
         // "Exit 0; both previously timed out cases passed" tells of a run before this one. Read as a timeout, it had the
         // same finished work checked again and again (owner's attempt-296, 23 December 2026). It is still only a
@@ -144,6 +154,7 @@ public static class CheckOutcomes
         PassExpectedFailures(entries);
         var supersededSynthetic = SupersededSyntheticAttempts(entries);
         var verified = VerifiedFrom(entries);
+        var ownRun = entries.FindLastIndex(entry => IsObservedPass(entry) && entry["rawEvidence"] is JsonObject raw && Flag(raw, OwnRun));
         var commands = new JsonArray();
         var groups = entries.Select((entry, index) => (Entry: entry, Index: index))
             .Where(item => !IsSupersededSynthetic(item.Entry, supersededSynthetic))
@@ -183,6 +194,13 @@ public static class CheckOutcomes
             // work really ran and passed. A failure is never set aside this way.
             // The same holds for what it says did not run: "the checked-but-not-run note" in a summary.
             var checkedLater = Text(command["outcome"]) is Passed or DidNotRun && Text(command["provenance"]) == Reported && group.Last().Index < verified;
+            // Planwharf ran the project's tests itself afterwards and they passed: how a worker worded its report no longer
+            // stops finished work. A check seen to fail, or that the worker says failed or did not run, still does.
+            if (group.Last().Index < ownRun && !IsObservedPass(command) && OnlyWords(command))
+            {
+                command["setAside"] = true;
+                onlyShown = true;
+            }
             command["required"] = !onlyShown && !onlyReport && !checkedLater && group.Any(item => Flag(item.Entry, "required"));
             command["runtime"] = group.Any(item => Flag(item.Entry, "runtime"));
             command["evidenceIndexes"] = new JsonArray(group.Select(item => (JsonNode?)JsonValue.Create(item.Index)).ToArray());
@@ -206,6 +224,23 @@ public static class CheckOutcomes
             ["commands"] = commands
         };
     }
+
+    static readonly Regex SaysPassed = new(@"^\s*(?:pass|ok\b|success|succeeded|complete|exit(?:ed)?(?:\s+with)?(?:\s+code)?\s*[:=]?\s*0(?![\d.]))", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    // Nothing but words speak against this check, or for it: no exit code says that it failed.
+    static bool OnlyWords(JsonObject command)
+    {
+        if (Text(command["provenance"]) == Observed) return Integer(command["exitCode"]) == 0;
+        if ((Text(command["normalizedCommand"]) ?? "").StartsWith("(worker report ", StringComparison.Ordinal)) return true;
+        var raw = command["rawEvidence"] as JsonObject;
+        var status = Text(raw?["status"]) ?? Text(raw?["state"]);
+        return string.IsNullOrWhiteSpace(status) || SaysPassed.IsMatch(status);
+    }
+
+    /// <summary>The checks that only a worker's words speak of, set aside because Planwharf's own run passed.</summary>
+    public static IReadOnlyList<string> SetAside(JsonObject? checkOutcomes) =>
+        checkOutcomes is null ? [] : (EffectiveOutcomes(checkOutcomes)["commands"] as JsonArray ?? []).OfType<JsonObject>()
+            .Where(command => Flag(command, "setAside")).Select(command => Text(command["command"]) ?? "").Where(text => text.Length > 0).ToList();
 
     // A command that had to fail, and really ended with the exit code its worker says is the right one, passed.
     static void PassExpectedFailures(List<JsonObject> entries)
@@ -498,6 +533,7 @@ public static class CheckOutcomes
             ["exitCode"] = exit,
             ["timedOut"] = timedOut,
             ["launchFailed"] = launchFailed,
+            [OwnRun] = true,
             ["required"] = !IsFalse(check["required"]),
             ["runtime"] = !IsFalse(check["runtime"])
         };

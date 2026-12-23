@@ -113,6 +113,9 @@ public sealed class OrchestratorGoalSplittingTests
         public bool FailPrepare, BlockEligibility, TickDuringPrepare;
         public Func<Task>? BeforePrepare;
         public bool LoseReply;
+        // The exit code of Planwharf's own test run; null: the folder has no tests.
+        public int? OwnRun;
+        public int OwnRuns;
         // 74d: when set, the engine's own command runner answers gh (as CSharpEngineConnection wires it).
         public Func<string, IReadOnlyList<string>, JsonObject?, Task<JsonObject>>? RunCommand;
 
@@ -168,6 +171,12 @@ public sealed class OrchestratorGoalSplittingTests
             Now = () => "2026-01-01T00:00:00.000Z", IsProcessAlive = pid => !Finished.Contains(pid), KillWorker = _ => true,
             PrepareTask = _canSplit ? PrepareAsync : null,
             WorkPlan = _canSplit ? new PlanFile(Git) : null,
+            RunChecks = (_, _) =>
+            {
+                if (OwnRun is null) return Task.FromResult<JsonObject?>(null);
+                OwnRuns++;
+                return Task.FromResult<JsonObject?>(new JsonObject { ["label"] = "npm test", ["exitCode"] = OwnRun, ["timedOut"] = false, ["seconds"] = 1, ["output"] = "170 pass" });
+            },
             RunCommand = RunCommand is null ? null : (command, args, options) => RunCommand(command, args, options),
             SpawnWorker = info => { Spawned.Add(info); return new JsonObject { ["pid"] = 4000 + Spawned.Count }; },
             InspectFolder = _ => new JsonObject { ["git"] = false, ["dirty"] = new JsonArray(), ["fileCount"] = 0, ["names"] = new JsonArray() }
@@ -2070,6 +2079,44 @@ public sealed class OrchestratorGoalSplittingTests
         Assert.Equal(exitCode == 0 ? "built" : "proposed", Text(f.Split()?["stage"]));
         Assert.Equal(exitCode != 0, (bool)f.Split()!["chainPaused"]!);
         Assert.Equal(exitCode == 0 ? 1 : 0, f.Notes("The checks of the finished work were read again"));
+    }
+
+    // Owner, 23 December 2026: every test had passed and the part stopped, because of how the worker wrote it.
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, false)]
+    [InlineData(0, true)]
+    public async Task Planwharfs_own_test_run_decides_for_a_part_whose_checks_are_only_reported(int exitCode, bool stoppedBefore)
+    {
+        using var f = new Fixture(canSplit: true);
+        await SplitByApprovalAsync(f);
+        await f.EnableAutonomyAsync();
+        f.Git.Head = "bbbbbbb2222222222222222222222222222222bb";
+        if (!stoppedBefore) f.OwnRun = exitCode;
+        for (var i = 0; i < 10; i++)
+        {
+            var pending = f.Spawned.Where(w => !f.Finished.Contains(f.Spawned.IndexOf(w) + 4001)).ToList();
+            if (pending.Count == 0) break;
+            foreach (var worker in pending) f.Complete(worker, "COMPLETE", CheckTestsArray("dotnet test", "PASSED", "the timed out case passes now"));
+            await f.Root.TickAsync("a");
+        }
+        await f.Root.GoalSplitTickAsync();
+        if (stoppedBefore)
+        {
+            // Stopped by a version that did not run the tests.
+            Assert.Equal("CHECKS_UNMET", Text(f.Split()?["pauseReason"]));
+            foreach (var mega in f.Root.Store["execution"]!["megaTasks"]!.AsArray().OfType<JsonObject>()) mega.Remove("ownRunTried");
+            f.OwnRun = exitCode;
+            f.Root.Persist();
+            f.Root = f.Open();
+        }
+        await f.Root.GoalSplitTickAsync();
+        await f.Root.GoalSplitTickAsync();
+
+        Assert.Equal(1, f.OwnRuns);
+        Assert.Equal(exitCode == 0 ? "built" : "proposed", Text(f.Split()?["stage"]));
+        Assert.Equal(exitCode == 0 ? "" : "CHECKS_UNMET", Text(f.Split()?["pauseReason"]));
+        Assert.Equal(1, f.Notes("Planwharf ran npm test: " + (exitCode == 0 ? "passed" : "failed, exit 1")));
     }
 
     // A preparation error pauses the chain before any task or approval; Resume continues it once.

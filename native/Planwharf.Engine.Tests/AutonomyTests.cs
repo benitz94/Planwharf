@@ -613,8 +613,9 @@ public class AutonomyTests
             ["timedOut"] = false,
             ["output"] = "Test execution timed out"
         });
-        Assert.Equal(CheckOutcomes.TimedOut, zeroExitTimeoutText["outcome"]!.GetValue<string>());
-        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(zeroExitTimeoutText));
+        // Planwharf ended this run itself, so its exit code decides: a test that passed can have these words in its name.
+        Assert.Equal(CheckOutcomes.Passed, zeroExitTimeoutText["outcome"]!.GetValue<string>());
+        Assert.False(CheckOutcomes.HasUnmetRequiredChecks(zeroExitTimeoutText));
 
         var missingExit = CheckOutcomes.NormalizeCheckResult(new ProjectChecks.CheckResult("npm test", null, false, 0.1, "spawn failed"));
         Assert.Equal(CheckOutcomes.DidNotRun, missingExit["outcome"]!.GetValue<string>());
@@ -657,8 +658,10 @@ public class AutonomyTests
         var negativeControlNotRun = new JsonObject { ["label"] = "npm test", ["exitCode"] = 0, ["timedOut"] = false, ["output"] = "NOT_RUN: missing runner" };
         Assert.False(Autonomy.CleanFinish(twoCleanResults, negativeControlNotRun));
 
-        var negativeControlTimeout = new JsonObject { ["label"] = "npm test", ["exitCode"] = 0, ["timedOut"] = false, ["output"] = "operation timed out" };
+        // Planwharf's own run that timed out is marked so. The words alone can come from a test that passed.
+        var negativeControlTimeout = new JsonObject { ["label"] = "npm test", ["exitCode"] = 0, ["timedOut"] = true, ["output"] = "" };
         Assert.False(Autonomy.CleanFinish(twoCleanResults, negativeControlTimeout));
+        Assert.True(Autonomy.CleanFinish(twoCleanResults, new JsonObject { ["label"] = "npm test", ["exitCode"] = 0, ["timedOut"] = false, ["output"] = "ok 4 - says when an operation timed out" }));
 
         // Derived checkOutcomes parameter rejects every unmet state.
         JsonObject[] unmetStates =

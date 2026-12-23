@@ -678,6 +678,11 @@ public sealed partial class ExecutionBridge
         }
         foreach (var sub in subs) EmitHistoricalForSub(sub, null);
 
+        // Planwharf's own run of the project's tests, made after the work was finished.
+        if (allEntries.Count > 0 && status == "COMPLETE" && mega[CheckOutcomes.OwnRun] is JsonObject own
+            && CheckOutcomes.NormalizeCheckResult(own)["entries"] is JsonArray ownEntries)
+            foreach (var entry in ownEntries.OfType<JsonObject>()) allEntries.Add(entry);
+
         var megaChecks = allEntries.Count == 0 && results.Count == 0 && !hasHistorical && mega["checkOutcomes"] is JsonObject storedMega
             ? CheckOutcomes.Recompute(storedMega)
             : CheckOutcomes.Aggregate(allEntries);
