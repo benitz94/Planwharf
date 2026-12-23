@@ -1,0 +1,145 @@
+using System.Text.Json.Nodes;
+using Planwharf.Engine;
+using Xunit;
+
+namespace Planwharf.Engine.Tests;
+
+// Owner, 23 December 2026: Planwharf's own run knew only JavaScript and stopped at the first suite.
+public sealed class ProjectTestSuitesTests : IDisposable
+{
+    readonly string root = Directory.CreateTempSubdirectory("pw-suites-").FullName;
+    const string TestProject = """<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" /></ItemGroup></Project>""";
+
+    public void Dispose()
+    {
+        // Git's object files are read-only, and Windows does not delete those.
+        foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)) File.SetAttributes(file, FileAttributes.Normal);
+        Directory.Delete(root, true);
+    }
+
+    void Write(string path, string text = "")
+    {
+        var full = Path.Combine(root, path);
+        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+        File.WriteAllText(full, text);
+    }
+
+    static string? Installed(string name) => name is "dotnet" or "python3" ? "/tools/" + name : null;
+
+    string[] Labels(Func<string, string?>? find = null) => ProjectTestSuites.Find(root, find ?? Installed).Select(suite => suite.Spec.Label).ToArray();
+
+    Task<ProjectChecks.CheckResult?> Run(Func<string, (int? Exit, string Output)> answer) => ProjectChecks.RunChecks(root,
+        new ProjectChecks.CheckOptions { FindProgram = Installed }, (request, events) =>
+        {
+            var (exit, output) = answer(string.Join(" ", request.Args));
+            events.Output(output);
+            events.Close(exit);
+        });
+
+    [Fact]
+    public void Every_CSharp_test_project_is_found_and_not_the_programs_or_other_peoples_code()
+    {
+        Write("app/App.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+        Write("app.tests/App.Tests.csproj", TestProject);
+        Write("lib.tests/Lib.Tests.fsproj", TestProject);
+        Write("node_modules/x/X.Tests.csproj", TestProject);
+        Write("vendor/y/Y.Tests.csproj", TestProject);
+        Write(".old/Z.Tests.csproj", TestProject);
+        Assert.Equal(["dotnet test app.tests/App.Tests.csproj", "dotnet test lib.tests/Lib.Tests.fsproj"], Labels());
+        Assert.Empty(Labels(_ => null));
+    }
+
+    [Fact]
+    public void Copies_in_folders_that_git_ignores_are_not_run()
+    {
+        Assert.Equal(0, Worktrees.RunGit(new(root, ["init", "-q"], 10000, 100000)).Status);
+        Write(".gitignore", "logs/\n");
+        Write("tests/test_a.py", "import pytest\n");
+        Write("logs/old/tests/test_a.py", "import pytest\n");
+        Write("logs/old/Old.Tests.csproj", TestProject);
+        var suite = Assert.Single(ProjectTestSuites.Find(root, Installed));
+        Assert.Equal(["-m", "pytest", "-q", "-p", "no:cacheprovider", "./tests/test_a.py"], suite.Spec.Args);
+    }
+
+    [Fact]
+    public void Python_runs_with_pytest_or_unittest_as_the_tests_are_written()
+    {
+        Write("tool/test_tool.py", "import unittest\nclass A(unittest.TestCase):\n    def test_a(self): pass\n");
+        Write("pkg/__init__.py");
+        Write("pkg/tests/__init__.py");
+        Write("pkg/tests/test_p.py", "from unittest import TestCase\n");
+        var suites = ProjectTestSuites.Find(root, Installed);
+        Assert.Equal(2, suites.Count);
+        Assert.Equal(["-m", "unittest", "discover", "-s", "pkg/tests", "-p", "test*.py", "-t", "."], suites[0].Spec.Args);
+        Assert.Equal(["-m", "unittest", "discover", "-s", "tool", "-p", "test*.py"], suites[1].Spec.Args);
+
+        Write("tests/test_b.py", "def test_b():\n    assert True\n");
+        Assert.Equal(["python -m pytest"], Labels());
+        // The project's own settings say what to run.
+        Write("pyproject.toml", "[tool.pytest.ini_options]\ntestpaths = ['tests']\n");
+        Assert.Equal(["-m", "pytest", "-q", "-p", "no:cacheprovider"], Assert.Single(ProjectTestSuites.Find(root, Installed)).Spec.Args);
+        // The project's own environment comes first.
+        var own = OperatingSystem.IsWindows() ? ".venv/Scripts/python.exe" : ".venv/bin/python";
+        Write(own);
+        Assert.Equal(Path.GetFullPath(Path.Combine(root, own)), Path.GetFullPath(Assert.Single(ProjectTestSuites.Find(root, Installed)).Spec.Command));
+    }
+
+    [Fact]
+    public async Task All_suites_run_and_one_that_fails_makes_the_run_fail()
+    {
+        Write("test/a.test.js");
+        Write("a.tests/A.Tests.csproj", TestProject);
+        Write("tests/test_a.py", "import pytest\n");
+        var good = await Run(_ => (0, "ok"));
+        Assert.Equal("node --test + dotnet test a.tests/A.Tests.csproj + python -m pytest", good!.Label);
+        Assert.Equal(0, good.ExitCode);
+        Assert.Equal(3, good.Runs.Count);
+        Assert.False(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.NormalizeCheckResult(good)));
+
+        var bad = await Run(args => args.StartsWith("test ", StringComparison.Ordinal) ? (1, "Expected 4, got 5") : (0, "ok"));
+        Assert.Equal(1, bad!.ExitCode);
+        Assert.Contains("== dotnet test a.tests/A.Tests.csproj: exit 1\nExpected 4, got 5", bad.Output);
+        var outcomes = CheckOutcomes.NormalizeCheckResult(bad);
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(outcomes));
+        Assert.Equal(["passed", "failed", "passed"], outcomes["commands"]!.AsArray().Select(command => command!["outcome"]!.GetValue<string>()));
+    }
+
+    [Theory]
+    [InlineData(2, "E   ModuleNotFoundError: No module named 'torch'", true)]
+    [InlineData(1, "/usr/bin/python3: No module named pytest", true)]
+    [InlineData(5, "no tests ran in 0.01s", true)]
+    [InlineData(2, "E   ModuleNotFoundError: No module named 'game'", false)]
+    [InlineData(1, "FAILED tests/test_a.py::test_x\nNo module named 'torch'", false)]
+    [InlineData(1, "FAILED tests/test_a.py::test_x - assert 1 == 2", false)]
+    public async Task A_suite_whose_tools_are_missing_here_counts_neither_as_passed_nor_as_failed(int exit, string output, bool skipped)
+    {
+        Write("test/a.test.js");
+        Write("game/core.py");
+        Write("tests/test_a.py", "import pytest\n");
+        var result = await Run(args => args.Contains("pytest", StringComparison.Ordinal) ? (exit, output) : (0, "ok"));
+        Assert.Equal(skipped ? 0 : exit, result!.ExitCode);
+        Assert.Equal(skipped ? 1 : 0, result.NotRun.Count);
+        Assert.Equal(skipped, result.Output.Contains("Not run on this computer", StringComparison.Ordinal));
+        if (!skipped) return;
+        // The lead judges work of which a suite could not run.
+        var checks = new JsonObject { ["label"] = "node --test", ["exitCode"] = 0, ["timedOut"] = false, ["output"] = "ok" };
+        var results = new JsonArray { new JsonObject { ["status"] = "COMPLETE" }, new JsonObject { ["status"] = "COMPLETE" } };
+        Assert.True(Autonomy.CleanFinish(results, checks));
+        checks["notRun"] = new JsonArray(result.NotRun.Select(text => (JsonNode)text).ToArray());
+        Assert.False(Autonomy.CleanFinish(results, checks));
+        // Alone, it is as if the project had no tests that Planwharf can run.
+        File.Delete(Path.Combine(root, "test", "a.test.js"));
+        Assert.Null(await Run(_ => (exit, output)));
+    }
+
+    [Theory]
+    [InlineData("error NETSDK1045: The current .NET SDK does not support targeting .NET 11.0", true)]
+    [InlineData("error CS1002: ; expected", false)]
+    public async Task A_missing_SDK_is_not_a_failure_and_a_build_error_is(string output, bool skipped)
+    {
+        Write("a.tests/A.Tests.csproj", TestProject);
+        var result = await Run(_ => (1, output));
+        if (skipped) Assert.Null(result);
+        else Assert.Equal(1, result!.ExitCode);
+    }
+}

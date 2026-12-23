@@ -270,6 +270,8 @@ public class LogsEndToEndTests
         {
             MonitorIntervalMs = 0,
             RefreshModelsOverride = false,
+            // The programs installed on this computer are not asked: a slow one made this test fail there.
+            ReadAccount = _ => Task.FromResult<ProviderAccounts.AccountMetadata?>(null),
             DiscoverModels = _ => Task.FromResult(new JsonObject { ["ok"] = true, ["models"] = new JsonArray() })
         };
         await conn.StartAsync("0.0.0-e2e", TimeSpan.FromSeconds(10));

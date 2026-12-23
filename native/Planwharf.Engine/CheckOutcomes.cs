@@ -511,13 +511,31 @@ public static class CheckOutcomes
             ["exitCode"] = check.ExitCode,
             ["timedOut"] = check.TimedOut,
             ["seconds"] = check.Seconds,
-            ["output"] = check.Output
+            ["output"] = check.Output,
+            ["runs"] = RunsJson(check.Runs)
         });
+
+    /// <summary>The suites of a run that had more than one, each as its own check; null for a single run.</summary>
+    public static JsonArray? RunsJson(IReadOnlyList<ProjectChecks.CheckResult> runs) => runs.Count == 0 ? null
+        : new JsonArray(runs.Select(run => (JsonNode)new JsonObject
+        {
+            ["label"] = run.Label, ["exitCode"] = run.ExitCode, ["timedOut"] = run.TimedOut, ["seconds"] = run.Seconds, ["output"] = run.Output
+        }).ToArray());
 
     /// <summary>
     /// Normalizes a check-run JsonObject (label/command, exitCode, timedOut, output) into a CheckOutcomes aggregate.
     /// </summary>
-    public static JsonObject NormalizeCheckResult(JsonObject check)
+    public static JsonObject NormalizeCheckResult(JsonObject check) => Aggregate(
+        (check["runs"] as JsonArray)?.OfType<JsonObject>().ToList() is { Count: > 0 } runs
+            ? runs.Select(run =>
+            {
+                var one = (JsonObject)run.DeepClone();
+                if (one["attemptId"] is null) one["attemptId"] = check["attemptId"]?.DeepClone();
+                return OwnRunEvidence(one);
+            }).ToList()
+            : [OwnRunEvidence(check)]);
+
+    static JsonObject OwnRunEvidence(JsonObject check)
     {
         var command = Text(check["command"]) ?? Text(check["label"]);
         if (string.IsNullOrWhiteSpace(command)) command = "project check";
@@ -541,7 +559,7 @@ public static class CheckOutcomes
         if (Text(check["output"]) is { Length: > 0 } output) raw["output"] = output;
         if (Text(check["status"]) is { Length: > 0 } status) raw["status"] = status;
         if (Text(check["state"]) is { Length: > 0 } state) raw["state"] = state;
-        return Aggregate([raw]);
+        return raw;
     }
 
     /// <summary>

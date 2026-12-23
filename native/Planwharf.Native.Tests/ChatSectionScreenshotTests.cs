@@ -88,6 +88,9 @@ public sealed class ChatSectionScreenshotTests
 
             var frame = window.CaptureRenderedFrame();
             Assert.NotNull(frame);
+            // The pictures in docs change only when asked: a test run must not leave changed files in the project.
+            if (Environment.GetEnvironmentVariable("PLANWHARF_CAPTURE_DOCS") != "1") directory = Path.Combine(AppContext.BaseDirectory, "docs-shots");
+            Directory.CreateDirectory(directory);
             var output = Path.Combine(directory, card.Name + "-after.png");
             frame!.Save(output);
             Assert.True(new FileInfo(output).Length > 10_000, output);
