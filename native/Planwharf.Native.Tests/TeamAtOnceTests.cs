@@ -16,7 +16,7 @@ public sealed class TeamAtOnceTests
     // An engine whose saves wait until the test lets them go.
     sealed class SlowEngine(JsonNode state) : IEngineConnection
     {
-        public readonly List<string> Saves = [];
+        public readonly List<string> Saves = [], Switches = [];
         public readonly Queue<TaskCompletionSource<EngineReply>> Waiting = new();
         public JsonNode State = state;
         public string Local = "off";
@@ -24,6 +24,7 @@ public sealed class TeamAtOnceTests
         public Task StartAsync(string version, TimeSpan timeout, CancellationToken ct = default) => Task.CompletedTask;
         public Task<EngineReply> SendAsync(string method, string path, string? body, CancellationToken ct = default)
         {
+            if (path == "/api/local-models" && method == "POST") { Switches.Add(body!); Local = "on"; Model(State, "m1")["available"] = true; }
             if (path == "/api/local-models") return Task.FromResult(new EngineReply(200, "{\"state\":\"" + Local + "\"}"));
             if (path == "/api/models/refresh") { Looks++; return Task.FromResult(new EngineReply(200, State.ToJsonString())); }
             if (path.StartsWith("/api/orchestrator?", StringComparison.Ordinal)) return Task.FromResult(new EngineReply(200, State.ToJsonString()));
@@ -115,6 +116,34 @@ public sealed class TeamAtOnceTests
             engine.Waiting.Dequeue().SetResult(new EngineReply(400, """{"error":"Refused for the test."}"""));
             await Settle();
             Assert.False(Chip(window, "Verify").IsChecked);
+        }
+        finally { window.Close(); }
+    }
+
+    // Owner, 23 December 2026: with a green dot and "not available now", a model that was only turned off looked on.
+    [AvaloniaFact]
+    public async Task A_local_model_that_is_off_says_so_and_is_turned_on_from_its_card()
+    {
+        var state = State();
+        Model(state, "m1")["available"] = false;
+        Model(state, "m1")["unavailableReason"] = "The local models do not answer.";
+        var engine = new SlowEngine(state);
+        var window = await Open(engine);
+        List<string> Card() => window.GetLogicalDescendants().OfType<TextBlock>().First(block => block.Text == "First model")
+            .GetLogicalAncestors().OfType<StackPanel>().First(up => up.GetLogicalDescendants().OfType<ToggleButton>().Any())
+            .GetLogicalDescendants().OfType<TextBlock>().Select(block => block.Text ?? "").ToList();
+        try
+        {
+            Assert.Contains(Card(), text => text.EndsWith("Off", StringComparison.Ordinal));
+            Assert.DoesNotContain(Card(), text => text.Contains("not available now"));
+            var name = window.GetLogicalDescendants().OfType<TextBlock>().First(block => block.Text == "First model");
+            var button = name.GetLogicalAncestors().OfType<StackPanel>().First(up => up.GetLogicalDescendants().OfType<ToggleButton>().Any())
+                .GetLogicalDescendants().OfType<Button>().First(item => item is not ToggleButton && item.GetLogicalDescendants().OfType<TextBlock>().Any(block => block.Text == "Turn on"));
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Settle();
+            Assert.Contains("true", Assert.Single(engine.Switches));
+            Assert.DoesNotContain("Turn on", Card());
+            Assert.Contains(Card(), text => text.EndsWith("on this computer, no quota", StringComparison.Ordinal));
         }
         finally { window.Close(); }
     }

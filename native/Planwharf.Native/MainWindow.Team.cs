@@ -356,7 +356,10 @@ public sealed partial class MainWindow
     {
         var isLocal = model.ProviderId == LocalModels.ProviderId;
         var project = projectId!;
-        var status = model.Available && isLocal ? Strings.T("on this computer, no quota") : !model.Available ? Strings.T("not available now") + (model.UnavailableReason != null ? ": " + model.UnavailableReason[..Math.Min(140, model.UnavailableReason.Length)] : "") + (model.RetrySoon ? Strings.T(" (tried again in a few minutes)") : "")
+        // Turned off is not a fault: the card says so in grey, with the button that turns it on (owner, 23 December 2026).
+        var starting = isLocal && (localState == LocalServer.Starting || (localSwitching && localState != LocalServer.On));
+        var off = isLocal && !starting && localState == LocalServer.Off;
+        var status = starting ? Strings.T("Starting…") : off ? Strings.T("Off") : model.Available && isLocal ? Strings.T("on this computer, no quota") : !model.Available ? Strings.T("not available now") + (model.UnavailableReason != null ? ": " + model.UnavailableReason[..Math.Min(140, model.UnavailableReason.Length)] : "") + (model.RetrySoon ? Strings.T(" (tried again in a few minutes)") : "")
             : model.FiveHourLeft != null || model.WeeklyLeft != null
                 ? string.Join(" · ", new[] { model.FiveHourLeft is { } f ? Strings.Format("5h {0}%", f) : "", model.WeeklyLeft is { } w ? Strings.Format("week {0}%", w) : "" }.Where(part => part.Length > 0)) + Strings.T(" left") + (model.LowQuota ? Strings.T(" \u00B7 under its limit") : "")
             : model.QuotaLeft is { } left ? Strings.Format("{0}% quota left", left) + (model.LowQuota ? Strings.T(" \u00B7 under its limit") : "") : Strings.T("quota not reported");
@@ -385,10 +388,10 @@ public sealed partial class MainWindow
         }
         // A long name wraps in its card (owner, 22 December 2026), and the badge follows it.
         var name = new WrapPanel { Children = { new TextBlock { Text = model.Label, Foreground = Palette.Text, FontWeight = FontWeight.SemiBold, FontSize = 15, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center } } };
-        var named = new DockPanel { Children = { Look.Dot(Look.ProviderColour(model.ProviderId.Length > 0 ? model.ProviderId : model.Provider)), name } };
+        var named = new DockPanel { Children = { Look.Dot(isLocal && (off || starting || !model.Available) ? Palette.Muted : Look.ProviderColour(model.ProviderId.Length > 0 ? model.ProviderId : model.Provider)), name } };
         if (model.Lead || model.Id == leadId) name.Children.Add(Look.Badge(Strings.T("Lead"), Palette.Lead, Palette.LeadSoft).With(b => b.Margin = new Thickness(8, 0, 0, 0)));
         var info = new StackPanel { Spacing = 2, Children = { named,
-            new TextBlock { Text = string.Join(" · ", new[] { model.Provider, status }.Where(part => part.Length > 0)), Foreground = model.Available ? Palette.Muted : Palette.Warn, FontSize = 14, TextWrapping = TextWrapping.Wrap } } };
+            new TextBlock { Text = string.Join(" · ", new[] { model.Provider, status }.Where(part => part.Length > 0)), Foreground = model.Available || off ? Palette.Muted : Palette.Warn, FontSize = 14, TextWrapping = TextWrapping.Wrap } } };
         // One bar per quota window, so 5 hours and the week read apart (owner, 15 December 2026).
         if (!model.Bench && (model.FiveHourLeft != null || model.WeeklyLeft != null))
         {
@@ -405,6 +408,13 @@ public sealed partial class MainWindow
         }
         else if (model.QuotaLeft is { } quota && !model.Bench) info.Children.Add(Look.Bar(quota, model.LowQuota));
         var card = new StackPanel { Spacing = 8, Children = { info, chips } };
+        if (off && !model.Bench)
+        {
+            var turnOn = Look.Button(Strings.T("Turn on"), "power", Look.Kind.Primary);
+            turnOn.HorizontalAlignment = HorizontalAlignment.Left;
+            turnOn.Click += async (_, _) => await SwitchLocalAsync(true, connected: true);
+            card.Children.Insert(1, turnOn);
+        }
         var toolsProject = projectId!;
         var tools = ModelToolsEditor.Create(ModelToolsView.Read(snapshot, toolsProject, model.Id),
             chosen => TeamDoAsync(() => api!.SetToolsAsync(toolsProject, chosen, model.Id), Strings.Format("Tools for {0} saved.", model.Label)));
