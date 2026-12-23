@@ -52,6 +52,23 @@ public static class ActivitySessions
         }
     }
 
+    static readonly Lock ReadGate = new();
+    static readonly Dictionary<(string Kind, string Context, string Tail), JsonNode> Read = [];
+
+    static T ReadOnce<T>(string kind, string tail, JsonObject context, Func<T> read) where T : JsonNode
+    {
+        var key = (kind, context.ToJsonString(), tail);
+        lock (ReadGate)
+            if (Read.TryGetValue(key, out var known)) return (T)known.DeepClone();
+        var found = read();
+        lock (ReadGate)
+        {
+            if (Read.Count >= 200) Read.Clear();
+            Read[key] = found.DeepClone();
+        }
+        return found;
+    }
+
     public static JsonObject? AssignmentSession(JsonObject options)
     {
         var projectId = options["projectId"].Str();
@@ -135,7 +152,10 @@ public static class ActivitySessions
             ["model"] = model ?? ""
         };
 
-        var allEvents = Activity.ActivityEventsList(tail, eventsCtx);
+        // The log of a finished step does not change: it was read again for every step at every reading of the work.
+        var finished = historical || part["observedAlive"].Bool() != true;
+        var allEvents = finished ? ReadOnce("events", tail, eventsCtx, () => new JsonArray(Activity.ActivityEventsList(tail, eventsCtx).Select(e => (JsonNode)e.DeepClone()).ToArray()))
+            .OfType<JsonObject>().Select(e => (JsonObject)e.DeepClone()).ToList() : Activity.ActivityEventsList(tail, eventsCtx);
         var events = allEvents.Count > EventLimit ? allEvents.Skip(allEvents.Count - EventLimit).ToList() : allEvents.ToList();
 
         bool alive = !historical && part["observedAlive"].Bool() == true;
@@ -164,11 +184,12 @@ public static class ActivitySessions
 
         var idComposite = $"{Uri.EscapeDataString(projectId)}:{Uri.EscapeDataString(megaTaskId ?? "legacy")}:{Uri.EscapeDataString(attemptId ?? "unrecorded-" + index)}";
 
-        var technicalEv = ActivityEvidence.TechnicalEvidence(tail, new JsonObject
+        var technicalCtx = new JsonObject
         {
             ["provider"] = provider ?? "unknown",
             ["adapter"] = adapter ?? "unknown"
-        });
+        };
+        var technicalEv = finished ? ReadOnce("evidence", tail, technicalCtx, () => ActivityEvidence.TechnicalEvidence(tail, technicalCtx)) : ActivityEvidence.TechnicalEvidence(tail, technicalCtx);
 
         var latestConfirmed = events.LastOrDefault(e => e["provenance"].Str() == "observed");
         var reportedOutcomes = events.Where(e => e["provenance"].Str() == "reported" &&

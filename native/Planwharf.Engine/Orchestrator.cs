@@ -1141,7 +1141,7 @@ public sealed partial class Orchestrator
     public async Task<OrchestratorStateSnapshot> TickAsync(string? projectId = null, CancellationToken cancellationToken = default)
         => EnrichSnapshot(await _state.TickAsync(projectId, cancellationToken).ConfigureAwait(false));
 
-    public JsonObject AiUsage() => AiUsageView(global::Planwharf.Engine.StepOutcomes.OutcomesSummary(StepOutcomes()));
+    public JsonObject AiUsage() => AiUsageView(global::Planwharf.Engine.StepOutcomes.SavedSummary(_dir));
 
     OrchestratorStateSnapshot EnrichSnapshot(OrchestratorStateSnapshot snapshot)
         => WithTeamState(() => EnrichSnapshotCore(snapshot));
@@ -1150,6 +1150,8 @@ public sealed partial class Orchestrator
     {
         // A project's data filter does not enter its team scope. Only WithTeam does, as in Node.
         var scope = CurrentProjectId;
+        // Where a slow reading spends the time in which everything else waits, for the diary.
+        var clock = System.Diagnostics.Stopwatch.StartNew();
         return WithTeam(scope, () =>
         {
             var plansLive = _plansLive;
@@ -1232,8 +1234,12 @@ public sealed partial class Orchestrator
                 .Select(item => Text(item["id"]))
                 .ToArray();
 
-            var stepOutcomesSummary = global::Planwharf.Engine.StepOutcomes.OutcomesSummary(StepOutcomes());
+            var teamRead = clock.ElapsedMilliseconds;
+            var stepOutcomesSummary = global::Planwharf.Engine.StepOutcomes.SavedSummary(_dir);
+            var stepsRead = clock.ElapsedMilliseconds;
             var aiUsage = AiUsageView(stepOutcomesSummary);
+            if (clock.ElapsedMilliseconds > 500)
+                Diary.Log($"slow team: models {teamRead} ms, past steps {stepsRead - teamRead} ms, AI usage {clock.ElapsedMilliseconds - stepsRead} ms");
 
             return snapshot with
             {

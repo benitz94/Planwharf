@@ -148,6 +148,42 @@ public static class ActivityEvidence
             }
         }
 
+        return Settling(order, checks);
+    }
+
+    /// <summary>
+    /// The same for an Antigravity worker, whose finished commands start their output with "Command exited with code N.".
+    /// What it reads and writes after a check pushes that check out of the bounded tail: checks the verifier had really
+    /// run read as "reported only", and finished work stopped (owner's attempt-288, 23 December 2026).
+    /// </summary>
+    public static JsonObject AntigravityCheckEvidence(string? log, IEnumerable<string> checks)
+    {
+        var order = new List<JsonObject>();
+        foreach (var line in (log ?? "").Split('\n'))
+        {
+            if (!line.Contains("Command exited with code ", StringComparison.Ordinal)) continue;
+            JsonObject? step;
+            try { step = (JsonNode.Parse(line) as JsonObject)?["step_update"] as JsonObject; }
+            catch (JsonException) { continue; }
+            var info = step?["tool_info"] as JsonObject;
+            var parameters = info?["parameters"] as JsonObject;
+            if (TryString(step?["state"]) != "DONE" || (TryString(step!["tool_name"]) ?? TryString(info?["name"])) != "run_command"
+                || (TryString(parameters?["CommandLine"]) ?? TryString(parameters?["command"])) is not { } command || TryString(info?["output"]) is not { } output) continue;
+            var exit = AntigravityExit.Match(output);
+            if (!exit.Success || !int.TryParse(exit.Groups[1].Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var code)) continue;
+            var safe = Redact(output);
+            order.Add(new JsonObject
+            {
+                ["protocol"] = "antigravity-step", ["provenance"] = "observed", ["tool"] = "run_command", ["command"] = command,
+                ["exitCode"] = code, ["output"] = safe.Length > 1000 ? safe[^1000..] : safe
+            });
+        }
+        return Settling(order, checks);
+    }
+
+    // For each check the worker names, the last command that really ran it.
+    static JsonObject Settling(List<JsonObject> order, IEnumerable<string> checks)
+    {
         var entries = new JsonArray();
         foreach (var check in checks.Distinct(StringComparer.Ordinal))
         {
