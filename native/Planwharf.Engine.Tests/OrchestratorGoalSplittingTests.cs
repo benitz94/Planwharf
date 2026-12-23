@@ -116,6 +116,8 @@ public sealed class OrchestratorGoalSplittingTests
         // The exit code of Planwharf's own test run; null: the folder has no tests.
         public int? OwnRun;
         public int OwnRuns;
+        // A second suite of the same run, with its exit code.
+        public int? SecondSuite;
         // 74d: when set, the engine's own command runner answers gh (as CSharpEngineConnection wires it).
         public Func<string, IReadOnlyList<string>, JsonObject?, Task<JsonObject>>? RunCommand;
 
@@ -175,7 +177,11 @@ public sealed class OrchestratorGoalSplittingTests
             {
                 if (OwnRun is null) return Task.FromResult<JsonObject?>(null);
                 OwnRuns++;
-                return Task.FromResult<JsonObject?>(new JsonObject { ["label"] = "npm test", ["exitCode"] = OwnRun, ["timedOut"] = false, ["seconds"] = 1, ["output"] = "170 pass" });
+                JsonObject Suite(string label, int? exit) => new() { ["label"] = label, ["exitCode"] = exit, ["timedOut"] = false, ["seconds"] = 1, ["output"] = "170 pass" };
+                if (SecondSuite is null) return Task.FromResult<JsonObject?>(Suite("npm test", OwnRun));
+                var both = Suite("npm test + python -m pytest", OwnRun == 0 ? SecondSuite : OwnRun);
+                both["runs"] = new JsonArray(Suite("npm test", OwnRun), Suite("python -m pytest", SecondSuite));
+                return Task.FromResult<JsonObject?>(both);
             },
             RunCommand = RunCommand is null ? null : (command, args, options) => RunCommand(command, args, options),
             SpawnWorker = info => { Spawned.Add(info); return new JsonObject { ["pid"] = 4000 + Spawned.Count }; },
@@ -2086,9 +2092,13 @@ public sealed class OrchestratorGoalSplittingTests
     [InlineData(0, false)]
     [InlineData(1, false)]
     [InlineData(0, true)]
-    public async Task Planwharfs_own_test_run_decides_for_a_part_whose_checks_are_only_reported(int exitCode, bool stoppedBefore)
+    [InlineData(0, false, 0)]
+    [InlineData(0, false, 1)]
+    public async Task Planwharfs_own_test_run_decides_for_a_part_whose_checks_are_only_reported(int exitCode, bool stoppedBefore, int? second = null)
     {
         using var f = new Fixture(canSplit: true);
+        f.SecondSuite = second;
+        var passed = exitCode == 0 && (second ?? 0) == 0;
         await SplitByApprovalAsync(f);
         await f.EnableAutonomyAsync();
         f.Git.Head = "bbbbbbb2222222222222222222222222222222bb";
@@ -2114,8 +2124,9 @@ public sealed class OrchestratorGoalSplittingTests
         await f.Root.GoalSplitTickAsync();
 
         Assert.Equal(1, f.OwnRuns);
-        Assert.Equal(exitCode == 0 ? "built" : "proposed", Text(f.Split()?["stage"]));
-        Assert.Equal(exitCode == 0 ? "" : "CHECKS_UNMET", Text(f.Split()?["pauseReason"]));
+        Assert.Equal(passed ? "built" : "proposed", Text(f.Split()?["stage"]));
+        Assert.Equal(passed ? "" : "CHECKS_UNMET", Text(f.Split()?["pauseReason"]));
+        if (second is not null) Assert.Equal(1, f.Notes("Planwharf ran python -m pytest: " + (second == 0 ? "passed" : "failed, exit 1")));
         Assert.Equal(1, f.Notes("Planwharf ran npm test: " + (exitCode == 0 ? "passed" : "failed, exit 1")));
     }
 

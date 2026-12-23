@@ -192,7 +192,7 @@ public static class Autonomy
     public static List<string> ChecksText(JsonObject? checks, bool isNullChecks = false)
     {
         if (checks is null && !isNullChecks) return new List<string>();
-        if (checks is null) return new List<string> { "Planwharf found no recognised test entry point (package.json test script or test files) in the project folder." };
+        if (checks is null) return new List<string> { "Planwharf found no recognised test entry point (JavaScript, C# or Python) in the project folder that this computer can run." };
 
         var timedOut = Truthy(checks, "timedOut");
         var hasExit = checks.TryGetPropertyValue("exitCode", out var exitNode);
@@ -220,6 +220,8 @@ public static class Autonomy
         if (results is null || results.Count < 2 || checks is null) return false;
         var exitIsZero = checks.TryGetPropertyValue("exitCode", out var exitNode) && exitNode is JsonValue exitValue && exitValue.GetValueKind() == JsonValueKind.Number && Number(exitValue) == 0;
         if (Truthy(checks, "timedOut") || !exitIsZero) return false;
+        // A suite that could not run here: the lead judges it.
+        if (checks["notRun"] is JsonArray { Count: > 0 }) return false;
         if (CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.NormalizeCheckResult(checks))) return false;
         if (checks["checkOutcomes"] is JsonObject checksOutcomes && CheckOutcomes.HasUnmetRequiredChecks(checksOutcomes)) return false;
         if (CheckOutcomes.HasUnmetRequiredChecks(checkOutcomes)) return false;

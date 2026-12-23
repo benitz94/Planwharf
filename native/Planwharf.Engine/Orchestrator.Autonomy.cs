@@ -302,6 +302,7 @@ public sealed partial class Orchestrator
             JsonObject? checks = null;
             if (folder is not null)
             {
+                if (_options.RunChecks is not null || ProjectChecks.HasTests(folder)) Note(projectId, RunsTestsNow);
                 try { checks = await AutonomyRunChecksAsync(folder, cancellationToken).ConfigureAwait(false); } catch { checks = null; }
                 if (checks is not null) NoteOwnRun(projectId, evalMegaId, checks);
             }
@@ -1241,8 +1242,34 @@ public sealed partial class Orchestrator
         }
     }
 
+    const string RunsTestsNow = "Planwharf runs the project's tests now. This can take some minutes.";
+
     // Says how Planwharf's own run went and, when it passed, keeps it with the finished work.
     void NoteOwnRun(string projectId, string megaTaskId, JsonObject checks)
+    {
+        var suites = (checks["runs"] as JsonArray)?.OfType<JsonObject>().ToList() ?? [];
+        var passed = suites.Count > 0
+            ? suites.Count(suite => NoteOneRun(projectId, suite, CheckOutcomes.NormalizeCheckResult(suite))) == suites.Count
+            : NoteOneRun(projectId, checks, checks["checkOutcomes"] as JsonObject);
+        foreach (var skipped in (checks["notRun"] as JsonArray ?? []).Select(Text)) Note(projectId, $"Planwharf could not run {skipped}.");
+        var mega = (Store["execution"]?["megaTasks"] as JsonArray ?? []).OfType<JsonObject>()
+            .FirstOrDefault(candidate => Text(candidate["id"]) == megaTaskId && Text(candidate["projectId"]) == projectId);
+        if (mega is null) return;
+        if (passed)
+        {
+            JsonObject Kept(JsonObject run) => new() { ["label"] = Text(run["label"]), ["exitCode"] = 0, ["timedOut"] = false };
+            var own = Kept(checks);
+            own["at"] = _now();
+            own["attemptId"] = "autonomy-eval:" + megaTaskId;
+            if (suites.Count > 0) own["runs"] = new JsonArray(suites.Select(suite => (JsonNode)Kept(suite)).ToArray());
+            mega[CheckOutcomes.OwnRun] = own;
+        }
+        else mega.Remove(CheckOutcomes.OwnRun);
+        Persist();
+    }
+
+    // True when it passed.
+    bool NoteOneRun(string projectId, JsonObject checks, JsonObject? checksOutcomes)
     {
         var label = Text(checks["label"]);
         var timedOut = Truthy(checks["timedOut"]);
@@ -1250,7 +1277,6 @@ public sealed partial class Orchestrator
         var seconds = Text(checks["seconds"]) is { Length: > 0 } secText
             ? secText
             : AutonomyNum(checks["seconds"])?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "0";
-        var checksOutcomes = checks["checkOutcomes"] as JsonObject;
         var outcomeState = CheckOutcomes.CanonicalState(Text(checksOutcomes?["outcome"]));
         var verdict = timedOut || outcomeState == CheckOutcomes.TimedOut
             ? "timed out"
@@ -1266,12 +1292,7 @@ public sealed partial class Orchestrator
                                 ? "did not run"
                                 : "failed";
         Note(projectId, $"Planwharf ran {label}: {verdict} in {seconds} s.");
-        var mega = (Store["execution"]?["megaTasks"] as JsonArray ?? []).OfType<JsonObject>()
-            .FirstOrDefault(candidate => Text(candidate["id"]) == megaTaskId && Text(candidate["projectId"]) == projectId);
-        if (mega is null) return;
-        if (verdict == "passed") mega[CheckOutcomes.OwnRun] = new JsonObject { ["label"] = label, ["exitCode"] = 0, ["timedOut"] = false, ["at"] = _now(), ["attemptId"] = "autonomy-eval:" + megaTaskId };
-        else mega.Remove(CheckOutcomes.OwnRun);
-        Persist();
+        return verdict == "passed";
     }
 
     // Run checks in the project folder using the injected delegate when supplied, or ProjectChecks.RunChecks.
@@ -1299,6 +1320,8 @@ public sealed partial class Orchestrator
             ["timedOut"] = result.TimedOut,
             ["seconds"] = result.Seconds,
             ["output"] = result.Output,
+            ["runs"] = CheckOutcomes.RunsJson(result.Runs),
+            ["notRun"] = result.NotRun.Count == 0 ? null : new JsonArray(result.NotRun.Select(text => (JsonNode)text).ToArray()),
             ["checkOutcomes"] = CheckOutcomes.NormalizeCheckResult(result)
         };
     }

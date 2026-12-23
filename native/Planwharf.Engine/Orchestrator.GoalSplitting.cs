@@ -838,7 +838,7 @@ public sealed partial class Orchestrator
     bool OwnTestsDue(string projectId, JsonObject mega) =>
         !Truthy(mega["ownRunTried"]) && Text(mega["status"]) == "COMPLETE" && Text(GoalSplitRecord(projectId)?["replacementMegaTaskId"]) == Text(mega["id"])
         && ProjectWorkspace.LinkedWorkspace(Text(GoalSplitRecord(projectId)?["folder"])) is { } folder
-        && (_options.RunChecks is not null || ProjectChecks.TestCommand(folder) is not null)
+        && (_options.RunChecks is not null || ProjectChecks.HasTests(folder))
         && CheckOutcomes.HasUnmetRequiredChecks(PaintMegaCheckOutcomes(mega));
 
     // A part is not evaluated by the lead, so its unconfirmed checks stopped it at once (owner's AI_COMPANION_3D,
@@ -851,6 +851,7 @@ public sealed partial class Orchestrator
         if (mega is null || !OwnTestsDue(projectId, mega)) return;
         mega["ownRunTried"] = true;
         JsonObject? checks;
+        Note(projectId, RunsTestsNow);
         try { checks = await AutonomyRunChecksAsync(Text(GoalSplitRecord(projectId)!["folder"]), cancellationToken).ConfigureAwait(false); }
         catch (OperationCanceledException) { mega.Remove("ownRunTried"); throw; }
         catch { checks = null; }

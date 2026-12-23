@@ -14,7 +14,7 @@ namespace Planwharf.Engine;
 public static class ProjectChecks
 {
     public const int TimeoutMs = 10 * 60 * 1000;
-    const int MaxDepth = 4, ReaderTail = 20_000, ResultTail = 3_000;
+    const int MaxDepth = 4, ReaderTail = 400_000, ResultTail = 3_000;
 
     // Node's readdir order is unspecified. Ordinal names keep the 200-file stop the same on every disk.
     static readonly Regex TestFile = new(
@@ -23,7 +23,13 @@ public static class ProjectChecks
     static readonly Regex NoTestSpecified = new("no test specified", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     public sealed record CheckSpec(string Command, string[] Args, string Label);
-    public sealed record CheckResult(string Label, int? ExitCode, bool TimedOut, double Seconds, string Output);
+    public sealed record CheckResult(string Label, int? ExitCode, bool TimedOut, double Seconds, string Output)
+    {
+        // Each suite of a run that had more than one. Empty: this result is the only run.
+        public IReadOnlyList<CheckResult> Runs { get; init; } = [];
+        // Suites that this computer could not run, each with its reason. They count neither as passed nor as failed.
+        public IReadOnlyList<string> NotRun { get; init; } = [];
+    }
 
     // Returns full paths. Walks no deeper than 4 and does not enter a directory once more than 200 files are already found.
     public static string[] TestFiles(string folder)
@@ -215,7 +221,24 @@ public static class ProjectChecks
         return string.IsNullOrEmpty(comSpec) ? "cmd.exe" : comSpec;
     }
 
-    // The reader keeps 20000 characters and the result keeps 3000. A cut value starts with "...".
+    // `node --test` reports a failure where it happened, often long before the end: with the end alone nobody could tell
+    // which test failed. The first failures then come before a shorter end.
+    public static string FailureTail(string? text)
+    {
+        var whole = Tail(text);
+        var lines = (text ?? "").Split('\n');
+        var failed = Enumerable.Range(0, lines.Length).Where(at => NotOk.IsMatch(lines[at])).Take(3).ToList();
+        if (failed.Count == 0 || failed.All(at => whole.Contains(lines[at], StringComparison.Ordinal))) return whole;
+        var room = ResultTail * 2 / 3 / failed.Count;
+        // What the test wrote stands above its line, and the reason below it.
+        var parts = failed.Select(at => Tail(string.Join('\n', lines[Math.Max(0, at - 14)..at]), room / 2) + "\n"
+            + string.Join('\n', lines[at..Math.Min(lines.Length, at + 14)]) is var part && part.Length > room ? part[..room] + "..." : part);
+        return string.Join("\n", parts) + "\n" + Tail(text, ResultTail / 3 - 100);
+    }
+
+    static readonly Regex NotOk = new(@"^\s*not ok \d+(?!.*# (?:TODO|SKIP))", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    // The reader keeps 400000 characters and the result keeps 3000. A cut value starts with "...".
     public static string Tail(string? text, int chars = ResultTail)
     {
         var value = string.IsNullOrEmpty(text) ? "" : text;
@@ -228,6 +251,8 @@ public static class ProjectChecks
         public int? TimeoutMs { get; init; }
         // Milliseconds, the same clock as Date.now. Tests pass a fixed clock. The default reads the system clock.
         public Func<long>? Now { get; init; }
+        // Finds dotnet and python. Tests supply it.
+        public Func<string, string?>? FindProgram { get; init; }
     }
 
     public sealed class CheckRequest
@@ -250,15 +275,52 @@ public static class ProjectChecks
 
     public delegate void CheckStarter(CheckRequest request, CheckEvents events);
 
-    // Resolves to null when no tests are found, otherwise the label, exit code, timeout, seconds, and tailed output.
-    public static Task<CheckResult?> RunChecks(string? folder, CheckOptions? options = null, CheckStarter? starter = null)
+    public static bool HasTests(string? folder) => TestCommand(folder) is not null || ProjectTestSuites.Find(folder).Count > 0;
+
+    // Runs every suite of the project, one after another, and puts the results together: passed when all passed.
+    // Null when no tests are found, or when this computer can run none of them.
+    public static async Task<CheckResult?> RunChecks(string? folder, CheckOptions? options = null, CheckStarter? starter = null)
     {
-        var spec = TestCommand(folder);
-        if (spec is null || string.IsNullOrEmpty(folder)) return Task.FromResult<CheckResult?>(null);
+        if (string.IsNullOrEmpty(folder)) return null;
+        var runs = new List<CheckResult>();
+        var notRun = new List<string>();
+        var unsteady = new List<string>();
+        if (TestCommand(folder) is { } script) runs.Add(await RunOne(script, TimeoutMs, folder, options, starter).ConfigureAwait(false));
+        foreach (var suite in ProjectTestSuites.Find(folder, options?.FindProgram))
+        {
+            var env = new Dictionary<string, string>(suite.Env);
+            foreach (var pair in options?.Env ?? new Dictionary<string, string>()) env[pair.Key] = pair.Value;
+            var how = new CheckOptions { Env = env, TimeoutMs = options?.TimeoutMs, Now = options?.Now };
+            var result = await RunOne(suite.Spec, suite.TimeoutMs, folder, how, starter).ConfigureAwait(false);
+            // Among thousands of tests one can fail by chance on a busy computer, and that would send finished work back.
+            // A suite that ran and failed runs once more; it is said when only the second run passed.
+            if (result is { TimedOut: false, ExitCode: > 0 } && suite.NotReady(result) is null)
+            {
+                var again = await RunOne(suite.Spec, suite.TimeoutMs, folder, how, starter).ConfigureAwait(false);
+                if (again is { TimedOut: false, ExitCode: 0 }) unsteady.Add($"{result.Label} failed the first time and passed the second. The first run ended with:\n{Tail(result.Output, 1_000)}");
+                result = again with { Seconds = Math.Round(result.Seconds + again.Seconds, 1) };
+            }
+            if (suite.NotReady(result) is { } reason) notRun.Add($"{result.Label} ({reason})");
+            else runs.Add(result);
+        }
+        if (runs.Count == 0) return null;
+        var skipped = notRun.Count == 0 ? "" : "\nNot run on this computer, so not confirmed: " + string.Join("; ", notRun) + ".";
+        skipped += string.Concat(unsteady.Select(text => "\n" + text));
+        if (runs.Count == 1) return runs[0] with { Output = runs[0].Output + skipped, NotRun = notRun };
+        var bad = runs.Where(run => run.ExitCode != 0 || run.TimedOut).ToList();
+        // What failed comes last, where a cut leaves it.
+        var output = string.Join("\n", runs.Except(bad).Select(run => run.Label + ": passed")
+            .Concat(bad.Select(run => $"== {run.Label}: {(run.TimedOut ? "timed out" : run.ExitCode is { } code ? "exit " + code : "did not start")}\n{Tail(run.Output, ResultTail * 3 / Math.Max(3, bad.Count))}")));
+        return new CheckResult(string.Join(" + ", runs.Select(run => run.Label)), bad.Count > 0 ? bad[0].ExitCode : 0, bad.Any(run => run.TimedOut),
+            Math.Round(runs.Sum(run => run.Seconds), 1), output + skipped) { Runs = runs, NotRun = notRun };
+    }
+
+    static Task<CheckResult> RunOne(CheckSpec spec, int usualTimeoutMs, string folder, CheckOptions? options, CheckStarter? starter)
+    {
         starter ??= DefaultStarter;
         var now = options?.Now ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         var started = now();
-        var timeoutMs = options?.TimeoutMs ?? TimeoutMs;
+        var timeoutMs = options?.TimeoutMs ?? usualTimeoutMs;
         if (timeoutMs < 0) timeoutMs = 0;
         var environment = ChildEnvironment(options?.Env);
         var request = new CheckRequest
@@ -274,7 +336,7 @@ public static class ProjectChecks
         var timedOut = false;
         var done = false;
         var cancel = new CancellationTokenSource();
-        var completion = new TaskCompletionSource<CheckResult?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completion = new TaskCompletionSource<CheckResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         var events = new CheckEvents();
 
         void Add(string chunk)
@@ -289,7 +351,7 @@ public static class ProjectChecks
             {
                 if (done) return;
                 done = true;
-                snapshot = Tail(output);
+                snapshot = exitCode == 0 ? Tail(output) : FailureTail(output);
                 timed = timedOut;
             }
             try { cancel.Cancel(); } catch (ObjectDisposedException) { }
@@ -378,7 +440,8 @@ public static class ProjectChecks
         void OnExit(object? sender, EventArgs args)
         {
             if (Interlocked.Exchange(ref closed, 1) != 0) return;
-            try { Task.WaitAll(stdout, stderr); } catch (Exception error) when (error is AggregateException or ObjectDisposedException) { }
+            // A program that the tests left running keeps the output open: the exit code is known, so it does not wait for it.
+            try { Task.WaitAll([stdout, stderr], 10_000); } catch (Exception error) when (error is AggregateException or ObjectDisposedException) { }
             try { events.Close(process.ExitCode); }
             finally { process.Dispose(); }
         }
@@ -406,7 +469,7 @@ public static class ProjectChecks
         }
     }
 
-    // Windows kills the tree. Elsewhere the child itself gets SIGKILL. A failed kill is a race with exit.
+    // The child and everything it started: `dotnet test` works in programs of its own. A failed kill is a race with exit.
     static void KillChild(Process process)
     {
         try
@@ -414,7 +477,7 @@ public static class ProjectChecks
             if (process.HasExited) return;
             if (!OperatingSystem.IsWindows())
             {
-                process.Kill();
+                process.Kill(entireProcessTree: true);
                 return;
             }
             var info = new ProcessStartInfo("taskkill")

@@ -2197,7 +2197,12 @@ public sealed class CSharpEngineStartDiaryTests
         var (accounts, models) = (CSharpEngineConnection.AccountSyncLimit, CSharpEngineConnection.ModelSyncLimit);
         CSharpEngineConnection.ModelSyncLimit = TimeSpan.FromMilliseconds(300);
         var never = new TaskCompletionSource<System.Text.Json.Nodes.JsonObject>();
-        var connection = new CSharpEngineConnection(dir) { DiscoverModels = _ => never.Task, MonitorIntervalMs = 0 };
+        var connection = new CSharpEngineConnection(dir)
+        {
+            DiscoverModels = _ => never.Task, MonitorIntervalMs = 0,
+            // The programs installed on this computer are not asked: a slow one made this test fail there.
+            ReadAccount = _ => Task.FromResult<ProviderAccounts.AccountMetadata?>(null)
+        };
         try
         {
             await connection.StartAsync("v0.0.1", TimeSpan.FromSeconds(10));

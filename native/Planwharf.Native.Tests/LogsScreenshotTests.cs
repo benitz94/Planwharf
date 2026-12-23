@@ -22,7 +22,10 @@ public class LogsScreenshotTests
     [AvaloniaFact]
     public async Task Captures_1920x1080_logs_overview_and_selected_copy_screenshots_using_isolated_data()
     {
-        var outputDir = Path.Combine(LookSectionTests.RepoRoot(), "docs", "images", "job79");
+        // The pictures in docs change only when asked: a test run must not leave changed files in the project.
+        var outputDir = Environment.GetEnvironmentVariable("PLANWHARF_CAPTURE_DOCS") == "1"
+            ? Path.Combine(LookSectionTests.RepoRoot(), "docs", "images", "job79")
+            : Path.Combine(AppContext.BaseDirectory, "docs-shots");
         Directory.CreateDirectory(outputDir);
 
         using var world = new LogsFixtures.IsolatedNotebookWorld(BaseNowUtc);
