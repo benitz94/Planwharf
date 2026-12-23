@@ -71,7 +71,7 @@ public static class TeamViews
         var said = fresh.Count > 0 ? Strings.Format("New models: {0}. They are in Team.", string.Join(", ", fresh))
             : Strings.T("No new models. A model that just came out may need the latest version of its AI tool.");
         var silent = (after["providerModels"]?["providers"] as JsonArray ?? []).OfType<JsonObject>()
-            .Where(row => S(row["status"]) == "unread" && S(row["providerId"]) != LocalModels.ProviderId).Select(row => S(row["label"]) is { Length: > 0 } label ? label : S(row["providerId"])).ToList();
+            .Where(row => S(row["status"]) == "unread" && !LocalModels.IsProvider(S(row["providerId"]))).Select(row => S(row["label"]) is { Length: > 0 } label ? label : S(row["providerId"])).ToList();
         return silent.Count > 0 ? said + " " + Strings.Format("Not checked: {0}.", string.Join(", ", silent)) : said;
     }
 

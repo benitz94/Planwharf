@@ -1433,7 +1433,7 @@ public sealed partial class ExecutionBridge
     const string NotABlocker = "What you cannot do here is not a blocker: CI on other systems (the Windows, macOS and Linux runs on GitHub), a test the owner runs by hand, a push, a pull request or a merge. Do not stop or report BLOCKED for them. If your work is done and the checks you can run here pass, finish with status COMPLETE and list them in your summary under \"For the owner to check:\".";
 
     JsonObject? LocalStepRunning(JsonObject except) => Data.SubTasks.OfType<JsonObject>().FirstOrDefault(other => !ReferenceEquals(other, except)
-        && Execution.Text(other["status"]) == "RUNNING" && Execution.Text(other["provider"]) == LocalModels.ProviderId);
+        && Execution.Text(other["status"]) == "RUNNING" && LocalModels.IsProvider(Execution.Text(other["provider"])));
 
     void Launch(JsonObject item, JsonObject job, JsonObject mega, JsonObject sub)
     {

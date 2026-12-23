@@ -149,10 +149,15 @@ public static partial class EngineRoutes
     }
 
     // The program that serves the models of this computer: how it is, and its switch.
-    static async Task<EngineReply> LocalModelsGet(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken) =>
-        await LocalServer.StateAsync(cancellationToken).ConfigureAwait(false) is var state && state == LocalServer.On
-            ? Ok(new JsonObject { ["ok"] = true, ["state"] = state, ["changed"] = await FollowLocalModelsAsync(services, cancellationToken).ConfigureAwait(false) })
-            : Ok(new JsonObject { ["ok"] = true, ["state"] = state });
+    static async Task<EngineReply> LocalModelsGet(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
+    {
+        var ollama = Ollama.AnswersAsync(cancellationToken);
+        var state = await LocalServer.StateAsync(cancellationToken).ConfigureAwait(false);
+        var reply = new JsonObject { ["ok"] = true, ["state"] = state };
+        if (state == LocalServer.On) reply["changed"] = await FollowLocalModelsAsync(services, cancellationToken).ConfigureAwait(false);
+        reply["ollama"] = await ollama.ConfigureAwait(false);
+        return Ok(reply);
+    }
 
     // Magnitude lists its models one by one while it measures them. Read once just after the start, one was there and the
     // others, with the one at work, left Team (owner, 23 December 2026). So the list is followed: true when it changed.

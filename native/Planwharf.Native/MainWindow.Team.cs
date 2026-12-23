@@ -39,7 +39,7 @@ public sealed partial class MainWindow
         var leadMenu = new ComboBox { ItemsSource = leads.Select(m => m.Label).ToList(), SelectedIndex = leads.FindIndex(m => m.Id == team.LeadId), PlaceholderText = Strings.T("Choose your lead\u2026"), MinWidth = 180,
             Background = Palette.Background, BorderBrush = Palette.Line, CornerRadius = new CornerRadius(10), Padding = new Thickness(11, 8), FontSize = 15 };
         leadMenu.SelectionChanged += async (_, _) => { if (leadMenu.SelectedIndex >= 0 && leads[leadMenu.SelectedIndex].Id != team.LeadId) await TeamDoAsync(() => api!.SetLeadAsync(projectId!, leads[leadMenu.SelectedIndex].Id, leads[leadMenu.SelectedIndex].Lead),
-            Strings.T(leads[leadMenu.SelectedIndex].ProviderId == LocalModels.ProviderId ? "Lead chosen. A small local model may plan less well and answer slowly." : "Lead chosen.")); };
+            Strings.T(LocalModels.IsProvider(leads[leadMenu.SelectedIndex].ProviderId) ? "Lead chosen. A small local model may plan less well and answer slowly." : "Lead chosen.")); };
         lead.Children.Add(leadMenu);
         lead.Children.Add(Explain(team.LeadBackups.Count > 0 ? Strings.Format("If the lead runs low on quota, Planwharf hands over to: {0}, in this order.", string.Join(", ", team.LeadBackups))
             : team.LeadAtLimit.Count > 0 ? Strings.Format("No other model can take over as lead now: {0} reached the quota limit.", string.Join(", ", team.LeadAtLimit))
@@ -128,7 +128,7 @@ public sealed partial class MainWindow
         if (accountSignInCommand.Length > 0) tools.Children.Add(new SelectableTextBlock { Text = accountSignInCommand, TextWrapping = TextWrapping.Wrap, Foreground = Palette.Text });
         side.Children.Add(tools);
 
-        side.Children.Add(LocalSection(team.Providers.Any(provider => provider.Id == LocalModels.ProviderId)));
+        side.Children.Add(LocalSection(team.Providers.Any(provider => provider.Id == LocalModels.ProviderId), team.Providers.Any(provider => provider.Id == Ollama.ProviderId)));
 
         var connect = Look.Section("plug", Palette.Lead, Palette.LeadSoft, Strings.T("Connect a model by API"), Strings.T("For a model you reach through an API, such as DeepSeek or Kimi. The key stays in an environment variable on this computer; Planwharf stores only the variable\u0027s name."));
         var fold2 = Fold(Strings.T("Add an API connection"), ConnectionForm());
@@ -159,13 +159,13 @@ public sealed partial class MainWindow
 
     // The models this computer runs: how their program is, and one button to turn it on or off.
     string localState = "";
-    bool localSwitching, localLoading;
+    bool localSwitching, localLoading, ollamaOn;
     DateTime localLooked, localFollowUntil;
 
-    Control LocalSection(bool connected)
+    Control LocalSection(bool connected, bool ollamaConnected)
     {
         var section = Look.Section("chip", Palette.Accent, Palette.AccentSoft, Strings.T("Models on this computer"),
-            Strings.T("For the models Magnitude runs on this computer, such as Qwen4. They have no quota and cost nothing."));
+            Strings.T("For the models Magnitude or Ollama runs on this computer. They have no quota and cost nothing."));
         var (text, colour, soft) = localState switch
         {
             LocalServer.On => (Strings.T("On, ready to work"), Palette.Accent, Palette.AccentSoft),
@@ -177,6 +177,20 @@ public sealed partial class MainWindow
         if (localSwitching) (text, colour, soft) = (localState == LocalServer.On ? Strings.T("Turning off…") : Strings.T("Starting…"), Palette.Warn, Palette.WarnSoft);
         var status = Look.Badge(text, colour, soft);
         status.HorizontalAlignment = HorizontalAlignment.Left;
+        // Ollama has no switch: it uses the graphics card only while a model works.
+        if (ollamaOn)
+        {
+            section.Children.Add(new TextBlock { Text = Ollama.Label, Foreground = Palette.Text, FontWeight = FontWeight.SemiBold });
+            section.Children.Add(Explain(Strings.T("On. It loads a model when a step needs it, and frees the graphics card after five minutes without work.")));
+            if (!ollamaConnected && !localSwitching)
+            {
+                var add = Look.Button(Strings.T("Connect Ollama's models"), "plug", Look.Kind.Primary);
+                add.HorizontalAlignment = HorizontalAlignment.Left;
+                add.Click += async (_, _) => await ConnectOllamaAsync();
+                section.Children.Add(add);
+            }
+            section.Children.Add(new TextBlock { Text = Strings.T("Magnitude"), Foreground = Palette.Text, FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 8, 0, 0) });
+        }
         section.Children.Add(status);
         if (localSwitching) return section;
 
@@ -194,6 +208,24 @@ public sealed partial class MainWindow
         if (localState == LocalServer.Missing) Offer(Strings.T("Get Magnitude"), "plug", Look.Kind.Small, () => OpenLink("https://magnitude.dev"));
         if (buttons.Children.Count > 0) section.Children.Add(buttons);
         return section;
+    }
+
+    async Task ConnectOllamaAsync()
+    {
+        if (api == null || localSwitching) return;
+        localSwitching = true; sideSig = null; Render();
+        try
+        {
+            actionError = null;
+            await api.AddOllamaModelsAsync();
+            await api.RefreshModelsAsync();
+            hint.Text = Strings.T("Local models connected. They are on the bench: press Lead, Build or Verify on the one you want.");
+            hint.Foreground = Palette.Accent;
+        }
+        catch (Exception error) { ShowActionError(error.Message); }
+        finally { localSwitching = false; }
+        sideSig = null;
+        await RefreshAsync(readOnly: false, queueAfterCurrent: true);
     }
 
     async Task SwitchLocalAsync(bool on, bool connected)
@@ -231,11 +263,19 @@ public sealed partial class MainWindow
         try
         {
             var before = localState;
-            var (now, changed) = await api.LocalStateAsync();
+            var (now, changed, ollama) = await api.LocalStateAsync();
             if (closed || localSwitching) return;
-            if (now != before) { localState = now; Render(); }
+            var ollamaSwitched = ollama != ollamaOn;
+            if (now != before || ollamaSwitched) { localState = now; ollamaOn = ollama; sideSig = null; Render(); }
             if (snapshot is not { } state) return;
             var team = TeamViews.Team(state);
+            // Ollama was opened or closed: its models become available or not.
+            if (ollamaSwitched && before.Length > 0 && team.Providers.Any(provider => provider.Id == Ollama.ProviderId && provider.Enabled))
+            {
+                await api.RefreshModelsAsync();
+                await RefreshAsync(readOnly: true, queueAfterCurrent: true);
+                return;
+            }
             if (!team.Providers.Any(provider => provider.Id == LocalModels.ProviderId && provider.Enabled)) return;
             // Turned on or off outside Planwharf: its models become available or not. On, but none of them can be used:
             // the server was still reading them at the last look, so look again now and then.
@@ -253,7 +293,7 @@ public sealed partial class MainWindow
     }
 
     // For the window tests: the local models as the computer would report them.
-    public void ShowLocalState(string state) { localState = state; Render(); }
+    public void ShowLocalState(string state, bool ollama = false) { localState = state; ollamaOn = ollama; Render(); }
 
     // Team filters: by company, by weight and by state. "All" and "None" act on the models shown only.
     readonly Dictionary<string, string> teamFilter = new() { ["company"] = "", ["weight"] = "", ["state"] = "" };
@@ -357,11 +397,12 @@ public sealed partial class MainWindow
 
     Control Member(TeamModel model, string? leadId)
     {
-        var isLocal = model.ProviderId == LocalModels.ProviderId;
+        var isLocal = LocalModels.IsProvider(model.ProviderId);
+        var switched = model.ProviderId == LocalModels.ProviderId;
         var project = projectId!;
         // Turned off is not a fault: the card says so in grey, with the button that turns it on (owner, 23 December 2026).
-        var starting = isLocal && (localState == LocalServer.Starting || (localSwitching && localState != LocalServer.On));
-        var off = isLocal && !starting && localState == LocalServer.Off;
+        var starting = switched && (localState == LocalServer.Starting || (localSwitching && localState != LocalServer.On));
+        var off = switched && !starting && localState == LocalServer.Off;
         var status = starting ? Strings.T("Starting…") : off ? Strings.T("Off") : model.Available && isLocal ? Strings.T("on this computer, no quota") : !model.Available ? Strings.T("not available now") + (model.UnavailableReason != null ? ": " + model.UnavailableReason[..Math.Min(140, model.UnavailableReason.Length)] : "") + (model.RetrySoon ? Strings.T(" (tried again in a few minutes)") : "")
             : model.FiveHourLeft != null || model.WeeklyLeft != null
                 ? string.Join(" · ", new[] { model.FiveHourLeft is { } f ? Strings.Format("5h {0}%", f) : "", model.WeeklyLeft is { } w ? Strings.Format("week {0}%", w) : "" }.Where(part => part.Length > 0)) + Strings.T(" left") + (model.LowQuota ? Strings.T(" \u00B7 under its limit") : "")
@@ -529,7 +570,7 @@ public sealed partial class MainWindow
         chip.IsEnabled = model.Available && eligible;
         ToolTip.SetTip(chip, help);
         chip.Click += async (_, _) => await TeamDoAsync(() => api!.SetRolesAsync(project, model.Id, new Dictionary<string, bool> { [role] = !on }),
-            Strings.T(role == "verifier" && !on && model.ProviderId == LocalModels.ProviderId ? "Team updated. A small local model may miss mistakes when it checks the work." : "Team updated."), state => SetRoleIn(state, model.Id, role, !on));
+            Strings.T(role == "verifier" && !on && LocalModels.IsProvider(model.ProviderId) ? "Team updated. A small local model may miss mistakes when it checks the work." : "Team updated."), state => SetRoleIn(state, model.Id, role, !on));
         return chip;
     }
 }
