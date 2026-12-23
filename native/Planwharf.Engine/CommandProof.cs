@@ -48,7 +48,7 @@ public static class CommandProof
             parts.All(part => part.Before is "" or "&&" && (Folder(part.Text) is not null || (Shows.IsMatch(part.Text) && !Asks.IsMatch(part.Text))));
     }
 
-    static readonly Regex Looks = new(@"^(?:find|rg|grep|sed|tree|echo|stat|file)(?:\s.*)?$", RegexOptions.CultureInvariant | RegexOptions.Singleline);
+    static readonly Regex Looks = new(@"^(?:find|rg|grep|sed|tree|echo|stat|file|test(?=\s+(?:!\s+)?-[a-z]\s))(?:\s.*)?$", RegexOptions.CultureInvariant | RegexOptions.Singleline);
 
     /// <summary>A command that only reads files or looks for them, which a check of the work cannot rest on.</summary>
     public static bool OnlyLooks(string? command) =>

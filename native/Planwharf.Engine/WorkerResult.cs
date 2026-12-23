@@ -90,7 +90,24 @@ public static class WorkerResult
     {
         if (Text(result, "status") != "COMPLETE" || StructuredFinal.Field(result, "filesChanged") is not JsonArray files) return [];
         return files.Select(StructuredFinal.String).Where(f => f is not null && StructuredFinal.Trim(f).Length > 0)
-            .Select(f => f!).Where(f => !Path.Exists(Path.GetFullPath(f, Path.GetFullPath(folder))) && !Tracked(f, folder)).ToArray();
+            .Select(f => f!).Where(f => !Known(f, folder)).ToArray();
+    }
+
+    static bool Known(string file, string folder) => Path.Exists(Path.GetFullPath(file, Path.GetFullPath(folder))) || Tracked(file, folder);
+
+    static readonly System.Text.RegularExpressions.Regex Note = new(@"^(\S.*?)\s+\([^()]*\)\s*$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    // "plan.md (ignored local file)": a worker's note after the name of a file that is there. Read as part of the name, it
+    // failed finished work (owner's attempt-277, 23 December 2026).
+    static JsonObject WithoutNotes(JsonObject result, string folder)
+    {
+        if (Text(result, "status") != "COMPLETE" || result["filesChanged"] is not JsonArray files) return result;
+        var names = files.Select(file => StructuredFinal.String(file) is { } text && Note.Match(text) is { Success: true } note
+            && !Known(text, folder) && Known(note.Groups[1].Value, folder) ? JsonValue.Create(note.Groups[1].Value) : file?.DeepClone()).ToArray();
+        if (JsonNode.DeepEquals(files, new JsonArray(names.Select(name => name?.DeepClone()).ToArray()))) return result;
+        var copy = result.DeepClone().AsObject();
+        copy["filesChanged"] = new JsonArray(names);
+        return copy;
     }
 
     static bool Tracked(string file, string folder)
@@ -111,6 +128,7 @@ public static class WorkerResult
 
     public static JsonObject RejectMissingClaims(JsonObject result, string folder)
     {
+        result = WithoutNotes(result, folder);
         var missing = MissingClaims(result, folder);
         if (missing.Length == 0) return result;
         var copy = result.DeepClone().AsObject();

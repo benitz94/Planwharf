@@ -51,6 +51,21 @@ public sealed class WorkerResultTests : IDisposable
         return path;
     }
 
+    // Owner's attempt-277, 23 December 2026: finished work was refused for a note written after a file's name.
+    [Fact]
+    public void A_note_after_a_files_name_is_not_part_of_the_name()
+    {
+        Write("plan.md", "x");
+        Write("copy (1).txt", "x");
+        var claim = Result();
+        claim["filesChanged"] = new JsonArray("plan.md (ignored local clarification)", "copy (1).txt");
+        var judged = WorkerResult.RejectMissingClaims(claim, folder);
+        Assert.Equal("COMPLETE", judged["status"]!.GetValue<string>());
+        Assert.Equal(["plan.md", "copy (1).txt"], judged["filesChanged"]!.AsArray().Select(x => x!.GetValue<string>()));
+        claim["filesChanged"] = new JsonArray("ghost.txt (new)");
+        Assert.Equal("FAILED", WorkerResult.RejectMissingClaims(claim, folder)["status"]!.GetValue<string>());
+    }
+
     [Fact]
     public void A_COMPLETE_result_naming_a_missing_file_fails_deletions_and_other_statuses_do_not()
     {
