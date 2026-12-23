@@ -1843,6 +1843,36 @@ public sealed class ExecutionTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void An_antigravity_check_counts_from_the_whole_log_even_when_it_was_saved_as_missed(bool savedAsMissed)
+    {
+        // The owner's attempt-288, 23 December 2026: a 101 KB log, all checks run with exit 0, work stopped as unmet.
+        var f = new CollectionFixture();
+        f.Models[0]["adapter"] = "antigravity";
+        f.Models[0]["provider"] = "antigravity";
+        f.Sub["provider"] = "antigravity";
+        var log = """{"step_update":{"step_type":"tool","state":"DONE","tool_name":"run_command","tool_info":{"parameters":{"CommandLine":"dotnet test"},"output":"Command exited with code 0."}}}""" + "\n"
+            + string.Concat(Enumerable.Repeat("{\"step_update\":{\"step_type\":\"text\",\"text\":\"word\"}}\n", 3000));
+        var path = Text(f.Part["logPath"]);
+        f.Files.Content[path] = Encoding.UTF8.GetBytes(savedAsMissed ? "{}\n" : log);
+        var result = f.Result();
+        result["tests"] = new JsonArray(PassedTestClaim());
+        f.Evidence(result);
+        f.Collect();
+        if (savedAsMissed)
+        {
+            Assert.True(CheckOutcomes.HasUnmetRequiredChecks(f.Bridge.Paint(f.Mega)["checkOutcomes"] as JsonObject));
+            f.Bridge.Data.Results[0]!.AsObject().Remove("checksReadAgain");
+            f.Files.Content[path] = Encoding.UTF8.GetBytes(log);
+        }
+
+        var checks = f.Bridge.Paint(f.Mega)["checkOutcomes"] as JsonObject;
+        Assert.Equal(CheckOutcomes.Passed, Text(checks!["outcome"]));
+        Assert.False(CheckOutcomes.HasUnmetRequiredChecks(checks));
+    }
+
+    [Theory]
     [InlineData("claude", """{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"dotnet test"}}]}}""", CheckOutcomes.Unknown)]
     [InlineData("antigravity", """{"step_update":{"step_type":"tool","state":"DONE","tool_name":"run_command","tool_info":{"parameters":{"CommandLine":"dotnet test"}}}}""", CheckOutcomes.Unknown)]
     [InlineData("codex", """{"type":"item.completed","item":{"type":"command_execution","command":"dotnet test"}}""", CheckOutcomes.Unknown)]

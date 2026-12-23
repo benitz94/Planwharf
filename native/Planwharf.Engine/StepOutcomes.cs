@@ -340,7 +340,35 @@ public static class StepOutcomes
         }
     }
 
-    public static IReadOnlyList<JsonObject> ReadStepOutcomes(string dir)
+    // Every reading of the work asks for these, and reading them checks the evidence of every past step again: with 234
+    // steps that alone took most of a second, while everything else waited (owner, 23 December 2026). So what was read
+    // is kept until the file changes.
+    static readonly Lock KeptGate = new();
+    static (string File, long Length, DateTime Changed, IReadOnlyList<JsonObject> Rows, IReadOnlyList<JsonObject> Summary)? kept;
+
+    static T Kept<T>(string dir, Func<IReadOnlyList<JsonObject>, IReadOnlyList<JsonObject>, T> use)
+    {
+        var info = string.IsNullOrEmpty(dir) ? null : new FileInfo(OutcomesFile(dir));
+        if (info is not { Exists: true }) return use([], []);
+        lock (KeptGate)
+        {
+            if (kept is not { } now || now.File != info.FullName || now.Length != info.Length || now.Changed != info.LastWriteTimeUtc)
+            {
+                var rows = ReadFile(dir);
+                kept = now = (info.FullName, info.Length, info.LastWriteTimeUtc, rows, OutcomesSummary(rows));
+            }
+            return use(now.Rows, now.Summary);
+        }
+    }
+
+    static IReadOnlyList<JsonObject> Copies(IReadOnlyList<JsonObject> rows) => rows.Select(row => (JsonObject)row.DeepClone()).ToList();
+
+    public static IReadOnlyList<JsonObject> ReadStepOutcomes(string dir) => Kept(dir, (rows, _) => Copies(rows));
+
+    /// <summary>OutcomesSummary of the saved steps.</summary>
+    public static IReadOnlyList<JsonObject> SavedSummary(string? dir) => Kept(dir ?? "", (_, summary) => Copies(summary));
+
+    static IReadOnlyList<JsonObject> ReadFile(string dir)
     {
         if (string.IsNullOrEmpty(dir)) return Array.Empty<JsonObject>();
         var file = OutcomesFile(dir);

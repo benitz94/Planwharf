@@ -447,16 +447,22 @@ public sealed partial class ExecutionBridge
     {
         if (logPath.Length == 0) return null;
         var adapter = Execution.Text(Execution.Truthy(context["adapter"]) ? context["adapter"] : context["provider"]);
+        JsonObject? recent = null;
         if (adapter != "claude")
         {
             var tail = ReadTailText(logPath);
-            return tail.Length > 0 ? ActivityEvidence.TechnicalEvidence(tail, context) : null;
+            recent = tail.Length > 0 ? ActivityEvidence.TechnicalEvidence(tail, context) : null;
+            if (adapter != "antigravity" || recent is null || result is null) return recent;
         }
         string log;
         try { log = Encoding.UTF8.GetString(Options.Files.Read(logPath)); }
-        catch { return null; }
+        catch { return recent; }
         var checks = StructuredFinal.TestClaims(result).OfType<JsonObject>().Select(claim => Execution.Text(claim["command"]));
-        return ActivityEvidence.ClaudeCheckEvidence(log, checks);
+        if (recent is null) return ActivityEvidence.ClaudeCheckEvidence(log, checks);
+        var whole = (JsonArray)ActivityEvidence.AntigravityCheckEvidence(log, checks)["entries"]!;
+        if (recent["entries"] is not JsonArray seen) recent["entries"] = seen = [];
+        foreach (var entry in whole) seen.Add(entry!.DeepClone());
+        return recent;
     }
 
     JsonObject? ReadVerifiedExit(JsonObject? sub, JsonObject? part)
@@ -597,14 +603,22 @@ public sealed partial class ExecutionBridge
     JsonObject ResultCheckOutcomes(JsonObject result, JsonObject mega, JsonObject? sub)
     {
         var subTaskId = Execution.Text(result["subTaskId"] ?? sub?["id"]);
-        if (result["checkOutcomes"] is JsonObject stored)
+        // Checks saved while the exits of an Antigravity worker were missed are read once more from its log.
+        var context = TechnicalContext(mega, sub, result);
+        JsonObject? technical = null;
+        if (result["checkOutcomes"] is JsonObject saved && !result.ContainsKey("checksReadAgain") && CheckOutcomes.HasUnmetRequiredChecks(saved)
+            && Execution.Text(context["adapter"] ?? context["provider"]) == "antigravity")
+        {
+            technical = CommandEvidence(Execution.Text(result["logPath"]), context, result);
+            if (technical is not null) result["checksReadAgain"] = true;
+        }
+        if (technical is null && result["checkOutcomes"] is JsonObject stored)
         {
             var copy = (JsonObject)stored.DeepClone();
             EnrichEvidenceLinks(copy, result, subTaskId);
             return CheckOutcomes.Recompute(copy);
         }
-        var logPath = Execution.Text(result["logPath"]);
-        var technical = CommandEvidence(logPath, TechnicalContext(mega, sub, result), result);
+        technical ??= CommandEvidence(Execution.Text(result["logPath"]), context, result);
         var classified = WorkerResult.ClassifyChecks(result, IntegerValue(result["exitCode"]), technical);
         EnrichEvidenceLinks(classified, result, subTaskId);
         return CheckOutcomes.Recompute(classified);
