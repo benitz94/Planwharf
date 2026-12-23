@@ -492,22 +492,22 @@ public sealed class OrchestratorState
 
     // Composition operations that initialize roster preferences must own the same gate as
     // Snapshot and Persist. Keep this callback synchronous; do not fork work under its scope.
-    internal T WithStore<T>(Func<T> work)
+    internal T WithStore<T>(Func<T> work, [System.Runtime.CompilerServices.CallerMemberName] string holder = "")
     {
-        using var _ = EnterGate();
+        using var _ = EnterGate(holder);
         return work();
     }
 
-    private IDisposable EnterGate()
+    private IDisposable EnterGate([System.Runtime.CompilerServices.CallerMemberName] string holder = "")
     {
         if (_gateDepth.Value > 0)
         {
             _gateDepth.Value++;
-            return new GateScope(this, acquired: false);
+            return new GateScope(this, acquired: false, holder);
         }
         _transitionGate.Wait();
         _gateDepth.Value = 1;
-        return new GateScope(this, acquired: true);
+        return new GateScope(this, acquired: true, holder);
     }
 
     // WaitGateIfNeededAsync must not be an async method that mutates _gateDepth directly,
@@ -525,23 +525,30 @@ public sealed class OrchestratorState
         return true;
     }
 
-    private IDisposable PushGateScope(bool acquired)
+    private IDisposable PushGateScope(bool acquired, [System.Runtime.CompilerServices.CallerMemberName] string holder = "")
     {
         _gateDepth.Value++;
-        return new GateScope(this, acquired);
+        return new GateScope(this, acquired, holder);
     }
 
-    private sealed class GateScope(OrchestratorState owner, bool acquired) : IDisposable
+    private sealed class GateScope(OrchestratorState owner, bool acquired, string holder) : IDisposable
     {
+        private readonly long _since = System.Diagnostics.Stopwatch.GetTimestamp();
         private bool _disposed;
         public void Dispose()
         {
             if (_disposed) return;
             _disposed = true;
             owner._gateDepth.Value = Math.Max(0, owner._gateDepth.Value - 1);
-            if (acquired) owner._transitionGate.Release();
+            if (!acquired) return;
+            owner._transitionGate.Release();
+            // Everything else waits while one work holds the turn: the diary names it.
+            var held = (long)System.Diagnostics.Stopwatch.GetElapsedTime(_since).TotalMilliseconds;
+            if (held >= SlowTurnMs) Diary.Log($"slow turn: {holder} held it {held} ms");
         }
     }
+
+    internal const int SlowTurnMs = 500;
 
     // Keys that JS leaves `undefined` when the state file lacks them. JSON.stringify omits
     // undefined, but the key keeps its slot in the object literal, so Persist skips these
@@ -2798,6 +2805,7 @@ public sealed class OrchestratorState
         Step("quota read");
         var gateAcquired = await WaitGateIfNeededAsync(cancellationToken).ConfigureAwait(false);
         using var _ = PushGateScope(gateAcquired);
+        var turn = clock.ElapsedMilliseconds;
         cancellationToken.ThrowIfCancellationRequested();
 
         if (_collaborators.RestoreUnavailableModels is not null) _collaborators.RestoreUnavailableModels();
@@ -2808,6 +2816,7 @@ public sealed class OrchestratorState
         cancellationToken.ThrowIfCancellationRequested();
         RememberStartup(plan);
         _collaborators.RefreshRepositoryMetadata?.Invoke(plan, projectId);
+        var notebookRead = clock.ElapsedMilliseconds;
         if (!IsShuttingDown)
         {
             foreach (var item in (plan.Projects ?? []).Where(p => string.IsNullOrEmpty(projectId) || p.Id == projectId))
@@ -2823,6 +2832,7 @@ public sealed class OrchestratorState
             }
         }
         Step("projects done");
+        var projectsDone = clock.ElapsedMilliseconds;
         cancellationToken.ThrowIfCancellationRequested();
         if (_collaborators.RefreshPhaseTwoResearch is not null)
             _collaborators.RefreshPhaseTwoResearch(plan, !IsShuttingDown, projectId);
@@ -2837,9 +2847,14 @@ public sealed class OrchestratorState
                 plan = await _collaborators.CompleteTasks(completed, cancellationToken).ConfigureAwait(false);
         }
         cancellationToken.ThrowIfCancellationRequested();
+        var researchDone = clock.ElapsedMilliseconds;
         Persist();
+        var saved = clock.ElapsedMilliseconds;
         var snapshot = Snapshot(plan, projectId);
         Step("done");
+        if (clock.ElapsedMilliseconds - turn >= SlowTurnMs)
+            Diary.Log($"slow turn of the tick: reading the notebook {notebookRead - turn} ms, projects {projectsDone - notebookRead} ms, "
+                + $"research and finished tasks {researchDone - projectsDone} ms, saving {saved - researchDone} ms, snapshot {clock.ElapsedMilliseconds - saved} ms");
         return snapshot;
     }
 
