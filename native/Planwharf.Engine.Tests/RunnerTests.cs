@@ -978,6 +978,63 @@ public sealed class RunnerTests
         }
     }
 
+    // The owner's attempts 306 to 308, 23 December 2026: three verifiers told in words that all the tests passed, with no
+    // result, and good work ended as failed. The same conversation is asked for the result once.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Run_antigravity_asks_the_same_conversation_for_a_result_it_did_not_give(bool gives)
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "pw-runner-agy-ask-" + Guid.NewGuid());
+        var folder = Path.Combine(tempDir, "proj");
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var resultPath = Path.Combine(tempDir, "res.txt");
+            var structuredPath = Path.Combine(tempDir, "res.json");
+            var jobFile = Path.Combine(tempDir, "job.json");
+            File.WriteAllText(jobFile, JsonSerializer.Serialize(new
+            {
+                linkedFolder = folder, folder, result = resultPath, attempt = "attempt-ask", resultId = "R-ask", subTaskId = "sub-ask", megaTaskId = "mega-ask",
+                structuredResultPath = structuredPath, exitPath = Path.Combine(tempDir, "res.exit.json"), worker = "AgyWorker",
+                model = new { provider = "antigravity", adapter = "antigravity", cli = "gemini-4-hydrogen-medium", modelRouting = "configured", alwaysApprove = true }
+            }));
+            string Script(string name, string answer)
+            {
+                var row = new JsonObject { ["event"] = "result", ["result"] = new JsonObject { ["conversation_id"] = "talk-1", ["status"] = "SUCCESS", ["response"] = answer } };
+                var path = Path.Combine(tempDir, name);
+                File.WriteAllText(path, new JsonArray(new JsonObject { ["stdout"] = row.ToJsonString() + "\n", ["exitCode"] = 0 }).ToJsonString());
+                return path;
+            }
+            var words = Script("words.json", "Status: COMPLETE. 859 passed.");
+            var card = Script("card.json", gives ? "```json\n" + new JsonObject
+            {
+                ["resultId"] = "R-ask", ["attemptId"] = "attempt-ask", ["subTaskId"] = "sub-ask", ["megaTaskId"] = "mega-ask",
+                ["status"] = "COMPLETE", ["summary"] = "Checked", ["filesChanged"] = new JsonArray(), ["tests"] = new JsonArray(),
+                ["blockers"] = new JsonArray(), ["nextAction"] = "none"
+            }.ToJsonString() + "\n```" : "All good.");
+            var launches = new List<string[]>();
+
+            var code = Runner.Run(["node", "runner.cjs", "--job-file", jobFile], new StringWriter(), new StringWriter(), processRunner: psi =>
+            {
+                launches.Add(psi.ArgumentList.ToArray());
+                return StartFake(launches.Count == 1 ? words : card);
+            });
+
+            Assert.Equal(2, launches.Count);
+            Assert.DoesNotContain("--conversation", launches[0]);
+            Assert.Equal([.. launches[0], "--conversation", "talk-1"], launches[1]);
+            Assert.Equal(gives ? 0 : 1, code);
+            Assert.Contains(gives ? "STATUS: COMPLETE" : "STATUS: FAILED", File.ReadAllText(resultPath));
+            Assert.Equal(gives, File.Exists(structuredPath));
+        }
+        finally
+        {
+            ProviderAdapters.ResetBuiltIns();
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
     // The owner's attempt-264, 22 December 2026: a local worker wrote 19 MB, delivered its result in the last line, and
     // Planwharf had stopped listening after the first 8 MB. Nine minutes of good work were done again.
     [Fact]

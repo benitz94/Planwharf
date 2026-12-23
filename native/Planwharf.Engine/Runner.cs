@@ -1506,6 +1506,57 @@ public static class Runner
         return stopped;
     }
 
+    internal static TimeSpan ResultRequestLimit { get; set; } = TimeSpan.FromMinutes(3);
+
+    // The work was done and told in words, with no result: three verifiers of one job in a row (owner's attempts 306 to
+    // 308, 23 December 2026). The same conversation is asked for the result only, instead of doing the work again.
+    // Null when it gives none: then the attempt ends as before.
+    static async Task<string?> AskForResultAsync(ProcessStartInfo first, LaunchSpecResult spec, string conversation, RunnerOptions opts, Func<ProcessStartInfo, Process>? processRunner)
+    {
+        var contract = WorkerResult.ResultContract(new JsonObject
+        {
+            ["structuredResultPath"] = opts.StructuredResultPath, ["model"] = (opts.Model ?? new JsonObject()).DeepClone(), ["attempt"] = opts.Attempt,
+            ["subTaskId"] = opts.SubTaskId, ["megaTaskId"] = opts.MegaTaskId, ["resultId"] = opts.ResultId
+        });
+        var prompt = "Your work ended without its structured result. Do not do the work again, run no command and change no project file. " +
+            "Report only what you already did and saw in this conversation, failures included. Your whole answer must be the object in one ```json block.\n\n" + contract;
+        var again = new ProcessStartInfo(first.FileName)
+        {
+            WorkingDirectory = first.WorkingDirectory, CreateNoWindow = true, UseShellExecute = false,
+            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = new UTF8Encoding(false), StandardErrorEncoding = new UTF8Encoding(false)
+        };
+        foreach (var arg in first.ArgumentList) again.ArgumentList.Add(arg);
+        again.ArgumentList.Add("--conversation"); again.ArgumentList.Add(conversation);
+        again.Environment.Clear();
+        foreach (var (key, value) in first.Environment) again.Environment[key] = value;
+        try
+        {
+            using var child = processRunner != null ? processRunner(again) : Process.Start(again)!;
+            try
+            {
+                using var limit = new CancellationTokenSource(ResultRequestLimit);
+                WritePrompt(child, spec with { Stdin = new JsonObject { ["event"] = "user", ["message"] = new JsonObject { ["content"] = prompt } }.ToJsonString() + "\n" }, _ => { });
+                var errors = child.StandardError.ReadToEndAsync(limit.Token);
+                string? answer = null;
+                while (await child.StandardOutput.ReadLineAsync(limit.Token) is { } line)
+                {
+                    try
+                    {
+                        if (JsonNode.Parse(line) is JsonObject row && row["event"]?.ToString() == "result" && row["result"] is JsonObject result)
+                            answer = result["status"]?.ToString() == "SUCCESS" ? result["response"]?.ToString() : null;
+                    }
+                    catch (JsonException) { }
+                }
+                await child.WaitForExitAsync(limit.Token);
+                await errors;
+                return child.ExitCode == 0 ? answer : null;
+            }
+            finally { try { if (!child.HasExited) child.Kill(entireProcessTree: true); } catch { } }
+        }
+        catch (Exception e) when (e is OperationCanceledException or IOException or InvalidOperationException or System.ComponentModel.Win32Exception) { return null; }
+    }
+
     public static void WritePrompt(Process child, LaunchSpecResult spec, Action<Exception> onError, Action? onWritten = null)
     {
         if (string.IsNullOrEmpty(spec.Stdin)) return;
@@ -2041,6 +2092,7 @@ public static class Runner
 
         string? finalStatus = null;
         string? agyResponse = null;
+        string? agyConversation = null;
         var settled = 0;
         var pending = new StringBuilder();
         var stderrBuffer = new StringBuilder();
@@ -2185,7 +2237,7 @@ public static class Runner
                                     var row = JsonNode.Parse(l) as JsonObject;
                                     if (row?["event"]?.ToString() == "result" && row["result"] is JsonObject ro)
                                     {
-                                        finalStatus = ro["status"]?.ToString(); agyResponse = ro["response"]?.ToString();
+                                        finalStatus = ro["status"]?.ToString(); agyResponse = ro["response"]?.ToString(); agyConversation = ro["conversation_id"]?.ToString();
                                     }
                                 }
                                 catch { }
@@ -2346,6 +2398,17 @@ public static class Runner
             _ = Task.Run(async () =>
             {
                 try { await Task.WhenAny(Task.WhenAll(outTask, errTask), Task.Delay(3000)); } catch { }
+                if (agyProtocol && code == 0 && finalStatus == "SUCCESS" && !string.IsNullOrEmpty(agyConversation) && !string.IsNullOrEmpty(opts.StructuredResultPath)
+                    && WorkerResult.ReadJSON(opts.StructuredResultPath) == null && StructuredFinal.FencedResult(agyResponse) == null)
+                {
+                    outWriter.WriteLine(new JsonObject { ["event"] = "result-request", ["at"] = DateTime.UtcNow.ToString("o"), ["attempt"] = opts.Attempt }.ToJsonString());
+                    var answer = await AskForResultAsync(psi, spec, agyConversation, opts, processRunner);
+                    if (answer != null)
+                    {
+                        agyResponse = answer;
+                        outWriter.WriteLine(new JsonObject { ["event"] = "result-answer", ["at"] = DateTime.UtcNow.ToString("o"), ["attempt"] = opts.Attempt, ["response"] = answer }.ToJsonString());
+                    }
+                }
                 FinishWorker(code, sig);
             });
         });
