@@ -343,7 +343,7 @@ public sealed partial class MainWindow : Window
             // the team of the project just left.
             if (edits == teamEdits && (asked == null || asked == projectId)) Show(state); else decisionRefreshPending = true;
             await RefreshPhoneStatusAsync();
-            if (sideMode == "team") _ = LoadLocalStateAsync();
+            if (sideMode == "team" || DateTime.UtcNow < localFollowUntil) _ = LoadLocalStateAsync();
             if (sideMode == "pulls" && pullPayload?["fixing"] is JsonArray { Count: > 0 } && ticks % 2 == 0) _ = LoadPullsAsync(false);
         }
         catch (Exception error) { hint.Text = Strings.T("Planwharf is not answering: ") + error.Message; }

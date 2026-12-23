@@ -825,6 +825,8 @@ public sealed class OrchestratorPrerequisiteGuardTests : IDisposable
         Assert.Equal("sudo apt install dotnet-sdk-10.0", Text(root.EntryRow("a")["prerequisites"]?["problems"]?[0]?["installCommand"]));
         Assert.Contains(dir, checks);
         Assert.Empty(spawned);
+        // The next start of Planwharf does not repeat what this one found (owner, 23 December 2026).
+        Assert.Null(Create().EntryRow("a")["prerequisites"]);
 
         // Check again after the owner installed the tool: the block clears, nothing starts by itself.
         tools = Ready;

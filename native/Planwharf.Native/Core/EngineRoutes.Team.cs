@@ -150,7 +150,28 @@ public static partial class EngineRoutes
 
     // The program that serves the models of this computer: how it is, and its switch.
     static async Task<EngineReply> LocalModelsGet(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken) =>
-        Ok(new JsonObject { ["ok"] = true, ["state"] = await LocalServer.StateAsync(cancellationToken).ConfigureAwait(false) });
+        await LocalServer.StateAsync(cancellationToken).ConfigureAwait(false) is var state && state == LocalServer.On
+            ? Ok(new JsonObject { ["ok"] = true, ["state"] = state, ["changed"] = await FollowLocalModelsAsync(services, cancellationToken).ConfigureAwait(false) })
+            : Ok(new JsonObject { ["ok"] = true, ["state"] = state });
+
+    // Magnitude lists its models one by one while it measures them. Read once just after the start, one was there and the
+    // others, with the one at work, left Team (owner, 23 December 2026). So the list is followed: true when it changed.
+    static async Task<bool> FollowLocalModelsAsync(IEngineServices services, CancellationToken cancellationToken)
+    {
+        var provider = services.Orchestrator.SnapshotProviderDefinitions().OfType<JsonObject>()
+            .FirstOrDefault(item => Text(item["id"]) == LocalModels.ProviderId && item["enabled"]?.GetValueKind() != JsonValueKind.False);
+        if (provider is null || services.ProviderModels is null || services.ModelsChecking) return false;
+        var listed = await LocalModels.DiscoverAsync(provider, cancellationToken).ConfigureAwait(false);
+        if (listed["models"] is not JsonArray rows) return false;
+        HashSet<string> Shown() => services.Orchestrator.SnapshotModelCatalog().OfType<JsonObject>()
+            .Where(model => Text(model["providerId"]) == LocalModels.ProviderId && model["available"]?.GetValueKind() != JsonValueKind.False
+                && model["catalogExcluded"]?.GetValueKind() != JsonValueKind.True)
+            .Select(model => Text(model["cli"])).ToHashSet(StringComparer.Ordinal);
+        var before = Shown();
+        if (before.SetEquals(rows.OfType<JsonObject>().Select(row => Text(row["cli"])))) return false;
+        await services.ProviderModels.RefreshAsync(force: true, LocalModels.ProviderId).ConfigureAwait(false);
+        return !before.SetEquals(Shown());
+    }
 
     static async Task<EngineReply> LocalModelsPost(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken cancellationToken)
     {
