@@ -109,6 +109,13 @@ public class ProjectViewTests
         quotaState["projects"]![0]!["timeLeft"] = JsonNode.Parse("""{ "minutes": 15, "endsAt": "2026-11-12T17:30:00Z", "sure": "rough" }""");
         Assert.Equal("About 15 minutes left (ends around 17:30) · rough", ProjectViews.Project(quotaState, "weather", TimeZoneInfo.Utc)!.TimeLeft);
 
+        // Only a wait for quota is called so (owner, 23 December 2026: a wait for the tools said "waiting for quota").
+        Assert.Equal("waiting for quota", ProjectViews.Project(quotaState, "weather", TimeZoneInfo.Utc)!.Work!.Steps[1].Status);
+        quotaState["projects"]![0]!["subTasks"]![1]!["waitingOn"] = "tools";
+        var tools = ProjectViews.Project(quotaState, "weather", TimeZoneInfo.Utc)!.Work!;
+        Assert.Equal("waiting", tools.Steps[1].Status);
+        Assert.Equal("tools", tools.WaitingOn);
+
         var cancelledState = SampleState.Working();
         cancelledState["projects"]![0]!["megaTask"]!["status"] = "CANCELLED";
         cancelledState["projects"]![0]!["timeLeft"] = JsonNode.Parse("""{ "minutes": 25, "endsAt": "2026-11-12T17:40:00Z", "sure": "rough" }""");

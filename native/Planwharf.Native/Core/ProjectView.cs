@@ -38,6 +38,8 @@ public sealed record WorkView(string Title, string Status, int Done, int Total, 
     public string StartedAt { get; init; } = "";
     public string CompletedAt { get; init; } = "";
     public string Waiting { get; init; } = "";
+    // What it waits for: "tools", "local" (the local model), or empty for quota.
+    public string WaitingOn { get; init; } = "";
     public IReadOnlyList<StepResult> StepResults { get; init; } = [];
     public string Id { get; init; } = "";
     public string PlainSummary { get; init; } = "";
@@ -393,7 +395,7 @@ public static class ProjectViews
                 return new WorkStep(S(sub["id"]),
                     role,
                     Label(S(sub["assignedModelId"])),
-                    S(sub["status"]).ToUpperInvariant() switch { "PENDING" => S(sub["waitingFor"]).Length > 0 ? "waiting for quota" : "waiting", "RUNNING" => "working", "COMPLETE" => "done", var other => other.ToLowerInvariant() },
+                    S(sub["status"]).ToUpperInvariant() switch { "PENDING" => S(sub["waitingFor"]).Length > 0 && S(sub["waitingOn"]).Length == 0 ? "waiting for quota" : "waiting", "RUNNING" => "working", "COMPLETE" => "done", var other => other.ToLowerInvariant() },
                     S(sub["assignedModelId"]),
                     rawTitle.StartsWith(VerifyPrefix) ? Strings.T("Check the work and fix what fails") : rawTitle,
                     line,
@@ -420,6 +422,7 @@ public static class ProjectViews
                 NextAction = new[] { S(mega["nextAction"]), S(row["next"]), S(row["label"]) }.FirstOrDefault(text => text.Length > 0) ?? "",
                 StartedAt = S(mega["approvedAt"]) is { Length: > 0 } approved ? approved : S(mega["createdAt"]), CompletedAt = S(mega["completedAt"]),
                 Waiting = subs.Select(sub => S(sub["status"]).ToUpperInvariant() == "PENDING" ? S(sub["waitingFor"]) : "").FirstOrDefault(text => text.Length > 0) ?? "",
+                WaitingOn = S(subs.FirstOrDefault(sub => S(sub["status"]).ToUpperInvariant() == "PENDING" && S(sub["waitingFor"]).Length > 0)?["waitingOn"]),
                 PlainSummary = plainSummary,
                 PlainSummaryFrom = plainFrom,
                 CheckOutcomes = ResolveCheckOutcomes(row),

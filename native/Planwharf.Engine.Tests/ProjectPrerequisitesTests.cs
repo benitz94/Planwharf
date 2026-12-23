@@ -537,6 +537,23 @@ public sealed class ProjectPrerequisitesCoordinatorTests : IDisposable
         Assert.Contains("Relink", ProjectPrerequisites.Message(gone));
     }
 
+    // Owner, 23 December 2026: the crew's logs, which git ignores, held whole copies of the project.
+    [Theory]
+    [InlineData(true, ProjectPrerequisiteState.Ready)]
+    [InlineData(false, ProjectPrerequisiteState.Unknown)]
+    public async Task Folders_git_ignores_are_not_part_of_the_project(bool ignored, ProjectPrerequisiteState expected)
+    {
+        const string project = "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>";
+        Write("App/App.csproj", project);
+        for (var i = 0; i < 20; i++) Write($"engineering-logs/caff\u00e8 {i}/App/App.csproj", project);
+        Write(".gitignore", ignored ? "engineering-logs/\n" : "other/\n");
+        Assert.Equal(0, Worktrees.RunGit(new(root, ["init", "-q"], 10000, null)).Status);
+        var report = await ProjectPrerequisites.CheckAsync(root, new Fake(AllTools).Seams());
+        Assert.Equal(expected, report.State);
+        if (ignored) Assert.Equal("App/App.csproj", Assert.Single(Assert.Single(report.Tools).Manifests).Replace('\\', '/'));
+        else Assert.Equal("too-many-roots", report.Problems.Single().Reason);
+    }
+
     [Fact]
     public async Task Bounded_scan_does_not_stop_the_work()
     {

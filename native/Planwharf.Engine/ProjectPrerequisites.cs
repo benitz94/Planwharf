@@ -57,6 +57,7 @@ public static class ProjectPrerequisites
         var discovery = ProjectPrerequisiteDiscovery.Discover(workspaceFolder, new PrerequisiteDiscoveryOptions
         {
             FileSystem = seams.FileSystem,
+            IgnoredFolders = seams.FileSystem is null ? IgnoredByGit(workspaceFolder) : null,
             MaxDepth = seams.MaxDepth ?? ProjectPrerequisiteDiscovery.DefaultMaxDepth,
             MaxEntries = seams.MaxEntries ?? ProjectPrerequisiteDiscovery.DefaultMaxEntries
         });
@@ -88,6 +89,17 @@ public static class ProjectPrerequisites
                 ? ProjectPrerequisiteState.Unknown
                 : ProjectPrerequisiteState.Ready;
         return new ProjectPrerequisiteReport(discovery.WorkspaceRoot, state, tools, discovery.Issues, os.Platform, now);
+    }
+
+    // What git ignores is not the project. The crew's logs held whole copies of Planwharf, each with its own manifests:
+    // more roots than the check allows, and the work could not go on (owner, 23 December 2026).
+    static HashSet<string>? IgnoredByGit(string? folder)
+    {
+        if (ProjectWorkspace.LinkedWorkspace(folder) is not { } root) return null;
+        var reply = Worktrees.RunGit(new(root, ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"], 10000, 8 * 1024 * 1024));
+        // Not a git folder, or no answer: every folder is looked at, as before.
+        return reply.Status != 0 ? null
+            : reply.Stdout.Split('\0').Where(path => path.EndsWith('/')).Select(path => path.TrimEnd('/')).ToHashSet(StringComparer.Ordinal);
     }
 
     static bool BudgetIssue(DiscoveryIssue issue) =>

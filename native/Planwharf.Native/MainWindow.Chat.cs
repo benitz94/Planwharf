@@ -136,7 +136,9 @@ public sealed partial class MainWindow
         {
             var waiting = view.Action == CrewAction.StopTheCrew && view.Work?.Waiting.Length > 0;
             var line = checking ? Strings.T("Checking your AI tools\u2026") : missing.FirstOrDefault()
-                ?? (waiting ? Strings.T("Waiting for quota: the crew starts again by itself. You can change models in Team or in a step\u0027s menu at any time.") : view.Hint);
+                ?? (waiting ? view.Work?.WaitingOn == "tools" ? Strings.T("Waiting for the project\u0027s tools: see the reason above.")
+                    : view.Work?.WaitingOn == "local" ? Strings.T("Waiting for the local model: the crew starts again by itself when it is free.")
+                    : Strings.T("Waiting for quota: the crew starts again by itself. You can change models in Team or in a step\u0027s menu at any time.") : view.Hint);
             hint.Text = view.TimeLeft.Length > 0 ? line + "\n" + view.TimeLeft : line;
             hint.Foreground = missing.Count > 0 ? Palette.Warn : Palette.Muted;
         }
