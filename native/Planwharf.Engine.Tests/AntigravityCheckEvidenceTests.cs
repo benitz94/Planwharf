@@ -38,6 +38,18 @@ public class AntigravityCheckEvidenceTests
         Assert.False(CheckOutcomes.HasUnmetRequiredChecks(checks));
     }
 
+    // Owner's attempt-353, 24 December 2026: the log cuts a command at 512 characters.
+    [Fact]
+    public void A_long_check_is_known_by_its_beginning_unless_another_one_begins_the_same_way()
+    {
+        var check = "node -e \"" + new string('a', 600) + "\"";
+        var cut = check[..512] + "…";
+        Assert.False(CheckOutcomes.HasUnmetRequiredChecks(Classify(Ran(cut, "Command exited with code 0.\n"), check)));
+        Assert.Equal("failed", Outcome(Classify(Ran(cut, "Command exited with code 1.\n"), check)));
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(Classify(Ran(cut, "Command exited with code 0.\n"), check, check + " again")));
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(Classify(Ran("node -e…", "Command exited with code 0.\n"), "node -e 1")));
+    }
+
     [Fact]
     public void The_owners_verification_settles_what_the_worker_before_it_only_reported()
     {

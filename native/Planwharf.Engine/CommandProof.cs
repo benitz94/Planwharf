@@ -85,6 +85,18 @@ public static class CommandProof
         exit == 1 && !SaysProblem.IsMatch(output ?? "") && Split(ActivityEvidence.UnwrapShell(command ?? "")) is { } parts &&
         parts.All(part => part.Before is "" or "&&") && parts.Where(part => Folder(part.Text) is null).ToList() is [var only] && ComparesNoIndex.IsMatch(only.Text + " ");
 
+    static readonly Regex ForOthers = new(
+        @"\b(?:left|leave|reserved|deferred|lasciat[oaie]|riservat[oaie]|rimandat[oaie])\s+(?:for|to|until|al|alla|alle|ai|a|per)\s+(?:the\s+|il\s+|la\s+|le\s+)?(?:owner|user|ci|github|later|next|following|job|parts?|proprietario|utente|parti|parte)\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Something the worker lists as not run because it is not its job: "Windows CI and parts 2/3: left for the owner"
+    /// stopped finished work whose tests had all passed (owner's attempt-362, 25 December 2026). Text that names a test,
+    /// a build or another check still counts as one that did not run, whoever it is left to.
+    /// </summary>
+    public static bool LeftForOthers(string? command, string? evidence) =>
+        ForOthers.IsMatch(evidence ?? "") && !NamesCheck.IsMatch(command ?? "");
+
     static readonly Regex Script = new(@"^(?:python3?|node) -(?:c|e) ", RegexOptions.CultureInvariant);
     static readonly Regex StartsOthers = new(@"subprocess|os\.system|os\.popen|child_process|exec(?:File)?Sync", RegexOptions.CultureInvariant);
     static readonly Regex ShellCouldNotRead = new(@"^\S*(?:bash|zsh|sh): .*(?:unexpected EOF while looking for matching|syntax error)", RegexOptions.CultureInvariant);
@@ -143,24 +155,35 @@ public static class CommandProof
     }
 
     static readonly Regex RunsTests = new(@"^(?:--test|unittest|pytest|test|test:\S+|jest|vitest|mocha)$", RegexOptions.CultureInvariant);
-    static readonly Regex ChangesNoTest = new(@"^(?:-v+|-q+|-B|--verbose|--quiet|PYTHONDONTWRITEBYTECODE=1)$", RegexOptions.CultureInvariant);
+    // How much dotnet prints, with the level as a word of its own.
+    static readonly Regex Wordy = new(@"(?<=^dotnet test\s.*)\s(?:-v|--verbosity)\s+(?:q|quiet|m|minimal|n|normal|d|detailed|diag|diagnostic)(?=\s|$)", RegexOptions.CultureInvariant);
+    static readonly Regex ChangesNoTest = new(@"^(?:--no-restore|--nologo|-v+|-q+|-B|--verbose|--quiet|PYTHONDONTWRITEBYTECODE=1)$", RegexOptions.CultureInvariant);
     static readonly Regex PicksTests = new(@"^(?:--filter|-k|-t|--testNamePattern|--test-name-pattern|-g|--grep)(?<value>=\S+)?$", RegexOptions.CultureInvariant);
 
     /// <summary>
     /// Whether one run of tests holds all the tests of another: "unittest test_a" holds "unittest test_a.One", and
     /// "dotnet test X" holds "dotnet test X --filter Y". Only the text is compared, and any other difference is a no.
+    /// The wider run may be one of several joined with "&amp;&amp;": when they passed, it did.
     /// </summary>
     public static bool Covers(string? whole, string? part)
     {
-        static (string? Folder, string Text)? Only(string? command)
+        static List<(string? Folder, string Text)> Runs(string? command)
         {
-            if (Split(ActivityEvidence.UnwrapShell(command ?? "")) is not { } parts || parts.Any(item => item.Before is not ("" or "&&"))) return null;
-            var runs = parts.Where(item => Folder(item.Text) is null).ToList();
-            return runs.Count == 1 ? (parts.Select(item => Folder(item.Text)).LastOrDefault(dir => dir is not null), runs[0].Text) : null;
+            var runs = new List<(string? Folder, string Text)>();
+            if (Split(ActivityEvidence.UnwrapShell(command ?? "")) is not { } parts || parts.Any(item => item.Before is not ("" or "&&"))) return runs;
+            string? folder = null;
+            foreach (var item in parts)
+                if (Folder(item.Text) is { } dir) folder = dir;
+                else runs.Add((folder, item.Text));
+            return runs;
         }
-        static List<string> Words(string text) => text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Where(word => !ChangesNoTest.IsMatch(word)).ToList();
+        return Runs(part) is [var some] && Runs(whole).Any(all => Holds(all, some));
+    }
 
-        if (Only(whole) is not { } all || Only(part) is not { } some) return false;
+    static bool Holds((string? Folder, string Text) all, (string? Folder, string Text) some)
+    {
+        static List<string> Words(string text) => Wordy.Replace(text, "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Where(word => !ChangesNoTest.IsMatch(word)).ToList();
+
         if (all.Folder is not null && some.Folder is not null && !SameFolder(all.Folder, some.Folder)) return false;
         var (wide, narrow) = (Words(all.Text), Words(some.Text));
         var runner = wide.FindIndex(RunsTests.IsMatch);

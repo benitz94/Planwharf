@@ -133,6 +133,23 @@ public class CheckOutcomesTests
         Assert.Equal(unmet, CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate(entries)));
     }
 
+    // Owner's attempt-362, 25 December 2026: the verifier listed what was not its job, after every suite had passed.
+    [Theory]
+    [InlineData("Windows/macOS CI, Native AOT publish, manual desktop inspection, and job 80b parts 2/3", "Not run in this Linux Part 1 verification subtask; left for the owner, GitHub Actions CI, and Job 80b Parts 2 and 3.", false)]
+    [InlineData("npm run cerebellum-bench", "Not run: lasciata al proprietario", false)]
+    [InlineData("npm run cerebellum-bench", "Not run: Ollama is not installed", true)]
+    [InlineData("npm run cerebellum-bench", "Not run: no time left to finish", true)]
+    [InlineData("npm test", "Not run; left for the owner", true)]
+    [InlineData("the whole test suite", "Not run; left for a later part", true)]
+    public void What_is_left_for_the_owner_or_a_later_part_does_not_stop_finished_work(string named, string evidence, bool unmet)
+    {
+        var said = new JsonObject { ["command"] = named, ["status"] = "NOT_RUN", ["evidence"] = evidence, ["attemptId"] = "attempt-2", ["provenance"] = CheckOutcomes.Reported };
+        var ran = new JsonObject { ["command"] = "node --test", ["exitCode"] = 0, ["attemptId"] = "attempt-2", ["provenance"] = CheckOutcomes.Observed };
+        Assert.Equal(unmet, CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([(JsonObject)ran.DeepClone(), (JsonObject)said.DeepClone()])));
+        // Alone it proves nothing.
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([said])));
+    }
+
     // Owner, 24 December 2026: git ends with 1 for every new file here, and with 3 when it finds bad spaces.
     [Theory]
     [InlineData("git diff --no-index --check -- /dev/null packages/brain/test/new.test.ts", 1, "", true)]
@@ -549,6 +566,10 @@ public class CheckOutcomesTests
     [InlineData("pytest tests", "pytest tests/test_a.py::test_x -q", true)]
     [InlineData("cd native && dotnet test Engine.Tests", "dotnet test Engine.Tests --filter Name~X", true)]
     [InlineData("npm test", "npm test", true)]
+    [InlineData("dotnet build App && dotnet test Engine.Tests && dotnet test Native.Tests", "dotnet test Native.Tests --filter \"Name~X|Name~Y\" --no-restore -v normal", true)]
+    [InlineData("dotnet test Native.Tests; echo done", "dotnet test Native.Tests --filter Name~X", false)]
+    [InlineData("dotnet build App && dotnet test Engine.Tests", "dotnet test Native.Tests --filter Name~X", false)]
+    [InlineData("cd a && npm test && cd ../b && npm run lint", "cd b && npm test", false)]
     [InlineData("python3 -m unittest test_a.One", "python3 -m unittest test_a", false)]
     [InlineData("python3 -m unittest test_a", "python3 -m unittest test_ab", false)]
     [InlineData("pytest a.py", "pytest a.py b.py", false)]

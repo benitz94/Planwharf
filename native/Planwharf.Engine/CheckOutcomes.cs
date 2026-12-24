@@ -206,7 +206,9 @@ public static class CheckOutcomes
                 command["setAside"] = true;
                 onlyShown = true;
             }
-            command["required"] = !onlyShown && !onlyReport && !checkedLater && !typedBefore && group.Any(item => Flag(item.Entry, "required"));
+            var forOthers = Text(command["outcome"]) == DidNotRun && Text(command["provenance"]) == Reported &&
+                CommandProof.LeftForOthers(Text(command["command"]), Text(command["rawEvidence"]?["evidence"]));
+            command["required"] = !onlyShown && !onlyReport && !checkedLater && !typedBefore && !forOthers && group.Any(item => Flag(item.Entry, "required"));
             command["runtime"] = group.Any(item => Flag(item.Entry, "runtime"));
             command["evidenceIndexes"] = new JsonArray(group.Select(item => (JsonNode?)JsonValue.Create(item.Index)).ToArray());
             commands.Add((JsonNode)command);
