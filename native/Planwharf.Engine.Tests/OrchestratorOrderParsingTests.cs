@@ -560,6 +560,26 @@ public class OrchestratorOrderParsingTests
         Assert.Equal("Message names a different project from the selected recipient. Select the intended project before sending.", res.Reason);
     }
 
+    // Owner, 24 December 2026: a plan for one project was refused because it said "with Planwharf stopped".
+    [Theory]
+    [InlineData("Improve the rules in packages/brain and add tests. I run the real benchmark by hand, con Planwharf fermo.", true)]
+    [InlineData("Fallo con Planwharf fermo", true)]
+    [InlineData("Copy the retry idea that Beta already uses, then add the tests for it here", true)]
+    [InlineData("Read the alphabetagamma file", true)]
+    [InlineData("Stop Planwharf", false)]
+    [InlineData("ferma il progetto Planwharf adesso", false)]
+    [InlineData("Resume Beta and then run every test again until all of them pass", false)]
+    [InlineData("Tell me about Beta", false)]
+    [InlineData("How is p2 going?", false)]
+    public void A_message_is_refused_only_when_it_is_meant_for_another_project(string message, bool accepted)
+    {
+        var snap = new OrchestratorSnapshot([new ProjectSummary("p1", "Alpha"), new ProjectSummary("p2", "Beta"), new ProjectSummary("p3", "Planwharf")]);
+        var res = OrchestratorOrderParsing.RouteAsk(message, snap, "p1");
+        Assert.Equal(accepted, res.Ok);
+        if (accepted) Assert.True(res.TargetProject is null || res.TargetProject.Id == "p1");
+        if (accepted) Assert.Null(res.Order);
+    }
+
     [Fact]
     public void RouteAsk_MultiProjectAmbiguity_FailsWithReason()
     {

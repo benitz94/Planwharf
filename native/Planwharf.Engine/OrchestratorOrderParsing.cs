@@ -563,6 +563,26 @@ public static partial class OrchestratorOrderParsing
         return PickAskedProject(OrchestratorSnapshot.FromJson(snapNode), projectId, question);
     }
 
+    /// <summary>
+    /// Whether a message sent to one project is meant for the other one it names: an order for it, or a short message about it.
+    /// Work described at length may name another project, and Planwharf is also the name of the app: a plan that said
+    /// "with Planwharf stopped" was refused (owner, 24 December 2026). Such a message still acts only on the selected project.
+    /// </summary>
+    public static bool IsMeantFor(string message, string? id, string? name)
+    {
+        const int ShortWords = 8;
+        var isShort = message.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length <= ShortWords;
+        foreach (var called in new[] { id, name })
+        {
+            if (string.IsNullOrWhiteSpace(called)) continue;
+            var whole = @"(?<![\p{L}\p{N}_])" + Regex.Escape(called.Trim()) + @"(?![\p{L}\p{N}_])";
+            const RegexOptions Options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+            if (Regex.IsMatch(message, @"^\s*(?:please\s+|per favore\s+)?(?:start|stop|resume|approve|skip|avvia|ferma|riprendi|approva|salta)\s+(?:[\p{L}']+\s+){0,3}" + whole, Options)) return true;
+            if (isShort && !called.Trim().Equals("Planwharf", StringComparison.OrdinalIgnoreCase) && Regex.IsMatch(message, whole, Options)) return true;
+        }
+        return false;
+    }
+
     private static OrderRouteResult RouteAskInternal(
         string? question,
         OrchestratorSnapshot? snap,
@@ -608,7 +628,7 @@ public static partial class OrchestratorOrderParsing
             effectiveProjectId = explicitlyNamedCommand.Id;
 
         if (!string.IsNullOrEmpty(effectiveProjectId) &&
-            mentionedProjects.Any(row => !string.Equals(row.Id, effectiveProjectId, StringComparison.Ordinal)))
+            mentionedProjects.Any(row => !string.Equals(row.Id, effectiveProjectId, StringComparison.Ordinal) && IsMeantFor(q, row.Id, row.Name)))
         {
             return new OrderRouteResult(false, Reason: "Message names a different project from the selected recipient. Select the intended project before sending.");
         }

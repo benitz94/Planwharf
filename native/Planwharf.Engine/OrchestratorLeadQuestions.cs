@@ -1512,7 +1512,7 @@ public static partial class OrchestratorLeadQuestions
                 if (matched) { projectId = Text(candidate, "id"); break; }
             }
         }
-        if (projectId is not null && mentionedProjects.Any(r => Text(r, "id") != projectId))
+        if (projectId is not null && mentionedProjects.Any(r => Text(r, "id") != projectId && OrchestratorOrderParsing.IsMeantFor(q, Text(r, "id"), Text(r, "name"))))
             return Fail("Message names a different project from the selected recipient. Select the intended project before sending.");
         if (projectId is null && mentionedProjects.Count > 1)
             return Fail("Message names multiple projects. Select the intended recipient.");
