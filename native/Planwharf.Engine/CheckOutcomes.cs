@@ -92,7 +92,7 @@ public static class CheckOutcomes
             signal = null;
         var outcome = exit == 127 || Flag(raw, "launchFailed") || signal == DidNotRun ? DidNotRun
             : Flag(raw, "timedOut") || signal == TimedOut ? TimedOut
-            : observed && exit.HasValue ? (exit == 0 ? Passed : Failed)
+            : observed && exit.HasValue ? (exit == 0 || CommandProof.OnlyDiffers(Text(raw["command"]), exit, Text(raw["output"])) ? Passed : Failed)
             : claimed;
         return new JsonObject
         {

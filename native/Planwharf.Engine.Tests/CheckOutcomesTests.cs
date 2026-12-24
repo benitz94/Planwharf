@@ -133,6 +133,28 @@ public class CheckOutcomesTests
         Assert.Equal(unmet, CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate(entries)));
     }
 
+    // Owner, 24 December 2026: git ends with 1 for every new file here, and with 3 when it finds bad spaces.
+    [Theory]
+    [InlineData("git diff --no-index --check -- /dev/null packages/brain/test/new.test.ts", 1, "", true)]
+    [InlineData("/bin/bash -lc 'git diff --no-index --check -- /dev/null new.ts'", 1, null, true)]
+    [InlineData("cd packages/brain && git diff --check --no-index /dev/null new.ts", 1, "Exit code 1", true)]
+    [InlineData("git diff --no-index --check -- /dev/null new.ts", 3, "new.ts:1: trailing whitespace.\n+bad  ", false)]
+    [InlineData("git diff --no-index --check -- /dev/null new.ts", 1, "new.ts:1: trailing whitespace.\n+bad  ", false)]
+    [InlineData("git diff --no-index --check -- /dev/null gone.ts", 1, "error: Could not access 'gone.ts'", false)]
+    [InlineData("git diff --no-index --check --exit-code -- a.txt b.txt", 1, "", false)]
+    [InlineData("git diff --no-index -- a.txt b.txt", 1, "", false)]
+    [InlineData("git diff --check", 1, "", false)]
+    [InlineData("npm test && git diff --no-index --check -- /dev/null new.ts", 1, "", false)]
+    public void A_new_file_without_bad_spaces_passes_its_check(string command, int exit, string? output, bool passed)
+    {
+        var outcomes = CheckOutcomes.Aggregate([new JsonObject
+        {
+            ["command"] = command, ["exitCode"] = exit, ["output"] = output, ["provenance"] = CheckOutcomes.Observed, ["attemptId"] = "attempt-1"
+        }]);
+        Assert.Equal(passed ? CheckOutcomes.Passed : CheckOutcomes.Failed, outcomes["outcome"]!.GetValue<string>());
+        Assert.Equal(!passed, CheckOutcomes.HasUnmetRequiredChecks(outcomes));
+    }
+
     [Fact]
     public void Showing_a_report_that_says_not_run_is_not_a_check_that_did_not_run()
     {

@@ -73,6 +73,18 @@ public static class CommandProof
         return code is 0 or 127 ? null : code;
     }
 
+    static readonly Regex ComparesNoIndex = new(@"^git (?:-\S+ )*diff(?=.*\s--no-index\s)(?=.*\s--check\s)(?!.*\s(?:--exit-code|--quiet)\s)", RegexOptions.CultureInvariant);
+    static readonly Regex SaysProblem = new(@"^(?:(?:error|fatal|usage|warning): |.+:\d+: )", RegexOptions.CultureInvariant | RegexOptions.Multiline | RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// "git diff --no-index --check -- /dev/null new.ts" looks for bad spaces in a file that git does not know yet. It ends
+    /// with 1 only because the two files differ, which a new file always does, and with 3 when it finds bad spaces.
+    /// That 1 read as "Tests failed" on finished work (owner, 24 December 2026). A file it cannot read also gives 1, but says so.
+    /// </summary>
+    public static bool OnlyDiffers(string? command, int? exit, string? output) =>
+        exit == 1 && !SaysProblem.IsMatch(output ?? "") && Split(ActivityEvidence.UnwrapShell(command ?? "")) is { } parts &&
+        parts.All(part => part.Before is "" or "&&") && parts.Where(part => Folder(part.Text) is null).ToList() is [var only] && ComparesNoIndex.IsMatch(only.Text + " ");
+
     static readonly Regex Script = new(@"^(?:python3?|node) -(?:c|e) ", RegexOptions.CultureInvariant);
     static readonly Regex StartsOthers = new(@"subprocess|os\.system|os\.popen|child_process|exec(?:File)?Sync", RegexOptions.CultureInvariant);
     static readonly Regex ShellCouldNotRead = new(@"^\S*(?:bash|zsh|sh): .*(?:unexpected EOF while looking for matching|syntax error)", RegexOptions.CultureInvariant);
