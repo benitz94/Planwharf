@@ -84,26 +84,54 @@ public static class WorkerResult
         return "Planwharf structured result contract:\nWrite one UTF-8 JSON object to " + Text(opts, "structuredResultPath") + ". If a write_result tool is provided, submit the JSON through that tool instead of writing the result with write_file." + answerCopy + " Use these exact identity fields:\n" + json + "\n" + tail + " Keep the text execution evidence separate.";
     }
 
-    // A COMPLETE result naming a nonexistent file is a false claim. A missing path
-    // is accepted only when Git tracks it, which is what a deletion looks like.
-    public static string[] MissingClaims(JsonNode? result, string folder)
+    // A COMPLETE result naming a nonexistent file is a false claim. A missing path is accepted only when Git tracks it,
+    // or when it was there, unknown to Git, before the worker started: that is what a deletion looks like.
+    public static string[] MissingClaims(JsonNode? result, string folder, IReadOnlySet<string>? before = null)
     {
         if (Text(result, "status") != "COMPLETE" || StructuredFinal.Field(result, "filesChanged") is not JsonArray files) return [];
         return files.Select(StructuredFinal.String).Where(f => f is not null && StructuredFinal.Trim(f).Length > 0)
-            .Select(f => f!).Where(f => !Known(f, folder)).ToArray();
+            .Select(f => f!).Where(f => !Known(f, folder, before)).ToArray();
     }
 
-    static bool Known(string file, string folder) => Path.Exists(Path.GetFullPath(file, Path.GetFullPath(folder))) || Tracked(file, folder);
+    static bool Known(string file, string folder, IReadOnlySet<string>? before)
+    {
+        var full = Path.GetFullPath(file, Path.GetFullPath(folder));
+        return Path.Exists(full) || before?.Contains(full) == true || Tracked(file, folder);
+    }
+
+    /// <summary>The files of a folder that Git does not know, read before a worker starts: once one is removed, nothing else says it was there.</summary>
+    public static IReadOnlySet<string> UntrackedFiles(string folder)
+    {
+        var files = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        try
+        {
+            var start = new ProcessStartInfo("git")
+            {
+                WorkingDirectory = folder, CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
+                StandardOutputEncoding = new System.Text.UTF8Encoding(false)
+            };
+            foreach (var arg in new[] { "ls-files", "--others", "--exclude-standard", "-z" }) start.ArgumentList.Add(arg);
+            using var process = Process.Start(start)!;
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            var stderr = process.StandardError.ReadToEndAsync();
+            if (!process.WaitForExit(15000)) { process.Kill(true); return files; }
+            if (!Diary.Settled("git ls-files", stdout, stderr) || process.ExitCode != 0) return files;
+            var root = Path.GetFullPath(folder);
+            foreach (var file in stdout.Result.Split('\0', StringSplitOptions.RemoveEmptyEntries)) files.Add(Path.GetFullPath(file, root));
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException or InvalidOperationException) { }
+        return files;
+    }
 
     static readonly System.Text.RegularExpressions.Regex Note = new(@"^(\S.*?)\s+\([^()]*\)\s*$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     // "plan.md (ignored local file)": a worker's note after the name of a file that is there. Read as part of the name, it
     // failed finished work (owner's attempt-277, 23 December 2026).
-    static JsonObject WithoutNotes(JsonObject result, string folder)
+    static JsonObject WithoutNotes(JsonObject result, string folder, IReadOnlySet<string>? before)
     {
         if (Text(result, "status") != "COMPLETE" || result["filesChanged"] is not JsonArray files) return result;
         var names = files.Select(file => StructuredFinal.String(file) is { } text && Note.Match(text) is { Success: true } note
-            && !Known(text, folder) && Known(note.Groups[1].Value, folder) ? JsonValue.Create(note.Groups[1].Value) : file?.DeepClone()).ToArray();
+            && !Known(text, folder, before) && Known(note.Groups[1].Value, folder, before) ? JsonValue.Create(note.Groups[1].Value) : file?.DeepClone()).ToArray();
         if (JsonNode.DeepEquals(files, new JsonArray(names.Select(name => name?.DeepClone()).ToArray()))) return result;
         var copy = result.DeepClone().AsObject();
         copy["filesChanged"] = new JsonArray(names);
@@ -126,10 +154,10 @@ public static class WorkerResult
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException) { return false; }
     }
 
-    public static JsonObject RejectMissingClaims(JsonObject result, string folder)
+    public static JsonObject RejectMissingClaims(JsonObject result, string folder, IReadOnlySet<string>? before = null)
     {
-        result = WithoutNotes(result, folder);
-        var missing = MissingClaims(result, folder);
+        result = WithoutNotes(result, folder, before);
+        var missing = MissingClaims(result, folder, before);
         if (missing.Length == 0) return result;
         var copy = result.DeepClone().AsObject();
         copy["status"] = "FAILED";

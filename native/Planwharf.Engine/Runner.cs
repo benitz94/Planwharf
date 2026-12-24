@@ -2148,6 +2148,7 @@ public static class Runner
             if (v != null) psi.Environment[k] = v;
         }
         psi.Environment[CrewStepVariable] = "1";
+        var untrackedBefore = string.IsNullOrEmpty(opts.StructuredResultPath) ? null : WorkerResult.UntrackedFiles(opts.Folder);
 
         Process child;
         try
@@ -2317,7 +2318,7 @@ public static class Runner
                 var resNode = WorkerResult.ReadJSON(opts.StructuredResultPath) as JsonObject;
                 if (WorkerResult.ValidateResult(resNode, identity))
                 {
-                    var checkedRes = WorkerResult.RejectMissingClaims(resNode!, opts.Folder);
+                    var checkedRes = WorkerResult.RejectMissingClaims(resNode!, opts.Folder, untrackedBefore);
                     if (checkedRes != resNode)
                     {
                         resNode = checkedRes;

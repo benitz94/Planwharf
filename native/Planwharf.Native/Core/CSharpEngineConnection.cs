@@ -432,7 +432,8 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
         var snap = await Orchestrator.SnapshotAsync().ConfigureAwait(false);
         var roster = Orchestrator.Roster();
         var lead = Orchestrator.LeadModel();
-        return PhoneSnapshot(snap, Orchestrator.Store, roster, id => Orchestrator.ProjectLeadLabel(id, lead));
+        var team = new Lazy<IReadOnlyList<JsonObject>>(() => Orchestrator.RosterRows());
+        return PhoneSnapshot(snap, Orchestrator.Store, roster, id => Orchestrator.ProjectLeadLabel(id, lead, () => team.Value));
     }
 
     // The snapshot the phone reads. Each sub-task goes as it is stored, as the screens get it, because the phone's

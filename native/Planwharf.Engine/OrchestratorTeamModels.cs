@@ -351,6 +351,8 @@ public static class OrchestratorTeamModels
         var accountRoles = Object(store, "accountModelRoles");
         var bindings = Object(store, "accountBindings");
         var normalized = NormalizeModels(context.Models);
+        // One policy for a company, read once: worked out again for every model, it read every model of the company each time.
+        var companyPolicies = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
         return Array(Rows(normalized).Select(item =>
         {
             var id = S(item["id"]);
@@ -390,7 +392,8 @@ public static class OrchestratorTeamModels
                 ModelPolicy.MigratePolicy(item["policy"] ?? new JsonObject()), ModelPolicy.MigratePolicy(P(store["modelPolicies"], id) ?? new JsonObject())));
             if (provider is not null)
             {
-                var shared = (JsonObject)ProviderPolicy.ProviderPolicyFor(provider, context.Models as JsonArray, store)["policy"]!;
+                if (!companyPolicies.TryGetValue(providerId, out var shared))
+                    companyPolicies[providerId] = shared = ProviderPolicy.GetPolicyAndSource(provider, context.Models as JsonArray, store).Policy;
                 item["policy"] = new JsonObject { ["minRemainingPercent"] = shared["minRemainingPercent"]?.DeepClone(),
                     ["warningRemainingPercent"] = shared["warningRemainingPercent"]?.DeepClone(), ["fallbackModelId"] = null, ["alwaysApprove"] = shared["alwaysApprove"]?.DeepClone() };
                 item["fallbackProviderId"] = shared["fallbackProviderId"]?.DeepClone(); item["policyScope"] = providerId;

@@ -578,10 +578,10 @@ public sealed partial class Orchestrator
 
     // Order is always state, then catalog. State snapshots already own the first gate
     // when they call the roster collaborator; neither gate is held across an await.
-    T WithTeamState<T>(Func<T> work) => _state.WithStore(() =>
+    T WithTeamState<T>(Func<T> work, [System.Runtime.CompilerServices.CallerMemberName] string holder = "") => _state.WithStore(() =>
     {
         lock (_catalogGate) return work();
-    });
+    }, holder);
 
     public JsonArray Roster(string? projectId = null)
         => WithTeamState(() => OrchestratorTeamModels.BuildRoster(RosterContext(projectId)));
@@ -607,11 +607,14 @@ public sealed partial class Orchestrator
 
     public string ProjectLeadLabel(string projectId) => ProjectLeadLabel(projectId, LeadModel());
 
-    public string ProjectLeadLabel(string projectId, JsonObject? shared)
+    public string ProjectLeadLabel(string projectId, JsonObject? shared) => ProjectLeadLabel(projectId, shared, () => RosterRows());
+
+    /// <summary>The lead's name of a project, from a team already read: a screen with many projects reads it once, and only if a project has its own lead.</summary>
+    public string ProjectLeadLabel(string projectId, JsonObject? shared, Func<IReadOnlyList<JsonObject>> team)
     {
         var teams = Store["projectTeams"] as JsonObject;
         var own = teams is not null && teams.ContainsKey(projectId) ? Text((teams[projectId] as JsonObject)?["orchestratorId"]) : "";
-        var model = string.IsNullOrEmpty(own) ? shared : Roster().OfType<JsonObject>().FirstOrDefault(item => Text(item["id"]) == own);
+        var model = string.IsNullOrEmpty(own) ? shared : team().FirstOrDefault(item => Text(item["id"]) == own);
         if (model is null) return OrchestratorState.OrchestratorDefaultName;
         var label = Text(model["label"]);
         return string.IsNullOrEmpty(label) ? Text(model["id"]) : label;

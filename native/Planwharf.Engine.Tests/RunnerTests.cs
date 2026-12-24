@@ -1035,6 +1035,54 @@ public sealed class RunnerTests
         }
     }
 
+    // The owner's attempt-323, 23 December 2026: the step was to remove two files that git had never known. They were
+    // removed, and the finished step was refused because "no such file" was found.
+    [Theory]
+    [InlineData("extra é.json", "COMPLETE")]
+    [InlineData("ghost.json", "FAILED")]
+    public void Run_accepts_the_removal_of_a_file_git_never_knew_and_refuses_one_that_was_never_there(string named, string expected)
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "pw-runner-removed-" + Guid.NewGuid());
+        var folder = Path.Combine(tempDir, "proj");
+        Directory.CreateDirectory(folder);
+        try
+        {
+            using (var git = Process.Start(new ProcessStartInfo("git", "init -q") { WorkingDirectory = folder })!) git.WaitForExit();
+            var extra = Path.Combine(folder, "extra é.json");
+            File.WriteAllText(extra, "{}");
+            var structuredPath = Path.Combine(tempDir, "res.json");
+            var jobFile = Path.Combine(tempDir, "job.json");
+            File.WriteAllText(jobFile, JsonSerializer.Serialize(new
+            {
+                linkedFolder = folder, folder, result = Path.Combine(tempDir, "res.txt"), attempt = "attempt-gone", resultId = "R-gone", subTaskId = "sub-gone", megaTaskId = "mega-gone",
+                structuredResultPath = structuredPath, exitPath = Path.Combine(tempDir, "res.exit.json"), worker = "AgyWorker",
+                model = new { provider = "antigravity", adapter = "antigravity", cli = "gemini-4-hydrogen-medium", modelRouting = "configured", alwaysApprove = true }
+            }));
+            var answer = "```json\n" + new JsonObject
+            {
+                ["resultId"] = "R-gone", ["attemptId"] = "attempt-gone", ["subTaskId"] = "sub-gone", ["megaTaskId"] = "mega-gone",
+                ["status"] = "COMPLETE", ["summary"] = "Removed", ["filesChanged"] = new JsonArray(named), ["tests"] = new JsonArray(),
+                ["blockers"] = new JsonArray(), ["nextAction"] = "none"
+            }.ToJsonString() + "\n```";
+            var row = new JsonObject { ["event"] = "result", ["result"] = new JsonObject { ["conversation_id"] = "talk-1", ["status"] = "SUCCESS", ["response"] = answer } };
+            var script = Path.Combine(tempDir, "script.json");
+            File.WriteAllText(script, new JsonArray(new JsonObject { ["stdout"] = row.ToJsonString() + "\n", ["exitCode"] = 0 }).ToJsonString());
+
+            Runner.Run(["node", "runner.cjs", "--job-file", jobFile], new StringWriter(), new StringWriter(), processRunner: _ =>
+            {
+                File.Delete(extra);
+                return StartFake(script);
+            });
+
+            Assert.Equal(expected, JsonNode.Parse(File.ReadAllText(structuredPath))!["status"]!.GetValue<string>());
+        }
+        finally
+        {
+            ProviderAdapters.ResetBuiltIns();
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
     // The owner's attempt-264, 22 December 2026: a local worker wrote 19 MB, delivered its result in the last line, and
     // Planwharf had stopped listening after the first 8 MB. Nine minutes of good work were done again.
     [Fact]

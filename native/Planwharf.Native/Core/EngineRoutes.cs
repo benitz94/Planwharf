@@ -867,7 +867,8 @@ public static partial class EngineRoutes
             var (roster, lead, id) = services.Orchestrator.WithTeam(scope, () =>
                 (services.Orchestrator.Roster(scope), services.Orchestrator.LeadModel(), services.Orchestrator.LeadId()));
             var labels = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (var project in snapshot.Projects) labels[project.Id] = services.Orchestrator.ProjectLeadLabel(project.Id, lead);
+            var team = new Lazy<IReadOnlyList<JsonObject>>(() => services.Orchestrator.RosterRows());
+            foreach (var project in snapshot.Projects) labels[project.Id] = services.Orchestrator.ProjectLeadLabel(project.Id, lead, () => team.Value);
             return (roster, lead, id, labels);
         });
         var asked = clock.ElapsedMilliseconds;
