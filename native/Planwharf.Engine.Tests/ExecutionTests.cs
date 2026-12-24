@@ -773,6 +773,27 @@ public sealed class ExecutionTests
         if (!concurrent) Assert.Equal("[\"outside.cs\"]", f.Sub["scopeViolation"]!.ToJsonString());
     }
 
+    // Owner's computer, 24 December 2026 (attempt-332): the worker listed as changed two files of other steps that it had
+    // only read, and its finished step was blocked.
+    [Theory]
+    [InlineData("""{"name":"Read","input":{"file_path":"/w/outside.cs"}}""", """{"name":"Bash","input":{"command":"git status --short"}}""", "COMPLETE")]
+    [InlineData("""{"name":"Read","input":{"file_path":"/w/outside.cs"}}""", """{"name":"Edit","input":{"file_path":"/w/src/a.cs"}}""", "COMPLETE")]
+    [InlineData("""{"name":"Read","input":{"file_path":"/w/outside.cs"}}""", """{"name":"Edit","input":{"file_path":"/w/outside.cs"}}""", "BLOCKED")]
+    [InlineData("""{"name":"Read","input":{"file_path":"/w/outside.cs"}}""", """{"name":"Bash","input":{"command":"git status; sed -i s/a/b/ *.cs"}}""", "BLOCKED")]
+    [InlineData("""{"name":"Read","input":{"file_path":"/w/outside.cs"}}""", """{"name":"Task","input":{"prompt":"go on"}}""", "BLOCKED")]
+    [InlineData("""{"name":"Read","input":{"file_path":"/w/other.cs"}}""", """{"name":"Bash","input":{"command":"git status"}}""", "BLOCKED")]
+    public void AClaimedFileThatTheLogShowsWasOnlyReadIsNotAScopeViolation(string first, string second, string expected)
+    {
+        var f = new CollectionFixture();
+        var lines = new[] { first, second }.Select(tool => { var part = Obj(tool); part["type"] = "tool_use";
+            return new JsonObject { ["type"] = "assistant", ["message"] = new JsonObject { ["content"] = new JsonArray(part) } }.ToJsonString(); });
+        f.Files.Content[Text(f.Part["logPath"])] = Encoding.UTF8.GetBytes("[note] start\n" + string.Join("\n", lines) + "\n");
+        var result = f.Result(); result["filesChanged"] = new JsonArray("src/a.cs", "outside.cs"); f.Evidence(result); f.Collect();
+        Assert.Equal(expected, Text(f.Sub["status"]));
+        // The files kept with the result are the ones it may have changed.
+        Assert.Equal(expected == "COMPLETE" ? "[\"src/a.cs\"]" : "[\"src/a.cs\",\"outside.cs\"]", f.Bridge.Data.Results[0]!["filesChanged"]!.ToJsonString());
+    }
+
     [Fact]
     public void ReportedScopeViolationStillBlocksWhileOthersRunAndIsolatedCommitInspectionFailsClosed()
     {

@@ -727,6 +727,34 @@ public sealed partial class ExecutionBridge
     Worktrees.GitReply? GitReply(string folder, IReadOnlyList<string> args, int timeout = 4000, int bytes = 8 * 1024 * 1024) =>
         Options.Git?.Invoke(new Worktrees.GitCall(folder, args, timeout, bytes));
 
+    static readonly string[] ReadingTools = ["Read", "Grep", "Glob", "LS", "TodoWrite", "StructuredOutput"];
+    static readonly string[] EditingTools = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
+
+    // The files that the worker's own log proves it opened and never changed. One tool or shell command that could have
+    // changed them unseen, and none is proved.
+    static HashSet<string> OnlyRead(string log, IReadOnlyCollection<string> files)
+    {
+        var read = new HashSet<string>(StringComparer.Ordinal); var edited = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var line in log.Split('\n'))
+        {
+            if (!line.Contains("\"tool_use\"", StringComparison.Ordinal)) continue;
+            JsonObject? row;
+            try { row = JsonNode.Parse(line) as JsonObject; } catch (System.Text.Json.JsonException) { return []; }
+            if (Execution.Text(row?["type"]) != "assistant" || (row!["message"] as JsonObject)?["content"] is not JsonArray content) continue;
+            foreach (var tool in content.OfType<JsonObject>().Where(part => Execution.Text(part["type"]) == "tool_use"))
+            {
+                var name = Execution.Text(tool["name"]); var input = tool["input"] as JsonObject;
+                var path = Slash(input?["file_path"] ?? input?["notebook_path"]);
+                var named = files.Where(file => path == file || path.EndsWith("/" + file, StringComparison.Ordinal));
+                if (name == "Read") read.UnionWith(named);
+                else if (EditingTools.Contains(name)) { if (path.Length == 0) return []; edited.UnionWith(named); }
+                else if (name == "Bash" ? !Regex.IsMatch(Execution.Text(input?["command"]), @"\A(?:git (?:status|log|diff|show)|ls|cat|head|tail|wc|grep)(?: (?!--output)[\w./:=@~^-]+)*\z") : !ReadingTools.Contains(name)) return [];
+            }
+        }
+        read.ExceptWith(edited);
+        return read;
+    }
+
     JsonObject ScopeCheck(JsonObject mega, JsonObject sub, JsonObject part, JsonObject result)
     {
         if (Execution.Text(result["status"]) != "COMPLETE" || sub["scope"] is not JsonArray { Count: > 0 } own) return result;
@@ -748,6 +776,13 @@ public sealed partial class ExecutionBridge
         var outside = new List<string>();
         void Add(string file) { if (file.Length > 0 && !InScope(file, scope) && !outside.Contains(file, StringComparer.Ordinal)) outside.Add(file); }
         foreach (var file in result["filesChanged"] as JsonArray ?? []) Add(Slash(file));
+        // Small models also list files they only read. Git is still asked below about what really changed.
+        if (outside.Count > 0 && OnlyRead(ReadText(Execution.Text(part["logPath"])), outside) is { Count: > 0 } read)
+        {
+            outside.RemoveAll(read.Contains);
+            result = (JsonObject)result.DeepClone();
+            result["filesChanged"] = StringArray(result["filesChanged"]!.AsArray().Select(Execution.Text).Where(file => !read.Contains(Slash(JsonValue.Create(file)))));
+        }
         var others = all.Where(s => !ReferenceEquals(s, sub)).ToArray();
         var alone = !others.Any(s => Execution.Text(s["status"]) == "RUNNING" || (Execution.Truthy(s["finishedAt"]) &&
             Execution.Truthy(part["startedAt"]) && string.CompareOrdinal(Execution.Text(s["finishedAt"]), Execution.Text(part["startedAt"])) > 0));
