@@ -273,7 +273,17 @@ public static class ActivityEvidence
     static JsonObject Settling(List<JsonObject> order, IEnumerable<string> checks)
     {
         var entries = new JsonArray();
-        foreach (var check in checks.Distinct(StringComparer.Ordinal))
+        var named = checks.Distinct(StringComparer.Ordinal).ToList();
+        // Antigravity's log keeps the first 512 characters of a command and ends it with "…": a long check that the
+        // verifier had really run read as "reported only" and held the next part (owner's attempt-353, 24 December 2026).
+        // The beginning stands for a check only when no other named check begins the same way.
+        foreach (var entry in order)
+        {
+            if (TryString(entry["command"]) is not { Length: > 512 } cut || !cut.EndsWith('…')) continue;
+            var whole = named.Where(check => check.Length > cut.Length && check.StartsWith(cut[..^1], StringComparison.Ordinal)).ToList();
+            if (whole.Count == 1) entry["command"] = whole[0];
+        }
+        foreach (var check in named)
         {
             var last = order.Select(entry => (Entry: entry, Relation: CommandProof.Relate(TryString(entry["command"]), check)))
                 .LastOrDefault(item => item.Relation != CommandProof.Relation.Unrelated);

@@ -601,7 +601,7 @@ public sealed partial class ExecutionBridge
     }
 
     // One more each time a worker's log is understood better, so checks saved as unmet are read once more.
-    const int CheckReader = 4;
+    const int CheckReader = 5;
 
     JsonObject ResultCheckOutcomes(JsonObject result, JsonObject mega, JsonObject? sub)
     {
