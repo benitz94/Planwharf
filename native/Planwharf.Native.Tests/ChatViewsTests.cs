@@ -779,4 +779,287 @@ public class ChatViewsTests
         AddEvent(unownedJobSnapshot, CrewEvent("e4", "SUBTASK_COMPLETED", "Fourth", reference: """{"resultId":"r","megaTaskId":"m-blank-owner"}"""));
         Assert.Equal(("Opus 5.5", "claude"), (SingleCrew(unownedJobSnapshot).Speaker, SingleCrew(unownedJobSnapshot).Provider));
     }
+
+    static JsonObject DecisionSnapshot(params JsonObject[] openDecisions) => new()
+    {
+        ["projects"] = new JsonArray(new JsonObject
+        {
+            ["id"] = "p",
+            ["openDecisions"] = new JsonArray(openDecisions)
+        }),
+        ["asks"] = new JsonArray(),
+        ["execution"] = new JsonObject
+        {
+            ["megaTasks"] = new JsonArray(new JsonObject { ["id"] = "m", ["projectId"] = "p" }),
+            ["subTasks"] = new JsonArray(),
+            ["results"] = new JsonArray(),
+            ["timeline"] = new JsonArray()
+        }
+    };
+
+    [Fact]
+    public void Suggestion_only_decision_keeps_suggestion_separate_without_mutating_snapshot()
+    {
+        var snapshot = DecisionSnapshot(JsonNode.Parse("""
+            {"id":"d1","projectId":"p","text":"Pick a database","suggestion":"Use SQLite","breaks":true,"at":"2026-11-12T10:05:00Z"}
+            """)!.AsObject());
+        var before = snapshot.ToJsonString();
+
+        var item = Assert.IsType<DecisionThreadItem>(Assert.Single(ChatViews.Thread(snapshot, "p", Label)));
+
+        Assert.Equal(("d1", "p", "Pick a database", "Use SQLite", true), (item.DecisionId, item.ProjectId, item.Text, item.Suggestion, item.Breaks));
+        Assert.Equal(DateTimeOffset.Parse("2026-11-12T10:05:00Z"), item.At);
+        Assert.Empty(item.Choices);
+        Assert.Equal(before, snapshot.ToJsonString());
+    }
+
+    [Theory]
+    [InlineData("yes-no")]
+    [InlineData("BOOLEAN")]
+    public void Recorded_yes_no_kind_does_not_create_recorded_choices(string kind)
+    {
+        var snapshot = DecisionSnapshot(new JsonObject
+        {
+            ["id"] = "d-yn",
+            ["text"] = "Continue with migration?",
+            ["kind"] = kind,
+            ["suggestion"] = "yes",
+            ["at"] = "2026-11-12T10:05:00Z"
+        });
+
+        var item = Assert.IsType<DecisionThreadItem>(Assert.Single(ChatViews.Thread(snapshot, "p", Label)));
+        Assert.Empty(item.Choices);
+    }
+
+    [Theory]
+    [InlineData("options")]
+    [InlineData("choices")]
+    public void Recorded_options_array_trims_deduplicates_and_outranks_kind_and_suggestion(string field)
+    {
+        var decision = new JsonObject
+        {
+            ["id"] = "d-opts",
+            ["text"] = "Select deployment mode",
+            ["kind"] = "yes-no",
+            ["suggestion"] = "Fallback",
+            [field] = new JsonArray("  Blue/Green  ", "", "   ", 42, "Canary", "Blue/Green", "Rolling")
+        };
+        var snapshot = DecisionSnapshot(decision);
+
+        var item = Assert.IsType<DecisionThreadItem>(Assert.Single(ChatViews.Thread(snapshot, "p", Label)));
+        Assert.Equal(new[] { "Blue/Green", "Canary", "Rolling" }, item.Choices);
+    }
+
+    [Fact]
+    public void Recorded_yes_and_no_options_keep_recorded_pair()
+    {
+        var snapshot = DecisionSnapshot(JsonNode.Parse("""
+            {"id":"d-pair","text":"Confirm","options":["Yes","No"]}
+            """)!.AsObject());
+
+        var item = Assert.IsType<DecisionThreadItem>(Assert.Single(ChatViews.Thread(snapshot, "p", Label)));
+        Assert.Equal(new[] { "Yes", "No" }, item.Choices);
+    }
+
+    [Fact]
+    public void Recorded_options_deduplicate_case_insensitively_and_preserve_first_spelling()
+    {
+        var snapshot = DecisionSnapshot(JsonNode.Parse("""
+            {"id":"d-case","text":"Confirm","options":["yes","YES","no"],"suggestion":"yes"}
+            """)!.AsObject());
+
+        var item = Assert.IsType<DecisionThreadItem>(Assert.Single(ChatViews.Thread(snapshot, "p", Label)));
+        Assert.Equal(new[] { "yes", "no" }, item.Choices);
+        Assert.Equal("yes", item.Suggestion);
+    }
+
+    [Theory]
+    [InlineData("Should we proceed? Answer yes or no.", "")]
+    [InlineData("Choose: 1) Fast, 2) Safe — yes/no?", "no-progress")]
+    public void Choices_are_never_inferred_from_decision_text_and_fall_back_to_empty(string prose, string kind)
+    {
+        var decision = new JsonObject { ["id"] = "d-prose", ["text"] = prose };
+        if (kind.Length > 0) decision["kind"] = kind;
+        var snapshot = DecisionSnapshot(decision);
+
+        var item = Assert.IsType<DecisionThreadItem>(Assert.Single(ChatViews.Thread(snapshot, "p", Label)));
+        Assert.Equal("", item.Suggestion);
+        Assert.False(item.Breaks);
+        Assert.Empty(item.Choices);
+    }
+
+    [Fact]
+    public void Decisions_are_isolated_per_project_and_skip_empty_or_answered_rows()
+    {
+        var snapshot = DecisionSnapshot(
+            new JsonObject { ["id"] = "", ["text"] = "Missing id" },
+            new JsonObject { ["id"] = "   ", ["text"] = "Whitespace id" },
+            new JsonObject { ["id"] = "no-text", ["text"] = "   " },
+            new JsonObject { ["id"] = "foreign", ["projectId"] = "q", ["text"] = "Misplaced foreign decision" },
+            new JsonObject { ["id"] = "blank-owner", ["projectId"] = "   ", ["text"] = "Whitespace foreign owner" },
+            new JsonObject { ["id"] = "answered", ["text"] = "Already done", ["answer"] = "Use A" },
+            new JsonObject { ["id"] = "p-open", ["projectId"] = "p", ["text"] = "Valid open decision" },
+            new JsonObject { ["id"] = "p-blank-answer", ["text"] = "Inherited project with blank answer", ["answer"] = "   " });
+        snapshot["projects"]!.AsArray().Add(new JsonObject
+        {
+            ["id"] = "q",
+            ["openDecisions"] = new JsonArray(new JsonObject { ["id"] = "q-open", ["projectId"] = "q", ["text"] = "Other project decision" })
+        });
+
+        var pItems = ChatViews.Thread(snapshot, "p", Label).Cast<DecisionThreadItem>().ToArray();
+        Assert.Equal(new[] { ("p-open", "p"), ("p-blank-answer", "p") }, pItems.Select(item => (item.DecisionId, item.ProjectId)));
+
+        var qItem = Assert.IsType<DecisionThreadItem>(Assert.Single(ChatViews.Thread(snapshot, "q", Label)));
+        Assert.Equal(("q-open", "q"), (qItem.DecisionId, qItem.ProjectId));
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("{}")]
+    [InlineData("\"bad\"")]
+    [InlineData("[null, 42, {}, \"str\"]")]
+    public void Missing_or_malformed_open_decisions_collections_are_ignored_safely(string rawCollection)
+    {
+        var snapshot = DecisionSnapshot();
+        snapshot["projects"]![0]!["openDecisions"] = JsonNode.Parse(rawCollection);
+
+        Assert.Empty(ChatViews.Thread(snapshot, "p", Label).OfType<DecisionThreadItem>());
+    }
+
+    [Fact]
+    public void Open_decisions_order_with_asks_and_break_crew_groups()
+    {
+        var snapshot = DecisionSnapshot(JsonNode.Parse("""
+            {"id":"d1","text":"Approve schema change?","suggestion":"Approve","breaks":true,"at":"2026-11-12T10:02:00Z"}
+            """)!.AsObject());
+        snapshot["asks"]!.AsArray().Add(JsonNode.Parse("""
+            {"projectId":"p","at":"2026-11-12T10:00:00Z","question":"Start?","answer":"Starting.","orchestratorId":"opus"}
+            """));
+        AddEvent(snapshot, CrewEvent("before", summary: "First crew step", at: "2026-11-12T10:01:00Z"));
+        AddEvent(snapshot, CrewEvent("after", summary: "Second crew step", at: "2026-11-12T10:03:00Z"));
+
+        var thread = ChatViews.Thread(snapshot, "p", Label);
+
+        Assert.Equal(new[] { typeof(AskItem), typeof(CrewGroupItem), typeof(DecisionThreadItem), typeof(CrewGroupItem) },
+            thread.Select(i => i.GetType()));
+        Assert.Equal("before", Assert.Single(Assert.IsType<CrewGroupItem>(thread[1]).Entries).EventId);
+        Assert.Equal("d1", Assert.IsType<DecisionThreadItem>(thread[2]).DecisionId);
+        Assert.Equal("after", Assert.Single(Assert.IsType<CrewGroupItem>(thread[3]).Entries).EventId);
+    }
+
+    [Fact]
+    public void Missing_or_invalid_decision_timestamps_follow_dated_items_in_recorded_order()
+    {
+        var snapshot = DecisionSnapshot(
+            new JsonObject { ["id"] = "dated", ["text"] = "Later decision", ["at"] = "2026-11-12T10:01:00Z" },
+            new JsonObject { ["id"] = "missing", ["text"] = "Missing timestamp" },
+            new JsonObject { ["id"] = "invalid", ["text"] = "Invalid timestamp", ["at"] = "not-a-timestamp" });
+        snapshot["asks"]!.AsArray().Add(JsonNode.Parse("""
+            {"projectId":"p","at":"invalid","question":"Invalid ask"}
+            """));
+        snapshot["asks"]!.AsArray().Add(JsonNode.Parse("""
+            {"projectId":"p","at":"2026-11-12T10:00:00Z","question":"Hi","answer":"Hello"}
+            """));
+
+        var thread = ChatViews.Thread(snapshot, "p", Label);
+
+        Assert.Equal(new[] { typeof(AskItem), typeof(AskItem), typeof(DecisionThreadItem), typeof(DecisionThreadItem), typeof(DecisionThreadItem) },
+            thread.Select(i => i.GetType()));
+        Assert.Equal("Invalid ask", Assert.IsType<AskItem>(thread[0]).Question);
+        var dated = Assert.IsType<DecisionThreadItem>(thread[2]);
+        var missing = Assert.IsType<DecisionThreadItem>(thread[3]);
+        var invalid = Assert.IsType<DecisionThreadItem>(thread[4]);
+        Assert.Equal(("missing", DateTimeOffset.MinValue), (missing.DecisionId, missing.At));
+        Assert.Equal(("invalid", DateTimeOffset.MinValue), (invalid.DecisionId, invalid.At));
+        Assert.Equal(("dated", DateTimeOffset.Parse("2026-11-12T10:01:00Z")), (dated.DecisionId, dated.At));
+    }
+
+    [Fact]
+    public void Choices_fall_back_to_recorded_choices_when_options_have_no_strings()
+    {
+        var snapshot = DecisionSnapshot(JsonNode.Parse("""
+            {"id":"d","text":"Choose yes or no, or something else","suggestion":"One, or two / three",
+             "options":[null, 12, true, {}, "  "], "choices":[" Alpha ","Alpha","alpha",false," Beta "]}
+            """)!.AsObject());
+        var item = Assert.IsType<DecisionThreadItem>(Assert.Single(ChatViews.Thread(snapshot, "p", Label)));
+        Assert.Equal("One, or two / three", item.Suggestion);
+        Assert.Equal(new[] { "Alpha", "Beta" }, item.Choices);
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("true")]
+    [InlineData("42")]
+    [InlineData("\"Fast or safe\"")]
+    [InlineData("{}")]
+    [InlineData("[]")]
+    public void Malformed_or_empty_options_fall_back_to_recorded_choices_without_parsing_prose(string rawOptions)
+    {
+        var decision = new JsonObject
+        {
+            ["id"] = "fallback", ["text"] = "Choose Fast or Safe?", ["options"] = JsonNode.Parse(rawOptions),
+            ["choices"] = new JsonArray(null, 12, true, new JsonObject(), new JsonArray("Nested"), " Alpha ", "Alpha", "alpha"),
+            ["suggestion"] = "  One, or two / three  "
+        };
+        var snapshot = DecisionSnapshot(decision);
+        var before = snapshot.ToJsonString();
+        var item = Assert.Single(ChatViews.Thread(snapshot, "p", Label).OfType<DecisionThreadItem>());
+        Assert.Equal(new[] { "Alpha" }, item.Choices);
+        Assert.Equal("  One, or two / three  ", item.Suggestion);
+        Assert.Equal(before, snapshot.ToJsonString());
+    }
+
+    [Fact]
+    public void Cancelled_project_omits_stale_decisions_without_mutating_snapshot()
+    {
+        var snapshot = DecisionSnapshot(new JsonObject { ["id"] = "d", ["text"] = "Choose" });
+        snapshot["projects"]![0]!["megaTask"] = new JsonObject { ["status"] = "CANCELLED" };
+        var before = snapshot.ToJsonString();
+        Assert.Empty(ChatViews.Thread(snapshot, "p", Label).OfType<ChatDecisionItem>());
+        Assert.Equal(before, snapshot.ToJsonString());
+    }
+
+    [Fact]
+    public void Usable_options_outrank_choices_and_whitespace_suggestion_is_absent()
+    {
+        var snapshot = DecisionSnapshot(new JsonObject
+        {
+            ["id"] = "priority", ["text"] = "Choose a mode", ["options"] = new JsonArray(" Recorded, or whole "),
+            ["choices"] = new JsonArray("Ignored"), ["suggestion"] = "  \t "
+        });
+        var before = snapshot.ToJsonString();
+        var item = Assert.Single(ChatViews.Thread(snapshot, "p", Label).OfType<DecisionThreadItem>());
+        Assert.Equal(new[] { "Recorded, or whole" }, item.Choices);
+        Assert.Empty(item.Suggestion);
+        Assert.Equal("p", item.ProjectId);
+        Assert.Equal(before, snapshot.ToJsonString());
+    }
+
+    [Fact]
+    public void Equal_timestamps_preserve_ask_event_and_decision_order()
+    {
+        const string at = "2026-11-12T10:00:00Z";
+        var snapshot = DecisionSnapshot(
+            new JsonObject { ["id"] = "first", ["text"] = "First", ["at"] = at },
+            new JsonObject { ["id"] = "second", ["text"] = "Second", ["at"] = at });
+        snapshot["asks"]!.AsArray().Add(new JsonObject { ["projectId"] = "p", ["at"] = at, ["question"] = "Hi" });
+        AddEvent(snapshot, CrewEvent("crew", summary: "Working", at: at));
+        var thread = ChatViews.Thread(snapshot, "p", Label);
+        Assert.Collection(thread,
+            item => Assert.IsType<AskItem>(item),
+            item => Assert.IsType<CrewGroupItem>(item),
+            item => Assert.Equal("first", Assert.IsType<DecisionThreadItem>(item).DecisionId),
+            item => Assert.Equal("second", Assert.IsType<DecisionThreadItem>(item).DecisionId));
+    }
+
+    [Fact]
+    public void Decisions_are_not_limited_by_timeline_window_or_taken_from_inbox()
+    {
+        var snapshot = DecisionSnapshot(new JsonObject { ["id"] = "old", ["text"] = "Old open decision" });
+        snapshot["decisionsInbox"] = new JsonArray(new JsonObject { ["id"] = "inbox", ["projectId"] = "p", ["text"] = "Inbox only" });
+        for (var i = 0; i < 65; i++)
+            AddEvent(snapshot, CrewEvent($"event-{i}", summary: $"Step {i}", at: "2026-11-12T10:00:00Z"));
+        Assert.Equal("old", Assert.Single(ChatViews.Thread(snapshot, "p", Label).OfType<DecisionThreadItem>()).DecisionId);
+        Assert.Empty(ChatViews.Thread(snapshot, "missing", Label).OfType<DecisionThreadItem>());
+    }
 }

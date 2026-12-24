@@ -31,6 +31,48 @@ public sealed partial class MainWindow
     (string Text, DateTimeOffset Since)? followedPending;
     (string Text, DateTimeOffset Since)? Pending => projectId != null && pendingByProject.TryGetValue(projectId, out var waiting) ? waiting : null;
 
+    // Job 80b: one answer/delegate request at a time per decision, keyed by (ProjectId, DecisionId) to avoid delimiter collisions.
+    // Pending survives re-render so a stale refresh cannot re-enable the box or let the user resend.
+    readonly HashSet<(string ProjectId, string DecisionId)> decisionPending = new();
+    // Keep saved pairs hidden until a read started after the save confirms their removal.
+    readonly Dictionary<(string ProjectId, string DecisionId), long> decisionCompleted = new();
+    // Keeps the user's custom-answer text across re-renders so a failed save keeps what they typed.
+    readonly Dictionary<(string ProjectId, string DecisionId), string> decisionDraft = new();
+    // Retryable inline error status key and detail for the last failed save on this decision, rendered in the active language.
+    readonly Dictionary<(string ProjectId, string DecisionId), (string Status, string Detail)> decisionError = new();
+    // Focus target to restore after a retryable failure on this decision, if focus has not moved elsewhere.
+    readonly Dictionary<(string ProjectId, string DecisionId), string> decisionRetryFocus = new();
+    (string ProjectId, string DecisionId)? pendingRetryFocus;
+
+    void ConfirmCompletedDecisions(JsonNode state, long generation)
+    {
+        foreach (var (key, savedGeneration) in decisionCompleted.ToArray())
+        {
+            var row = (state["projects"] as JsonArray)?.OfType<JsonObject>()
+                .FirstOrDefault(row => Str(row["id"]) == key.ProjectId);
+            if (generation > savedGeneration && row?["openDecisions"] is JsonArray open
+                && !open.OfType<JsonObject>().Any(decision => Str(decision["id"]) == key.DecisionId))
+                decisionCompleted.Remove(key);
+        }
+    }
+
+    JsonNode ProtectCompletedDecisions(JsonNode state)
+    {
+        if (decisionCompleted.Count == 0) return state;
+        // Do not mutate snapshots supplied by callers, or treat a locally filtered snapshot as confirmation.
+        var protectedState = state.DeepClone();
+        foreach (var row in (protectedState["projects"] as JsonArray ?? new JsonArray()).OfType<JsonObject>())
+            if (row["openDecisions"] is JsonArray open)
+                for (var index = open.Count - 1; index >= 0; index--)
+                    if (open[index] is JsonObject decision && decisionCompleted.ContainsKey((Str(row["id"]), Str(decision["id"]))))
+                        open.RemoveAt(index);
+        return protectedState;
+    }
+
+    Vector? pendingOffsetRestore;
+    EventHandler? offsetRestoreHandler;
+    string? lastThreadProjectId;
+
     string ModelLabel(string id) => (snapshot?["models"] as JsonArray ?? []).OfType<JsonObject>().FirstOrDefault(model => Str(model["id"]) == id) is { } model
         ? Str(model["label"]) is { Length: > 0 } label ? label : id : "";
 
@@ -277,12 +319,20 @@ public sealed partial class MainWindow
             + string.Join("", card.Summary) + string.Join("", card.Usage) + card.Activity + string.Join(",", card.Alerts.Select(a => a.Id)) + card.Repo + card.Since + card.AutoApprove
             + gitBusy.GetValueOrDefault(view.Id) + gitSaid.GetValueOrDefault(view.Id) + snapshot?["projectTools"]?[view.Id]?.ToJsonString() + snapshot?["projectToolSettings"]?[view.Id]?.ToJsonString() + view.Prerequisites?.Signature;
         if (sig == threadSig || menuOpen) return;
-        var atBottom = AtBottom;
+        var sameProject = string.Equals(lastThreadProjectId, view.Id, StringComparison.Ordinal);
+        lastThreadProjectId = view.Id;
+        var atBottom = !sameProject || AtBottom;
+        var savedOffset = sameProject ? (pendingOffsetRestore ?? threadScroll.Offset) : default;
+        if (!sameProject) pendingOffsetRestore = null;
         // The chat follows a new message once; after that it moves only if the user is at the bottom.
         var justSent = Pending != null && Pending != followedPending;
         followedPending = Pending;
         threadSig = sig;
-        var focusedGroupKey = (FocusManager?.GetFocusedElement() as Button)?.Tag as string;
+        var focusedElement = FocusManager?.GetFocusedElement();
+        var focusedGroupKey = (focusedElement as Button)?.Tag as string;
+        var focusedDecision = focusedElement is Control { Tag: (string fPid, string fDid, string fAction) }
+            ? (ProjectId: fPid, DecisionId: fDid, ActionId: fAction, Caret: focusedElement is TextBox tb ? tb.CaretIndex : -1)
+            : default;
         thread.Children.Clear();
 
         var asked = items.OfType<AskItem>().Any();
@@ -304,6 +354,7 @@ public sealed partial class MainWindow
                 AskItem ask => AskControls(view.Id, ask, ReferenceEquals(ask, latestAsk)),
                 EventItem e => EventLine(e),
                 CrewGroupItem group => CrewGroupCard(group),
+                DecisionThreadItem decision => DecisionThreadCard(decision),
                 _ => new Panel()
             });
         }
@@ -348,32 +399,271 @@ public sealed partial class MainWindow
             }
             thread.Children.Add(answer);
         }
+        var restoredDecisionFocus = false;
+        void FocusWithoutScroll(Control target)
+        {
+            // Keep the current offset while restoring focus onto a newly created control.
+            var bringIntoView = threadScroll.BringIntoViewOnFocusChange;
+            threadScroll.BringIntoViewOnFocusChange = false;
+            void SuppressBringIntoView(object? _, RequestBringIntoViewEventArgs e) => e.Handled = true;
+            threadScroll.AddHandler(Control.RequestBringIntoViewEvent, SuppressBringIntoView, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+            try { target.Focus(); }
+            finally
+            {
+                threadScroll.RemoveHandler(Control.RequestBringIntoViewEvent, SuppressBringIntoView);
+                threadScroll.BringIntoViewOnFocusChange = bringIntoView;
+            }
+        }
         if (focusedGroupKey != null)
         {
             var restore = thread.GetVisualDescendants().OfType<Button>().FirstOrDefault(b => Equals(b.Tag, focusedGroupKey));
+            if (restore != null) FocusWithoutScroll(restore);
+        }
+        else if (focusedDecision.ActionId != null && focusedDecision.ProjectId == view.Id)
+        {
+            var restore = thread.GetVisualDescendants().OfType<Control>()
+                .FirstOrDefault(c => c.IsEnabled && Equals(c.Tag, (focusedDecision.ProjectId, focusedDecision.DecisionId, focusedDecision.ActionId)));
             if (restore != null)
             {
-                // The replacement has no layout bounds yet. Keep the current offset while restoring focus.
-                var bringIntoView = threadScroll.BringIntoViewOnFocusChange;
-                threadScroll.BringIntoViewOnFocusChange = false;
-                try { restore.Focus(); }
-                finally { threadScroll.BringIntoViewOnFocusChange = bringIntoView; }
+                FocusWithoutScroll(restore);
+                if (restore is TextBox boxToRestore && focusedDecision.Caret >= 0)
+                    boxToRestore.CaretIndex = Math.Min(focusedDecision.Caret, boxToRestore.Text?.Length ?? 0);
+                restoredDecisionFocus = true;
             }
         }
-        if (atBottom || justSent) Dispatcher.UIThread.Post(() => threadScroll.ScrollToEnd(), DispatcherPriority.Background);
+        else if (pendingRetryFocus is { } retryKey && retryKey.ProjectId == view.Id)
+        {
+            pendingRetryFocus = null;
+            var canRestore = focusedElement == null || ReferenceEquals(focusedElement, this)
+                || (focusedElement is Control { Tag: (string p, string d, _) } && p == retryKey.ProjectId && d == retryKey.DecisionId);
+            if (canRestore && decisionRetryFocus.Remove(retryKey, out var retryAction))
+            {
+                var restore = thread.GetVisualDescendants().OfType<Control>()
+                    .FirstOrDefault(c => c.IsEnabled && Equals(c.Tag, (retryKey.ProjectId, retryKey.DecisionId, retryAction)))
+                    ?? thread.GetVisualDescendants().OfType<Control>()
+                        .FirstOrDefault(c => c.IsEnabled && c.Tag is (string p2, string d2, _) && p2 == retryKey.ProjectId && d2 == retryKey.DecisionId);
+                if (restore != null)
+                {
+                    FocusWithoutScroll(restore);
+                    restoredDecisionFocus = true;
+                }
+            }
+        }
+        if (justSent || (atBottom && !restoredDecisionFocus && focusedGroupKey == null))
+        {
+            pendingOffsetRestore = null;
+            if (offsetRestoreHandler != null)
+            {
+                threadScroll.LayoutUpdated -= offsetRestoreHandler;
+                offsetRestoreHandler = null;
+            }
+            Dispatcher.UIThread.Post(() => threadScroll.ScrollToEnd(), DispatcherPriority.Background);
+        }
+        else if (savedOffset != default)
+        {
+            pendingOffsetRestore = savedOffset;
+            if (offsetRestoreHandler == null)
+            {
+                offsetRestoreHandler = (_, _) =>
+                {
+                    if (offsetRestoreHandler != null)
+                    {
+                        threadScroll.LayoutUpdated -= offsetRestoreHandler;
+                        offsetRestoreHandler = null;
+                    }
+                    var targetOffset = pendingOffsetRestore;
+                    pendingOffsetRestore = null;
+                    if (!closed && targetOffset is { } offset) threadScroll.Offset = offset;
+                };
+                threadScroll.LayoutUpdated += offsetRestoreHandler;
+            }
+        }
     }
 
     // Close enough to the end that the chat follows new messages.
     bool AtBottom => threadScroll.Offset.Y + threadScroll.Viewport.Height >= threadScroll.Extent.Height - 120;
 
-    static string ThreadItemSig(ThreadItem item) => item switch
+    static string SigPart(string value) => $"{value.Length}:{value}";
+
+    string ThreadItemSig(ThreadItem item) => item switch
     {
         AskItem ask => $"A:{ask.At.ToUnixTimeMilliseconds()}:{ask.Who}:{ask.Question}:{ask.Answer}:{ask.Elapsed}:{ask.Failed}:{ask.Thinking.Length}:{ask.ToolRequest}",
         EventItem ev => $"E:{ev.At.ToUnixTimeMilliseconds()}:{ev.Kind}:{ev.Text}:{ev.Count}",
         CrewGroupItem group => $"G:{group.At.ToUnixTimeMilliseconds()}:{group.GroupKey}:{group.Entries.Count}:"
             + string.Join(";", group.Entries.Select(e => $"{e.At.ToUnixTimeMilliseconds()},{e.EventId},{e.EventType},{e.Kind},{e.Speaker},{e.Provider},{e.Text},{e.Count}")),
+        DecisionThreadItem decision => $"D:{decision.At.ToUnixTimeMilliseconds()}:{SigPart(decision.ProjectId)}{SigPart(decision.DecisionId)}{SigPart(decision.Text)}{SigPart(decision.Suggestion)}{(decision.Breaks ? "1" : "0")}:{decision.Choices.Count}:{string.Concat(decision.Choices.Select(SigPart))}:"
+            + (decisionPending.Contains((decision.ProjectId, decision.DecisionId)) ? "1" : "0")
+            + ":" + (decisionError.TryGetValue((decision.ProjectId, decision.DecisionId), out var err) ? $"1:{SigPart(err.Status)}{SigPart(err.Detail)}" : "0"),
         _ => item.At.ToUnixTimeMilliseconds().ToString()
     };
+
+    // Job 80b: the orange inline decision box. Shown at the decision's recorded time, inside the thread.
+    // Buttons mirror the recorded choices (if any); 'Let the lead decide' and a custom-answer field are always present.
+    internal SectionCard DecisionThreadCard(DecisionThreadItem decision)
+    {
+        var pid = decision.ProjectId;
+        var did = decision.DecisionId;
+        var key = (pid, did);
+        var pending = decisionPending.Contains(key);
+
+        var card = Look.Section("check", Palette.Warn, Palette.WarnSoft, decision.Text,
+            decision.Suggestion.Length > 0 ? Strings.Format("Suggestion: {0}", decision.Suggestion) : null);
+        // Look.Section only tints the heading; the orange boundary/fill is the box itself (prototype .dec).
+        // Keep it visible in both card and plain section modes, respecting the native warn palette.
+        card.Background = Palette.WarnSoft;
+        card.BorderBrush = Palette.Warn;
+        if (!card.IsCard)
+        {
+            card.BorderThickness = new Thickness(1);
+            card.CornerRadius = new CornerRadius(Look.SectionRadius);
+            card.Padding = new Thickness(Look.SectionPadding);
+        }
+        card.Margin = new Thickness(0, 0, 0, (card.IsCard ? Look.SectionGap : Look.PlainSectionGap) - thread.Spacing);
+
+        var heading = new TextBlock { Text = Strings.T("Lead asks for your decision"), Foreground = Palette.Warn, FontSize = 14, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap };
+        card.Children.Insert(1, heading);
+        // The whole box carries a localized accessible name identifying the question being asked.
+        Avalonia.Automation.AutomationProperties.SetName(card, Strings.T("Lead asks for your decision") + ": " + decision.Text);
+
+        if (decision.Breaks)
+        {
+            var warn = new Border { Background = Palette.DangerSoft, BorderBrush = Palette.Danger, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 6),
+                Child = new TextBlock { Text = Strings.T("Could break something"), Foreground = Palette.Danger, FontSize = 13, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap } };
+            card.Children.Add(warn);
+        }
+
+        var box = Look.Field(new TextBox { Watermark = Strings.T("Or write your answer"), Text = decisionDraft.GetValueOrDefault(key, ""), Tag = (pid, did, "draft") });
+        Avalonia.Automation.AutomationProperties.SetName(box, Strings.T("Or write your answer"));
+        void SaveDraft() { if (!decisionCompleted.ContainsKey(key)) decisionDraft[key] = box.Text ?? ""; }
+        box.TextChanged += (_, _) => SaveDraft();
+        var send = Look.Button(Strings.T("Send"), null, Look.Kind.Small);
+        send.Tag = (pid, did, "send");
+        Avalonia.Automation.AutomationProperties.SetName(send, Strings.T("Send"));
+
+        var allControls = new List<Control> { box, send };
+
+        // Answer buttons come only from recorded data. When the decision carries explicit recorded options
+        // (ChatViews.Choices), each one is a button posting its exact normalized value and no fallback
+        // buttons are shown. With no recorded options, offer the standard Yes/No (stable wire values
+        // "yes"/"no") and, for a non-blank suggestion, Accept suggestion (wire value "accepted", which
+        // Execution.AnswerDecision resolves to the stored suggestion). Choices are never parsed from prose.
+        var buttons = new WrapPanel { ItemSpacing = 8, LineSpacing = 8 };
+        void AddAnswer(string value, string label, string actionId)
+        {
+            var answerButton = Look.Button(label, null, Look.Kind.Small);
+            if (answerButton.Content is TextBlock labelText) labelText.TextWrapping = TextWrapping.Wrap;
+            answerButton.Tag = (pid, did, actionId);
+            Avalonia.Automation.AutomationProperties.SetName(answerButton, label);
+            answerButton.Click += async (_, _) =>
+            {
+                if (!answerButton.IsEnabled || answerButton.GetVisualRoot() == null) return;
+                SaveDraft();
+                await AnswerDecisionAsync(pid, did, value, actionId, allControls);
+            };
+            buttons.Children.Add(answerButton);
+            allControls.Add(answerButton);
+        }
+        if (decision.Choices.Count > 0)
+        {
+            // One button per recorded option, in recorded order, posting the exact normalized value.
+            foreach (var choice in decision.Choices)
+                AddAnswer(choice, choice, $"answer:{choice}");
+        }
+        else
+        {
+            // No recorded options: standard Yes/No, plus suggestion acceptance when a suggestion exists.
+            AddAnswer("yes", Strings.T("Yes"), "answer:yes");
+            AddAnswer("no", Strings.T("No"), "answer:no");
+            if (decision.Suggestion.Length > 0)
+                AddAnswer("accepted", Strings.T("Accept suggestion"), "answer:accepted");
+        }
+        var letLead = Look.Button(Strings.T("Let the lead decide"), "bot", Look.Kind.Small);
+        letLead.Tag = (pid, did, "delegate");
+        Avalonia.Automation.AutomationProperties.SetName(letLead, Strings.T("Let the lead decide"));
+        letLead.Click += async (_, _) =>
+        {
+            if (!letLead.IsEnabled || letLead.GetVisualRoot() == null) return;
+            SaveDraft();
+            await DelegateDecisionAsync(pid, did, allControls);
+        };
+        buttons.Children.Add(letLead);
+        allControls.Add(letLead);
+        card.Children.Add(buttons);
+
+        send.Click += async (_, _) =>
+        {
+            if (!send.IsEnabled || send.GetVisualRoot() == null) return;
+            SaveDraft();
+            var text = (box.Text ?? "").Trim();
+            if (text.Length == 0) return;
+            await AnswerDecisionAsync(pid, did, text, "send", allControls);
+        };
+        var answerRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8, Children = { box, send } };
+        Grid.SetColumn(send, 1);
+        card.Children.Add(answerRow);
+
+        if (decisionError.TryGetValue(key, out var err))
+        {
+            var status = Strings.T(err.Status);
+            var errText = string.IsNullOrWhiteSpace(err.Detail) ? status : $"{status} ({err.Detail})";
+            card.Children.Add(new TextBlock { Text = errText, Foreground = Palette.Danger, FontSize = 13, TextWrapping = TextWrapping.Wrap });
+        }
+
+        foreach (var control in allControls) control.IsEnabled = !pending;
+
+        return card;
+    }
+
+    async Task AnswerDecisionAsync(string pid, string did, string answer, string actionId, IReadOnlyList<Control> controls) =>
+        await RunDecisionActionAsync(pid, did, actionId, controls, () => api!.AnswerDecisionAsync(pid, did, answer));
+
+    async Task DelegateDecisionAsync(string pid, string did, IReadOnlyList<Control> controls) =>
+        await RunDecisionActionAsync(pid, did, "delegate", controls, () => api!.DelegateDecisionAsync(pid, did));
+
+    async Task RunDecisionActionAsync(string pid, string did, string actionId, IReadOnlyList<Control> controls, Func<Task<JsonNode?>> send)
+    {
+        var key = (pid, did);
+        if (api == null || decisionCompleted.ContainsKey(key) || !decisionPending.Add(key)) return;
+        decisionError.Remove(key);
+        if (pendingRetryFocus == key) pendingRetryFocus = null;
+        var focused = FocusManager?.GetFocusedElement();
+        if (focused is Control { Tag: (string fPid, string fDid, string fActionId) } && fPid == pid && fDid == did)
+            decisionRetryFocus[key] = fActionId;
+        else if (focused == null || ReferenceEquals(focused, this))
+            decisionRetryFocus[key] = actionId;
+        else
+            decisionRetryFocus.Remove(key);
+        foreach (var control in controls) control.IsEnabled = false;
+        try
+        {
+            var reply = await send();
+            if (reply?["ok"] is JsonValue ok && ok.TryGetValue<bool>(out var saved) && !saved)
+            {
+                var detail = Str(reply["error"]) is { Length: > 0 } err ? err : Str(reply["reason"]);
+                throw new InvalidOperationException(detail);
+            }
+        }
+        catch (Exception error)
+        {
+            decisionPending.Remove(key);
+            decisionError[key] = ("Could not save your answer. Try again.", error.Message);
+            if (this.GetVisualRoot() == null || this.projectId != pid) return;
+            pendingRetryFocus = key;
+            threadSig = null;
+            Render();
+            return;
+        }
+        // Only a failed POST is a save failure. Snapshot failures use the refresh hint and retain this marker.
+        decisionCompleted[key] = snapshotRequestGeneration;
+        decisionPending.Remove(key);
+        decisionDraft.Remove(key);
+        decisionError.Remove(key);
+        decisionRetryFocus.Remove(key);
+        if (this.GetVisualRoot() == null || this.projectId != pid) return;
+        threadSig = null;
+        if (snapshot != null) Show(snapshot);
+        await RefreshAsync(readOnly: true, queueAfterCurrent: true);
+    }
 
     // ChatViews has already filtered this to provider IDs backed by recorded history or the catalog.
     // Custom catalog providers must use the same colour helper as built-in providers.

@@ -35,6 +35,20 @@ public class ChatWorkSectionTests
     static Button Button(Control root, string label) => Assert.Single(root.GetVisualDescendants()
         .OfType<Button>(), button => Texts(button).Contains(label));
 
+    static SectionCard WorkCard(MainWindow window, string status)
+    {
+        var heading = status switch
+        {
+            "RUNNING" => "Crew at work",
+            "STOPPED" => "Work stopped",
+            "READY_FOR_APPROVAL" => "The lead proposes this work",
+            "CHECKING" => "Planwharf is checking the result",
+            _ => "Work finished",
+        };
+        return Assert.Single(window.GetVisualDescendants().OfType<SectionCard>(),
+            card => Texts(card).FirstOrDefault()?.StartsWith(heading, StringComparison.Ordinal) == true);
+    }
+
     static void Press(Button button) => button.RaiseEvent(new RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
 
     static void AssertSection(SectionCard card, IBrush tone, IBrush soft)
@@ -140,47 +154,104 @@ public class ChatWorkSectionTests
     {
         var state = State(status);
         state["projects"]![0]!["openDecisions"] = new JsonArray(
-            new JsonObject { ["id"] = "first", ["text"] = "Use metric defaults?", ["suggestion"] = "Keep Celsius." },
-            new JsonObject { ["id"] = "second", ["text"] = "Keep the cache?", ["suggestion"] = "Cache for fifteen minutes to limit repeated requests while keeping the forecast fresh." });
+            new JsonObject
+            {
+                ["id"] = "first",
+                ["projectId"] = "weather",
+                ["text"] = "Use metric defaults?",
+                ["suggestion"] = "Keep Celsius.",
+                ["at"] = "2026-11-11T15:55:00Z",
+                ["options"] = new JsonArray("Yes", "No"),
+            },
+            new JsonObject
+            {
+                ["id"] = "second",
+                ["projectId"] = "weather",
+                ["text"] = "Keep the cache?",
+                ["suggestion"] = "Cache for fifteen minutes to limit repeated requests while keeping the forecast fresh.",
+                ["at"] = "2026-11-11T15:56:00Z",
+                ["options"] = new JsonArray("Yes", "No"),
+            });
         return state;
     }
 
     [AvaloniaTheory]
+    [InlineData("RUNNING")]
     [InlineData("READY_FOR_APPROVAL")]
     [InlineData("STOPPED")]
     [InlineData("COMPLETE")]
     [InlineData("CHECKING")]
-    public void Multiple_decisions_remain_nested_visible_and_sixteen_pixels_apart(string status)
+    public void Open_decisions_appear_once_beside_work_in_each_state(string status)
     {
         var window = Open(Decisions(status));
         try
         {
-            var first = Card(window, "Use metric defaults?");
-            var second = Card(window, "Keep the cache?");
-            AssertSection(first, Palette.Warn, Palette.WarnSoft);
-            Assert.Equal(16, second.Bounds.Top - first.Bounds.Bottom, 1);
-            Assert.Same(first.Parent, second.Parent);
-            Assert.Single(first.GetVisualAncestors().OfType<SectionCard>());
-            Assert.True(first.IsEffectivelyVisible);
-            Assert.True(second.IsEffectivelyVisible);
-            foreach (var card in new[] { first, second })
-                foreach (var label in new[] { "Yes", "No", "Let the lead decide", "Send" })
-                    Assert.True(Button(card, label).Focusable);
-            var parent = Assert.IsType<StackPanel>(first.GetVisualAncestors().OfType<SectionCard>().Single().Parent);
-            var work = first.GetVisualAncestors().OfType<SectionCard>().Single();
-            var next = new Border { Height = 12 };
-            parent.Children.Insert(parent.Children.IndexOf(work) + 1, next);
-            window.UpdateLayout();
-            Assert.Equal(16, next.Bounds.Top - work.Bounds.Bottom, 1);
+            var cards = window.GetVisualDescendants().OfType<SectionCard>().ToList();
+            var first = Assert.Single(cards, card => Texts(card).FirstOrDefault() == "Use metric defaults?");
+            var second = Assert.Single(cards, card => Texts(card).FirstOrDefault() == "Keep the cache?");
+            var conversation = Assert.IsType<StackPanel>(first.Parent);
+            Assert.Same(conversation, second.Parent);
+            Assert.Equal(Look.SectionGap, first.Margin.Bottom + conversation.Spacing);
+            Assert.Contains("Lead asks for your decision", Texts(first));
+            Assert.Contains("Lead asks for your decision", Texts(second));
+            Assert.Same(Palette.Warn, first.BorderBrush);
+            Assert.Same(Palette.WarnSoft, first.Background);
+            Assert.Same(Palette.Warn, second.BorderBrush);
+            Assert.Same(Palette.WarnSoft, second.Background);
+            Assert.DoesNotContain(cards.Where(card => card != first && card != second),
+                card => Texts(card).Contains("Lead asks for your decision"));
+            Assert.Equal(2, Texts(window).Count(text => text == "Lead asks for your decision"));
+
+            var workCard = WorkCard(window, status);
+            Assert.Same(conversation, workCard.Parent);
+            Assert.DoesNotContain("Use metric defaults?", Texts(workCard));
+            Assert.DoesNotContain("Keep the cache?", Texts(workCard));
+            Assert.DoesNotContain(workCard.GetVisualDescendants().OfType<Button>(),
+                button => Texts(button).Contains("Let the lead decide") || Texts(button).Contains("Send"));
+            if (status == "COMPLETE")
+                Assert.Contains("Answer the decisions below to go on.", Texts(workCard));
+            else if (status == "READY_FOR_APPROVAL")
+                Assert.Contains("Answer these before you approve, so the crew knows what to do.", Texts(workCard));
+            else if (status == "CHECKING")
+                Assert.Contains(Texts(workCard), text => text.StartsWith("The crew finished its steps.", StringComparison.Ordinal));
         }
-        finally { window.Close(); }
+        finally { window.Close(); Palette.Apply(true, null); }
+    }
+
+    [AvaloniaFact]
+    public void Work_state_refreshes_keep_each_decision_in_one_inline_card()
+    {
+        var window = Open(Decisions("COMPLETE"));
+        try
+        {
+            foreach (var status in new[] { "CHECKING", "RUNNING", "STOPPED", "READY_FOR_APPROVAL", "COMPLETE" })
+            {
+                window.Show(Decisions(status));
+                window.UpdateLayout();
+                var cards = window.GetVisualDescendants().OfType<SectionCard>().ToArray();
+                var first = Assert.Single(cards, card => Texts(card).FirstOrDefault() == "Use metric defaults?");
+                var second = Assert.Single(cards, card => Texts(card).FirstOrDefault() == "Keep the cache?");
+                var conversation = Assert.IsType<StackPanel>(first.Parent);
+                Assert.Same(conversation, second.Parent);
+                Assert.Equal(2, Texts(window).Count(text => text == "Lead asks for your decision"));
+                Assert.DoesNotContain(cards.Where(card => card != first && card != second),
+                    card => Texts(card).Contains("Lead asks for your decision"));
+                Assert.NotNull(Button(first, "Let the lead decide"));
+                Assert.NotNull(Button(second, "Send"));
+
+                var workCard = WorkCard(window, status);
+                Assert.Same(conversation, workCard.Parent);
+                Assert.DoesNotContain("Use metric defaults?", Texts(workCard));
+                Assert.DoesNotContain("Keep the cache?", Texts(workCard));
+            }
+        }
+        finally { window.Close(); Palette.Apply(true, null); }
     }
 
     sealed class DecisionService : IEngineConnection
     {
         public JsonNode Snapshot = Decisions();
         public readonly List<(string Method, string Path, string? Body)> Calls = new();
-        public TaskCompletionSource<EngineReply>? Pending;
         public TaskCompletionSource<EngineReply>? PendingSnapshot;
         public Task StartAsync(string version, TimeSpan timeout, CancellationToken ct = default) => Task.CompletedTask;
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
@@ -193,8 +264,6 @@ public class ChatWorkSectionTests
                 PendingSnapshot = null;
                 return pending?.Task ?? Task.FromResult(new EngineReply(200, Snapshot.ToJsonString()));
             }
-            if (method == "POST" && path.StartsWith("/api/decisions/", StringComparison.Ordinal) && Pending != null)
-                return Pending.Task;
             return Task.FromResult(new EngineReply(200, "{\"ok\":true}"));
         }
     }
@@ -204,195 +273,6 @@ public class ChatWorkSectionTests
         var deadline = DateTime.UtcNow.AddSeconds(5);
         while (!condition() && DateTime.UtcNow < deadline) await Task.Delay(10);
         Assert.True(condition(), "The expected fake-service response did not appear.");
-    }
-
-    [AvaloniaTheory]
-    [InlineData("Yes", "yes", "/api/decisions/answer")]
-    [InlineData("No", "no", "/api/decisions/answer")]
-    [InlineData("Send", "Use Kelvin", "/api/decisions/answer")]
-    [InlineData("Let the lead decide", null, "/api/decisions/delegate")]
-    public async Task Answer_actions_disable_all_controls_ignore_overlap_and_refresh_only_changed_decisions(
-        string label, string? answer, string route)
-    {
-        var service = new DecisionService();
-        var window = Open(service.Snapshot);
-        try
-        {
-            window.Connect(new PlanwharfApi(service));
-            await Until(() => service.Calls.Any(call => call.Path.StartsWith("/api/orchestrator?", StringComparison.Ordinal)));
-            var card = Card(window, "Use metric defaults?");
-            var box = Assert.Single(card.GetVisualDescendants().OfType<TextBox>());
-            box.Text = "  Use Kelvin  ";
-            service.Pending = new TaskCompletionSource<EngineReply>();
-            Press(Button(card, label));
-            Assert.All(card.GetVisualDescendants().OfType<Button>(), button => Assert.False(button.IsEnabled));
-            Assert.False(box.IsEnabled);
-            Press(Button(card, "Send"));
-            Press(Button(card, "Let the lead decide"));
-            var post = Assert.Single(service.Calls, call => call.Method == "POST");
-            Assert.Equal(route, post.Path);
-            var body = JsonNode.Parse(post.Body!)!;
-            Assert.Equal("first", body["decisionId"]!.GetValue<string>());
-            Assert.Equal("weather", body["projectId"]!.GetValue<string>());
-            if (answer != null) Assert.Equal(answer, body["answer"]!.GetValue<string>());
-            service.Snapshot["projects"]![0]!["openDecisions"]!.AsArray().RemoveAt(0);
-            service.Pending.SetResult(new EngineReply(200, "{\"ok\":true}"));
-            await Until(() => !window.GetVisualDescendants().OfType<SectionCard>().Any(item => Texts(item).FirstOrDefault() == "Use metric defaults?"));
-            Assert.NotNull(Card(window, "Keep the cache?"));
-            Assert.Contains(service.Calls, call => call.Path.StartsWith("/api/orchestrator?readOnly=1", StringComparison.Ordinal));
-        }
-        finally { window.Close(); }
-    }
-
-    [AvaloniaFact]
-    public async Task Failed_save_restores_controls_and_a_blank_custom_answer_does_not_send()
-    {
-        var service = new DecisionService();
-        var window = Open(service.Snapshot);
-        try
-        {
-            window.Connect(new PlanwharfApi(service));
-            await Until(() => service.Calls.Any(call => call.Path.StartsWith("/api/orchestrator?", StringComparison.Ordinal)));
-            var card = Card(window, "Use metric defaults?");
-            var box = Assert.Single(card.GetVisualDescendants().OfType<TextBox>());
-            box.Text = " \t ";
-            Press(Button(card, "Send"));
-            Assert.DoesNotContain(service.Calls, call => call.Method == "POST");
-            service.Pending = new TaskCompletionSource<EngineReply>();
-            Press(Button(card, "Yes"));
-            service.Pending.SetResult(new EngineReply(400, "{\"error\":\"Synthetic save failed\"}"));
-            await Until(() => Texts(window).Contains("Synthetic save failed"));
-            Assert.All(card.GetVisualDescendants().OfType<Button>(), button => Assert.True(button.IsEnabled));
-            Assert.True(box.IsEnabled);
-            Assert.Same(card, Card(window, "Use metric defaults?"));
-        }
-        finally { window.Close(); }
-    }
-
-    [AvaloniaTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Answer_saved_during_an_older_snapshot_read_still_removes_the_decision(bool olderReadFails)
-    {
-        var service = new DecisionService();
-        var stale = service.Snapshot.ToJsonString();
-        var oldRead = new TaskCompletionSource<EngineReply>();
-        service.PendingSnapshot = oldRead;
-        var window = Open(service.Snapshot);
-        try
-        {
-            window.Connect(new PlanwharfApi(service));
-            await Until(() => service.Calls.Any(call => call.Path.StartsWith("/api/orchestrator?", StringComparison.Ordinal)));
-            service.Pending = new TaskCompletionSource<EngineReply>();
-            Press(Button(Card(window, "Use metric defaults?"), "Yes"));
-            await Until(() => service.Calls.Any(call => call.Method == "POST"));
-            service.Snapshot["projects"]![0]!["openDecisions"]!.AsArray().RemoveAt(0);
-            service.Pending.SetResult(new EngineReply(200, "{\"ok\":true}"));
-            await Until(() => Button(Card(window, "Use metric defaults?"), "Yes").IsEnabled);
-            oldRead.SetResult(olderReadFails
-                ? new EngineReply(503, "{\"error\":\"Synthetic old read failed\"}")
-                : new EngineReply(200, stale));
-            await Until(() => !window.GetVisualDescendants().OfType<SectionCard>()
-                .Any(card => Texts(card).FirstOrDefault() == "Use metric defaults?"));
-            Assert.NotNull(Card(window, "Keep the cache?"));
-        }
-        finally { window.Close(); }
-    }
-
-    [AvaloniaFact]
-    public void Disconnected_answer_actions_leave_the_decision_enabled()
-    {
-        var window = Open(Decisions());
-        try
-        {
-            var card = Card(window, "Use metric defaults?");
-            Assert.Single(card.GetVisualDescendants().OfType<TextBox>()).Text = "Kelvin";
-            foreach (var label in new[] { "Yes", "No", "Send", "Let the lead decide" })
-            {
-                Press(Button(card, label));
-                Assert.True(Button(card, label).IsEnabled);
-            }
-            Assert.Same(card, Card(window, "Use metric defaults?"));
-        }
-        finally { window.Close(); }
-    }
-
-    static SectionCard DirectDecision(MainWindow window, string text, string suggestion) =>
-        Assert.IsType<SectionCard>(typeof(MainWindow).GetMethod("DecisionCard", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(window, new object[] { "direct", text, suggestion }));
-
-    [AvaloniaTheory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void Direct_decisions_have_sixteen_pixel_edge_gaps_and_keyboard_answer_actions(bool dark)
-    {
-        var window = Open(Decisions(), dark);
-        var first = DirectDecision(window, "First question?", "");
-        var second = DirectDecision(window, "Second question?", "Keep Celsius.");
-        var panel = new StackPanel { Spacing = 14, Children = { first, second } };
-        var host = new Window { Width = 460, Height = 750, Content = panel };
-        host.Show();
-        try
-        {
-            host.UpdateLayout();
-            Assert.Equal(16, second.Bounds.Top - first.Bounds.Bottom, 1);
-            AssertSection(first, Palette.Warn, Palette.WarnSoft);
-            Assert.DoesNotContain(Texts(first), text => text.StartsWith("Suggestion:", StringComparison.Ordinal));
-            var order = new[] { Button(first, "Yes"), Button(first, "No"), Button(first, "Let the lead decide") };
-            Assert.True(order[0].Focus());
-            Assert.True(order[0].IsFocused);
-            host.KeyPressQwerty(PhysicalKey.Tab, RawInputModifiers.None);
-            Assert.True(order[1].IsFocused);
-            host.KeyPressQwerty(PhysicalKey.Tab, RawInputModifiers.None);
-            Assert.True(order[2].IsFocused);
-            host.KeyPressQwerty(PhysicalKey.Tab, RawInputModifiers.None);
-            var box = Assert.Single(first.GetVisualDescendants().OfType<TextBox>());
-            Assert.True(box.IsFocused);
-            host.KeyPressQwerty(PhysicalKey.Tab, RawInputModifiers.None);
-            Assert.True(Button(first, "Send").IsFocused);
-            var clicked = 0;
-            Button(first, "Send").Click += (_, _) => clicked++;
-            host.KeyPressQwerty(PhysicalKey.Space, RawInputModifiers.None);
-            host.KeyReleaseQwerty(PhysicalKey.Space, RawInputModifiers.None);
-            Assert.Equal(1, clicked);
-        }
-        finally { host.Close(); window.Close(); Palette.Apply(true, null); }
-    }
-
-    [AvaloniaTheory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void Narrow_decisions_wrap_long_questions_and_suggestions_without_losing_controls(bool dark)
-    {
-        const string question = "Should the forecast page keep the existing metric defaults when the person opens a forecast from another region and has not saved a preference yet?";
-        const string suggestion = "Keep the existing Celsius default and let the person choose another unit later without changing any saved preferences for the other forecast pages.";
-        var window = Open(Decisions(), dark);
-        var card = DirectDecision(window, question, suggestion);
-        var host = new Window { Width = 460, Height = 750, Content = card };
-        host.Show();
-        try
-        {
-            host.UpdateLayout();
-            var title = card.GetVisualDescendants().OfType<TextBlock>().Single(block => block.Text == question);
-            var explain = card.GetVisualDescendants().OfType<TextBlock>().Single(block => block.Text == "Suggestion: " + suggestion);
-            Assert.Equal(TextWrapping.Wrap, title.TextWrapping);
-            Assert.Equal(TextWrapping.Wrap, explain.TextWrapping);
-            Assert.True(explain.Bounds.Height > 30);
-            foreach (var block in new[] { title, explain })
-            {
-                var location = block.TranslatePoint(new Point(), card)!.Value;
-                Assert.True(location.X + block.Bounds.Width <= card.Bounds.Width - 16,
-                    $"Text extends to {location.X + block.Bounds.Width}, card width {card.Bounds.Width}.");
-            }
-            foreach (var label in new[] { "Yes", "No", "Let the lead decide", "Send" })
-            {
-                var button = Button(card, label);
-                var location = button.TranslatePoint(new Point(), card)!.Value;
-                Assert.True(location.X >= 16 && location.X + button.Bounds.Width <= card.Bounds.Width - 16);
-                Assert.True(button.Bounds.Height > 0);
-            }
-        }
-        finally { host.Close(); window.Close(); Palette.Apply(true, null); }
     }
 
     // Owner, 23 December 2026: "why is commit and push hidden?" It was inside the closed "Steps and results".

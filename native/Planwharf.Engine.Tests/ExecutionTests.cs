@@ -1664,6 +1664,37 @@ public sealed class ExecutionTests
     }
 
     [Fact]
+    public void AnswerDecisionAcceptedResolvesTheCompleteStoredSuggestionInIsolatedState()
+    {
+        var (bridge, _, calls) = ProposedBridge();
+        const string suggestion = "Keep Celsius/Fahrenheit, or ask later, preserving all units";
+        var decision = new JsonObject
+        {
+            ["id"] = "DEC-accepted", ["projectId"] = "p", ["megaTaskId"] = "MT-isolated",
+            ["text"] = "Choose units", ["suggestion"] = suggestion, ["answer"] = null
+        };
+        var other = new JsonObject
+        {
+            ["id"] = "DEC-accepted", ["projectId"] = "other", ["suggestion"] = "Other project's suggestion", ["answer"] = null
+        };
+        bridge.Data.Decisions.Add(decision);
+        bridge.Data.Decisions.Add(other);
+
+        var result = bridge.AnswerDecision("p", "DEC-accepted", "accepted");
+
+        Assert.True(result["ok"]!.GetValue<bool>());
+        Assert.Equal(suggestion, Text(decision["answer"]));
+        Assert.Equal(suggestion, Text(result["decision"]!["answer"]));
+        Assert.Equal(suggestion, Text(decision["suggestion"]));
+        Assert.Equal("owner", Text(decision["answeredBy"]));
+        Assert.Equal("2026-01-01T00:00:00.000Z", Text(decision["answeredAt"]));
+        Assert.Null(other["answer"]);
+        Assert.Equal(new[] { "persist" }, calls);
+        Assert.Empty(bridge.Data.MegaTasks);
+        Assert.Empty(bridge.Data.SubTasks);
+    }
+
+    [Fact]
     public void AnswerDecisionAllowsFirstAnswerAfterWorkStartedButRejectsSubsequentAnswer()
     {
         var f = new CollectionFixture();

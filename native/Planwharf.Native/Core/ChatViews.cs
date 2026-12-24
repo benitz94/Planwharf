@@ -11,6 +11,9 @@ public sealed record AskItem(DateTimeOffset At, string Question, string Answer, 
 public sealed record EventItem(DateTimeOffset At, string Kind, string Text, int Count = 1) : ThreadItem(At);
 public sealed record CrewActivityEntry(DateTimeOffset At, string EventId, string EventType, string Kind, string Speaker, string Provider, string Text, int Count = 1);
 public sealed record CrewGroupItem(DateTimeOffset At, string GroupKey, IReadOnlyList<CrewActivityEntry> Entries) : ThreadItem(At);
+public record ChatDecisionItem(DateTimeOffset At, string Id, string ProjectId, string Text, string Suggestion, bool Breaks, IReadOnlyList<string> Choices) : ThreadItem(At);
+public sealed record DecisionThreadItem(DateTimeOffset At, string DecisionId, string ProjectId, string Text, string Suggestion, bool Breaks, IReadOnlyList<string> Choices)
+    : ChatDecisionItem(At, DecisionId, ProjectId, Text, Suggestion, Breaks, Choices);
 public enum CommandKind { None, StopNow, StopIn, OpenPanel, Bench }
 public sealed record LocalCommand(CommandKind Kind, int Minutes = 0, string Panel = "", string Model = "");
 
@@ -223,6 +226,21 @@ public static class ChatViews
         }
         items.AddRange(events);
         var row = Rows(snapshot["projects"]).FirstOrDefault(p => S(p["id"]) == projectId);
+        foreach (var decision in S((row?["megaTask"] as JsonObject)?["status"]) == "CANCELLED" ? [] : Rows(row?["openDecisions"]))
+        {
+            if (S(decision["projectId"]) is { Length: > 0 } owner && owner != projectId) continue;
+            if (S(decision["answer"]).Trim().Length > 0) continue;
+            var view = ProjectViews.OpenDecision(decision);
+            if (string.IsNullOrWhiteSpace(view.Id) || string.IsNullOrWhiteSpace(view.Text)) continue;
+            items.Add(new DecisionThreadItem(
+                view.At ?? DateTimeOffset.MinValue,
+                view.Id,
+                projectId,
+                view.Text,
+                view.Suggestion,
+                view.Breaks,
+                view.Choices));
+        }
         var megas = Rows(snapshot["execution"]?["megaTasks"]).Where(m => S(m["projectId"]) == projectId);
         if (row?["megaTask"] is JsonObject mega) megas = megas.Prepend(mega);
         var finished = megas.Where(m => S(m["status"]) == "COMPLETE").Select(m => T(S(m["completedAt"])))
@@ -238,8 +256,8 @@ public static class ChatViews
             last = null;
         }
         // Stable ordering puts asks first at equal timestamps, then preserves recorded timeline order.
-        // Invalid timestamps sort at MinValue; repeated records count as recorded occurrences, not new dialogue.
-        foreach (var item in items.OrderBy(item => item.At))
+        // Undated decisions follow the entire recorded thread, retaining their recorded order.
+        foreach (var item in items.OrderBy(item => item is ChatDecisionItem && item.At == DateTimeOffset.MinValue ? 1 : 0).ThenBy(item => item.At))
         {
             if (item is not CrewEvent crew)
             {

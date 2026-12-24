@@ -26,6 +26,38 @@ static class SampleState
         return state;
     }
 
+    // Open decisions on the sample project: one yes/no, one with a recorded suggestion, and one with no recorded choices.
+    public static JsonNode DecisionConversation()
+    {
+        var state = Finished();
+        state["projects"]![0]!["openDecisions"] = JsonNode.Parse("""
+        [
+          { "id": "dec-yn", "projectId": "weather", "at": "2026-11-11T15:53:00Z", "text": "Replace existing cached forecast records?", "kind": "yes-no", "breaks": true },
+          { "id": "dec-sug", "projectId": "weather", "at": "2026-11-11T15:54:00Z", "text": "How long should the forecast cache last?", "suggestion": "15 minutes" },
+          { "id": "dec-free", "projectId": "weather", "at": "2026-11-11T15:55:00Z", "text": "Which city should appear first on the home screen?" }
+        ]
+        """);
+        return state;
+    }
+
+    // The 80b conversation: the lead asks, crew activity happens, and three open decisions show recorded options
+    // with a suggestion and breaks, a suggestion only, and no recorded choices. Timestamps are fixed for deterministic screenshots.
+    public static JsonNode DecisionThread()
+    {
+        var state = CrewConversation();
+        state["asks"]!.AsArray().Add(JsonNode.Parse("""
+        { "at": "2026-11-11T15:52:30Z", "projectId": "weather", "orchestratorId": "grok", "question": "Is anything blocking the forecast cache?", "answer": "Three decisions need your call before the crew continues." }
+        """));
+        state["projects"]![0]!["openDecisions"] = JsonNode.Parse("""
+        [
+          { "id": "dec-options", "projectId": "weather", "at": "2026-11-11T15:53:00Z", "text": "Which unit should the forecast charts use?", "suggestion": "Celsius with Fahrenheit labels", "options": ["Celsius", "Fahrenheit", "Kelvin", "Keep the current project setting"], "breaks": true },
+          { "id": "dec-sug", "projectId": "weather", "at": "2026-11-11T15:54:00Z", "text": "How long should the forecast cache last?", "suggestion": "15 minutes" },
+          { "id": "dec-free", "projectId": "weather", "at": "2026-11-11T15:55:00Z", "text": "Which city should appear first on the home screen?" }
+        ]
+        """);
+        return state;
+    }
+
     public static JsonNode Finished(string? stopReason = "GOAL_REACHED", bool enabled = true, bool includeCheckOutcomes = true)
     {
         var state = JsonNode.Parse($$"""

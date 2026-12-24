@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json.Nodes;
 using Avalonia.Controls;
 using Avalonia.Headless;
@@ -186,6 +187,64 @@ public sealed class LocalizationTests : IDisposable
                 Assert.DoesNotContain("{0}", formattedItalian, StringComparison.Ordinal);
             }
         }
+        Assert.Equal(translations.Length, translations.Select(t => t.English).Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(translations.Length, translations.Select(t => t.ExpectedItalian).Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal("en", Strings.CurrentLanguage);
+    }
+
+    [Fact]
+    public void Inline_decision_labels_have_explicit_English_and_Italian_text()
+    {
+        var translations = new (string English, string ExpectedItalian)[]
+        {
+            ("Yes", "Sì"),
+            ("No", "No"),
+            ("Needs your decision", "Serve una tua decisione"),
+            ("Let the lead decide", "Lascia decidere al lead"),
+            ("Or write your answer", "Oppure scrivi la tua risposta"),
+            ("Send", "Invia"),
+            ("Suggestion: {0}", "Suggerimento: {0}"),
+            ("Could break something", "Potrebbe rompere qualcosa"),
+            ("Accept: {0}", "Accetta: {0}"),
+            ("Accept suggestion", "Accetta suggerimento"),
+            ("Lead asks for your decision", "Il lead chiede una tua decisione"),
+            ("Could not save your answer. Try again.", "Non è stato possibile salvare la risposta. Riprova."),
+        };
+
+        foreach (var (english, expectedItalian) in translations)
+        {
+            Assert.Equal(english, Strings.T(english));
+            Assert.Equal(english, Strings.T(english, "en"));
+            Assert.Equal(english, Strings.T(english, "fr"));
+            Assert.Equal(expectedItalian, Strings.T(english, "it"));
+            if (expectedItalian != english)
+                Assert.NotEqual(english, Strings.T(english, "it"));
+
+            if (english.Contains("{0}", StringComparison.Ordinal))
+            {
+                Assert.Contains("npm test", Strings.Format(english, "npm test"), StringComparison.Ordinal);
+                Assert.DoesNotContain("{0}", Strings.Format(english, "npm test"), StringComparison.Ordinal);
+
+                var formattedItalian = string.Format(Strings.Culture, expectedItalian, "npm test");
+                Assert.Contains("npm test", formattedItalian, StringComparison.Ordinal);
+                Assert.DoesNotContain("{0}", formattedItalian, StringComparison.Ordinal);
+            }
+        }
+
+        // Shared decision controls keep working in both languages.
+        Assert.Equal("Yes", Strings.T("Yes"));
+        Assert.Equal("Sì", Strings.T("Yes", "it"));
+        Assert.Equal("No", Strings.T("No"));
+        Assert.Equal("No", Strings.T("No", "it"));
+
+        // Both cultures format the placeholder without leaking it.
+        foreach (var culture in new[] { "en-US", "it-IT" })
+        {
+            var formatted = string.Format(CultureInfo.GetCultureInfo(culture), Strings.T("Suggestion: {0}", "it"), "npm test");
+            Assert.Contains("npm test", formatted, StringComparison.Ordinal);
+            Assert.DoesNotContain("{0}", formatted, StringComparison.Ordinal);
+        }
+
         Assert.Equal(translations.Length, translations.Select(t => t.English).Distinct(StringComparer.Ordinal).Count());
         Assert.Equal(translations.Length, translations.Select(t => t.ExpectedItalian).Distinct(StringComparer.Ordinal).Count());
         Assert.Equal("en", Strings.CurrentLanguage);

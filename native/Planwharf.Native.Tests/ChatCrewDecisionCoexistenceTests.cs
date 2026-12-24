@@ -20,6 +20,8 @@ public class ChatCrewDecisionCoexistenceTests
     const string NotesQuestion = "Use metric defaults for notes?";
 
     [AvaloniaTheory]
+    [InlineData("RUNNING", "Crew at work", false)]
+    [InlineData("RUNNING", "Crew at work", true)]
     [InlineData("STOPPED", "Work stopped", false)]
     [InlineData("STOPPED", "Work stopped", true)]
     [InlineData("READY_FOR_APPROVAL", "The lead proposes this work", false)]
@@ -41,11 +43,16 @@ public class ChatCrewDecisionCoexistenceTests
             await Until(() => FindCard(window, Question) != null);
             window.UpdateLayout();
 
-            var group = ChatCrewTests.Groups(window)[0];
-            var card = Assert.IsType<SectionCard>(FindCard(window, Question));
-            var workCard = Assert.Single(card.GetVisualAncestors().OfType<SectionCard>());
-            Assert.Equal(heading, Labels(workCard).First());
-            Assert.DoesNotContain(card.GetVisualAncestors(), ancestor => Equals((ancestor as Control)?.Tag, group.Tag));
+            var groups = ChatCrewTests.Groups(window);
+            var group = groups[0];
+            var workCard = FindWorkCard(window, heading);
+            var card = AssertInlineDecision(window, Question, workCard, groups);
+            var otherCard = AssertInlineDecision(window, OtherQuestion, workCard, groups);
+            Assert.NotSame(card, otherCard);
+            Assert.Equal(2, Labels(window).Count(text => text == "Lead asks for your decision"));
+            Assert.DoesNotContain(Question, Labels(workCard));
+            Assert.DoesNotContain(OtherQuestion, Labels(workCard));
+            Assert.DoesNotContain("Lead asks for your decision", Labels(workCard));
             Assert.False(ChatCrewTests.VisibleText(window, "Built forecast"));
 
             if (expanded) ChatCrewTests.Click(group);
@@ -54,7 +61,7 @@ public class ChatCrewDecisionCoexistenceTests
             Assert.Same(card, FindCard(window, Question));
             var scroll = Assert.IsType<ScrollViewer>(card.GetVisualAncestors().OfType<ScrollViewer>().First());
             var answer = Assert.Single(card.GetVisualDescendants().OfType<TextBox>());
-            var buttons = new[] { "Yes", "No", "Let the lead decide", "Send" }
+            var buttons = new[] { "Yes", "No", "Accept suggestion", "Let the lead decide", "Send" }
                 .Select(label => Assert.Single(card.GetVisualDescendants().OfType<Button>(), b => Labels(b).Contains(label)))
                 .ToArray();
             Assert.All(buttons.Cast<Control>().Append(answer), control =>
@@ -67,7 +74,7 @@ public class ChatCrewDecisionCoexistenceTests
                 Assert.InRange(point.Y, -1, scroll.Bounds.Height - control.Bounds.Height + 1);
                 Assert.True(control.Bounds.Width > 0 && control.Bounds.Height > 0);
             });
-            var button = expanded ? buttons[3] : buttons[0];
+            var button = expanded ? buttons[4] : buttons[0];
             var expected = expanded ? "Celsius" : "yes";
             answer.Text = " Celsius ";
             button.BringIntoView();
@@ -81,7 +88,9 @@ public class ChatCrewDecisionCoexistenceTests
             Assert.True(connection.RefreshAfterAnswer);
             Assert.Equal(expanded, ChatCrewTests.VisibleText(window, "Built forecast"));
             Assert.Equal(2, ChatCrewTests.Groups(window).Length);
-            Assert.True(FindCard(window, OtherQuestion)!.IsEffectivelyVisible);
+            var remaining = AssertInlineDecision(window, OtherQuestion, FindWorkCard(window, heading), ChatCrewTests.Groups(window));
+            Assert.True(remaining.IsEffectivelyVisible);
+            Assert.Equal(1, Labels(window).Count(text => text == "Lead asks for your decision"));
             Assert.Equal(DecisionId, connection.State["projects"]![1]!["openDecisions"]![0]!["id"]!.GetValue<string>());
         }
         finally { window.Close(); Strings.CurrentLanguage = old; }
@@ -101,8 +110,16 @@ public class ChatCrewDecisionCoexistenceTests
         {
             window.Connect(new PlanwharfApi(connection));
             await Until(() => ChatCrewTests.Groups(window).Length == 2);
+            var groups = ChatCrewTests.Groups(window);
+            var workCard = FindWorkCard(window, "Crew at work");
             Assert.Contains(Labels(window), t => t.StartsWith("Crew at work", StringComparison.Ordinal));
-            Assert.Null(FindCard(window, Question));
+            AssertInlineDecision(window, Question, workCard, groups);
+            AssertInlineDecision(window, OtherQuestion, workCard, groups);
+            Assert.Equal(2, Labels(window).Count(text => text == "Lead asks for your decision"));
+            Assert.DoesNotContain(Question, Labels(workCard));
+            Assert.DoesNotContain(OtherQuestion, Labels(workCard));
+            Assert.DoesNotContain("Lead asks for your decision", Labels(workCard));
+
             window.OpenSide("decisions");
             await Until(() => ChatCrewTests.VisibleText(window, NotesQuestion));
             var group = ChatCrewTests.Groups(window)[0];
@@ -122,6 +139,8 @@ public class ChatCrewDecisionCoexistenceTests
             Assert.Equal(("notes", DecisionId, "no"), Assert.Single(connection.Answers));
             Assert.True(connection.RefreshAfterAnswer);
             Assert.True(connection.InboxRefreshAfterAnswer);
+            AssertInlineDecision(window, Question, FindWorkCard(window, "Crew at work"), ChatCrewTests.Groups(window));
+            AssertInlineDecision(window, OtherQuestion, FindWorkCard(window, "Crew at work"), ChatCrewTests.Groups(window));
             Assert.True(ChatCrewTests.VisibleText(window, Question));
             Assert.Equal(expanded, ChatCrewTests.VisibleText(window, "Built forecast"));
             Assert.Equal(2, ChatCrewTests.Groups(window).Length);
@@ -146,10 +165,10 @@ public class ChatCrewDecisionCoexistenceTests
         if (status is "STOPPED" or "READY_FOR_APPROVAL") project["subTasks"]![1]!["status"] = "PENDING";
         if (status == "RUNNING") project["subTasks"]![1]!["status"] = "RUNNING";
         project["openDecisions"] = new JsonArray(
-            new JsonObject { ["id"] = DecisionId, ["text"] = Question, ["suggestion"] = "Keep Celsius." },
-            new JsonObject { ["id"] = "forecast-cache", ["text"] = OtherQuestion });
+            new JsonObject { ["id"] = DecisionId, ["projectId"] = "weather", ["text"] = Question, ["suggestion"] = "Keep Celsius." },
+            new JsonObject { ["id"] = "forecast-cache", ["projectId"] = "weather", ["text"] = OtherQuestion });
         state["projects"]![1]!["openDecisions"] = new JsonArray(
-            new JsonObject { ["id"] = DecisionId, ["text"] = NotesQuestion });
+            new JsonObject { ["id"] = DecisionId, ["projectId"] = "notes", ["text"] = NotesQuestion });
         return state;
     }
 
@@ -158,6 +177,25 @@ public class ChatCrewDecisionCoexistenceTests
 
     static SectionCard? FindCard(MainWindow window, string heading) =>
         window.GetVisualDescendants().OfType<SectionCard>().SingleOrDefault(card => Labels(card).FirstOrDefault() == heading);
+
+    static SectionCard FindWorkCard(MainWindow window, string heading) =>
+        Assert.Single(window.GetVisualDescendants().OfType<SectionCard>(),
+            card => Labels(card).FirstOrDefault()?.StartsWith(heading, StringComparison.Ordinal) == true);
+
+    static SectionCard AssertInlineDecision(MainWindow window, string question, SectionCard workCard, Button[] groups)
+    {
+        var card = Assert.Single(window.GetVisualDescendants().OfType<SectionCard>(),
+            item => Labels(item).FirstOrDefault() == question);
+        Assert.Same(workCard.Parent, card.Parent);
+        Assert.Empty(card.GetVisualAncestors().OfType<SectionCard>());
+        foreach (var group in groups)
+            Assert.DoesNotContain(card.GetVisualAncestors(), ancestor => Equals((ancestor as Control)?.Tag, group.Tag));
+        Assert.Contains("Lead asks for your decision", Labels(card));
+        Assert.Same(Palette.Warn, card.BorderBrush);
+        Assert.Same(Palette.WarnSoft, card.Background);
+        Assert.True(card.IsEffectivelyVisible);
+        return card;
+    }
 
     static async Task Until(Func<bool> ready)
     {
