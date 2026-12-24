@@ -39,9 +39,25 @@ public class TeamViewTests
     {
         var state = State("a", true, true);
         state["leadOrder"] = new JsonArray("c", "a");
+        state["models"]![2]!["roles"]!["orchestrator"] = true;
         var leads = TeamViews.Leads(TeamViews.Team(state));
         // B is not available, so it cannot lead; C is ranked above A.
         Assert.Equal(["c", "a"], leads.Select(model => model.Id));
+    }
+
+    // Owner, 24 December 2026: "local models are not leads and yet they are there", "Fable 5.2 is on the bench, it must not be there".
+    [Fact]
+    public void The_lead_menu_has_only_the_lead_and_the_models_with_Lead_on()
+    {
+        static string Model(string id, string roles) => $$"""{ "id": "{{id}}", "label": "{{id}}", "enabled": true, "available": true, "roles": { {{roles}} }, "roleEligibility": { "orchestrator": true, "worker": true, "verifier": true } }""";
+        JsonNode Team(string lead, string other) => JsonNode.Parse($$"""
+        { "orchestratorId": {{lead}}, "leadOrder": ["bench", "current", "local", "on"], "models": [
+            {{Model("local", "\"worker\": true, \"orchestrator\": false")}}, {{Model("bench", "\"orchestrator\": false")}},
+            {{Model("on", other)}}, {{Model("current", "\"worker\": true")}} ] }
+        """)!;
+        Assert.Equal(["current", "on"], TeamViews.Leads(TeamViews.Team(Team("\"current\"", "\"orchestrator\": true"))).Select(model => model.Id));
+        // Nobody has Lead on and there is no lead: the menu lists every model that can lead, or the owner could not choose one.
+        Assert.Equal(["bench", "current", "local", "on"], TeamViews.Leads(TeamViews.Team(Team("null", "\"worker\": true"))).Select(model => model.Id));
     }
 
     [Fact]

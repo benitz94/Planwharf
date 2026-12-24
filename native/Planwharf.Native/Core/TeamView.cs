@@ -137,11 +137,14 @@ public static class TeamViews
         return new TeamView(lead, models) { Providers = providers, LeadBackups = backups, LeadOrder = order, LeadAtLimit = atLimit };
     }
 
-    // The models that can lead, best first as the ranking Planwharf uses to hand over.
-    public static List<TeamModel> Leads(TeamView team)
+    // The lead menu: the lead and the models with Lead on, best first. With none of them, and in the first welcome
+    // (everyone), every model that can lead.
+    public static List<TeamModel> Leads(TeamView team, bool everyone = false)
     {
         int Rank(TeamModel model) { var at = team.LeadOrder.ToList().IndexOf(model.Id); return at < 0 ? int.MaxValue : at; }
-        return team.Models.Where(model => model.CanLead && (model.LeadAllowed || model.Lead) && model.Available && model.PlanStatus is not ("expired" or "not signed in")).Select((model, i) => (model, i)).OrderBy(x => Rank(x.model)).ThenBy(x => x.i).Select(x => x.model).ToList();
+        var able = team.Models.Where(model => model.CanLead && (model.LeadAllowed || model.Lead) && model.Available && model.PlanStatus is not ("expired" or "not signed in")).ToList();
+        var chosen = able.Where(model => model.Lead || model.LeadRole).ToList();
+        return (chosen.Count > 0 && !everyone ? chosen : able).Select((model, i) => (model, i)).OrderBy(x => Rank(x.model)).ThenBy(x => x.i).Select(x => x.model).ToList();
     }
 
     static int? Pct(JsonNode? node) => node is JsonValue value && value.TryGetValue<double>(out var number) ? (int)Math.Round(number) : null;

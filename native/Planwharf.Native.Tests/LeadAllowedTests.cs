@@ -106,6 +106,8 @@ public class LeadAllowedTests
             Assert.Contains("On, ready to work", texts);
             Assert.Contains("Turn off", texts);
             Assert.DoesNotContain("Turn on", texts);
+            Assert.DoesNotContain(TeamViews.Leads(TeamViews.Team(state)), model => model.Id == "local:qwen");
+            state["models"]![0]!["roles"]!["orchestrator"] = true;
             Assert.Contains(TeamViews.Leads(TeamViews.Team(state)), model => model.Id == "local:qwen");
             if (Environment.GetEnvironmentVariable("PLANWHARF_LOCAL_SHOT") is { Length: > 0 } shot)
             {
