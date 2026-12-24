@@ -18,6 +18,7 @@ public sealed record LocalCommand(CommandKind Kind, int Minutes = 0, string Pane
 public static class ChatViews
 {
     static string S(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : "";
+    static string Id(JsonNode? node) => S(node).Trim();
     static bool B(JsonNode? node) => node is JsonValue value && value.TryGetValue<bool>(out var flag) && flag;
     static DateTimeOffset T(string at) => DateTimeOffset.TryParse(at, CultureInfo.InvariantCulture, DateTimeStyles.None, out var when) ? when : DateTimeOffset.MinValue;
 
@@ -106,53 +107,54 @@ public static class ChatViews
         "claude" or "anthropic" or "claude code" => "Claude",
         "antigravity" or "gemini" or "google" => "Gemini",
         "grok" or "xai" => "Grok",
-        _ => S(Rows(snapshot["providers"]).FirstOrDefault(p => S(p["id"]).Trim().ToLowerInvariant() == provider)?["label"])
+        _ => S(Rows(snapshot["providers"]).FirstOrDefault(p => S(p["id"]).Trim().ToLowerInvariant() == provider)?["label"]).Trim()
     };
 
     // Only saved result/attempt links describe a historical actor. Assignments describe today's crew.
     static (string Speaker, string Provider) CrewActor(JsonNode snapshot, string projectId, JsonObject e, Func<string, string> modelLabel)
     {
+        var scopeProjectId = projectId.Trim();
         var reference = e["reference"] as JsonObject;
-        var megaId = S(reference?["megaTaskId"]);
-        var subId = S(reference?["subTaskId"]);
+        var megaId = Id(reference?["megaTaskId"]);
+        var subId = Id(reference?["subTaskId"]);
         var megas = Rows(snapshot["execution"]?["megaTasks"]).ToArray();
-        if (megaId.Length > 0 && megas.Any(m => S(m["id"]) == megaId && S(m["projectId"]) is { Length: > 0 } owner && owner != projectId))
+        if (megaId.Length > 0 && megas.Any(m => Id(m["id"]) == megaId && Id(m["projectId"]) is { Length: > 0 } owner && owner != scopeProjectId))
             return (Strings.T("Crew member"), "");
-        var projectMegaIds = megas.Where(m => S(m["projectId"]) == projectId).Select(m => S(m["id"])).ToHashSet(StringComparer.Ordinal);
+        var projectMegaIds = megas.Where(m => Id(m["projectId"]) == scopeProjectId).Select(m => Id(m["id"])).Where(id => id.Length > 0).ToHashSet(StringComparer.Ordinal);
         bool InScope(JsonObject record)
         {
-            var linkedMega = S(record["megaTaskId"]);
-            var linkedSub = S(record["subTaskId"]);
-            return (S(record["projectId"]) is not { Length: > 0 } p || p == projectId)
+            var linkedMega = Id(record["megaTaskId"]);
+            var linkedSub = Id(record["subTaskId"]);
+            return (Id(record["projectId"]) is not { Length: > 0 } p || p == scopeProjectId)
                 && (megaId.Length == 0 || linkedMega.Length == 0 || megaId == linkedMega)
                 && (subId.Length == 0 || linkedSub.Length == 0 || subId == linkedSub)
                 && (linkedMega.Length == 0 || projectMegaIds.Count == 0 || projectMegaIds.Contains(linkedMega))
-                && !megas.Any(m => S(m["id"]) == linkedMega && S(m["projectId"]) is { Length: > 0 } owner && owner != projectId);
+                && (linkedMega.Length == 0 || !megas.Any(m => Id(m["id"]) == linkedMega && Id(m["projectId"]) is { Length: > 0 } owner && owner != scopeProjectId));
         }
         var results = Rows(snapshot["execution"]?["results"]).Where(InScope).ToArray();
-        var resultId = S(reference?["resultId"]);
-        var attemptId = S(reference?["attemptId"]);
-        var linked = resultId.Length > 0 ? results.Where(r => S(r["resultId"]) == resultId).ToArray() : [];
+        var resultId = Id(reference?["resultId"]);
+        var attemptId = Id(reference?["attemptId"]);
+        var linked = resultId.Length > 0 ? results.Where(r => Id(r["resultId"]) == resultId).ToArray() : [];
         if (linked.Length == 0 && attemptId.Length > 0)
-            linked = results.Where(r => S(r["attemptId"]) == attemptId).ToArray();
+            linked = results.Where(r => Id(r["attemptId"]) == attemptId).ToArray();
         var dispatch = false;
         if (linked.Length == 0 && attemptId.Length > 0)
         {
-            linked = Rows(snapshot["projects"]).Where(p => S(p["id"]) == projectId)
-                .SelectMany(p => Rows(p["dispatch"])).Where(d => S(d["attemptId"]) == attemptId && InScope(d)).ToArray();
+            linked = Rows(snapshot["projects"]).Where(p => Id(p["id"]) == scopeProjectId)
+                .SelectMany(p => Rows(p["dispatch"])).Where(d => Id(d["attemptId"]) == attemptId && InScope(d)).ToArray();
             dispatch = true;
         }
         (string Model, string Provider, string Label) Identity(JsonObject record)
         {
-            var id = S(record[dispatch ? "modelId" : "assignedModelId"]);
-            var provider = S(record["provider"]);
+            var id = S(record[dispatch ? "modelId" : "assignedModelId"]).Trim();
+            var provider = S(record["provider"]).Trim();
             if (provider.Length == 0 && id.Length > 0)
             {
-                var model = Rows(snapshot["models"]).FirstOrDefault(m => S(m["id"]) == id);
-                provider = S(model?["providerId"]);
-                if (provider.Length == 0) provider = S(model?["provider"]);
+                var model = Rows(snapshot["models"]).FirstOrDefault(m => S(m["id"]).Trim() == id);
+                provider = S(model?["providerId"]).Trim();
+                if (provider.Length == 0) provider = S(model?["provider"]).Trim();
             }
-            return (id, provider.Trim().ToLowerInvariant(), dispatch ? S(record["label"]) : "");
+            return (id, provider.ToLowerInvariant(), dispatch ? S(record["label"]).Trim() : "");
         }
         var identities = linked.Select(Identity).Distinct().ToArray();
         if (identities.Length > 1) return (Strings.T("Crew member"), "");
@@ -160,7 +162,7 @@ public static class ChatViews
         var providerName = actor.Provider.Length > 0 ? ProviderName(actor.Provider, snapshot) : "";
         // Keep unknown providers neutral; never infer a provider from a model ID or summary prose.
         var providerId = providerName.Length > 0 || actor.Provider == "api" ? actor.Provider : "";
-        var label = actor.Model.Length > 0 ? modelLabel(actor.Model) : "";
+        var label = actor.Model.Length > 0 ? modelLabel(actor.Model).Trim() : "";
         var speaker = label.Length > 0 ? label : actor.Model.Length > 0 ? actor.Model : actor.Label.Length > 0 ? actor.Label
             : providerName.Length > 0 ? providerName : Strings.T("Crew member");
         return (speaker, providerId);
@@ -211,7 +213,7 @@ public static class ChatViews
             if (CrewEventType(type))
             {
                 var (speaker, provider) = CrewActor(snapshot, projectId, e, modelLabel);
-                events.Add(new CrewEvent(new CrewActivityEntry(at, S(e["id"]), type, kind, speaker, provider, text), index, segment));
+                events.Add(new CrewEvent(new CrewActivityEntry(at, Id(e["id"]), type, kind, speaker, provider, text), index, segment));
             }
             // Preserve the existing collapse of consecutive operational notices.
             else if (events.LastOrDefault() is EventItem previous && previous.Kind == kind && previous.Text == text)
