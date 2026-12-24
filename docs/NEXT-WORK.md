@@ -1,8 +1,10 @@
 # The whole plan, in order
 
-> **In short, for the owner.** Planwharf is now one native app with its engine in C#. The next job
-> is **80**, Chat mode: you talk only with the lead; after it come jobs 82 to 96. Every job is in one
-> line in the table [The jobs at a glance](#the-jobs-at-a-glance), with what it does and its status.
+> **In short, for the owner.** Planwharf is now one native app with its engine in C#. Job **80**
+> (Chat mode: you talk only with the lead) is in progress: **80a** is done and verified, and the
+> next step is **80b** (inline decision controls), followed by **80c** (goal sidebar), **80d**
+> (Talk/Factory navigation and explicit start), and then jobs 82 to 96. Every job is in one line in
+> the table [The jobs at a glance](#the-jobs-at-a-glance), with what it does and its status.
 
 The owner only says: **"Read docs/NEXT-WORK.md and continue."** This file holds the whole plan:
 Planwharf moves to one native app with its engine in C# (the plan drawn up with the owner on 12 and
@@ -56,11 +58,11 @@ jobs itself, one at a time, in the order below; each one is reviewed before it i
 Jobs are numbered in order; the porting jobs 01 to 04 come first. Each entry says its number, its
 status, what it does, and in brackets its phase and branch.
 
-### Where we are (22 December 2026)
+### Where we are (24 December 2026)
 
-- **Done:** jobs 01 to 60, 72, 74 (with 74a to 74d), 75 (with 75a and 75b; 75b part 3 is #311), 76, 77, 77a, 77c and 77d (#319), 78a (#324), 77b (#326), 78b (#327), 78c (#331), 78d (#339; with it job 78 is done), 79 (#341), and 81 (#371 to #373 and #375).
-- **In progress:** job 80, split into 80a–80d. 80a is built and merged (#353) but still needs its independent verification; 80b–80d remain to do.
-- **Next, in this order:** complete 80a verification, then 80b–80d, then 82 to 96. Job 87 (macOS) is dropped: the owner decided on 21 December 2026 that there is no macOS version. Job 81 was moved up on 20 December 2026; the jobs after it moved down by one. Sheets written before that date (`80-look-chat.md`, `80a-validation.md`) call the factory view job 81: it is now job 82. Job 79 (logs you can copy) was moved up on 16 December 2026, at the owner's request; the jobs after it moved down by one.
+- **Done:** jobs 01 to 60, 72, 74 (with 74a to 74d), 75 (with 75a and 75b; 75b part 3 is #311), 76, 77, 77a, 77c and 77d (#319), 78a (#324), 77b (#326), 78b (#327), 78c (#331), 78d (#339; with it job 78 is done), 79 (#341), 80a (#353 original implementation, #402 chat corrections and tests, #403 independent verification reports), and 81 (#371 to #373 and #375).
+- **In progress:** job 80, split into 80a–80d. 80a is done and independently verified (unqualified pass on the isolated `f83b72e` six-file overlay in [the Part 2 gate](engineering/job80a-main-delta-gate.md) and [the final verifier](engineering/job80a-configured-verifier.md), with #353, #402 and #403 merged into `main`); 80b–80d remain to do. Preserve and assess the existing unmerged 80b branch `planwharf/prepare-job-80-s-specification-from-the-part-2` at `8a84fa6` when continuing 80b rather than recreating or overwriting it.
+- **Next, in this order:** 80b (inline decision controls), then 80c (goal sidebar), then 80d (Talk/Factory navigation and explicit start), then 82 (the factory view) to 96. Job 87 (macOS) is dropped: the owner decided on 21 December 2026 that there is no macOS version. Job 81 was moved up on 20 December 2026; the jobs after it moved down by one. Sheets written before that date (`80-look-chat.md`, `80a-validation.md`) call the factory view job 81: it is now job 82. Job 79 (logs you can copy) was moved up on 16 December 2026, at the owner's request; the jobs after it moved down by one.
 - The numbers 61 to 71 and 73 are not used any more: those jobs were renumbered 74 to 86 on 11 December.
 - Keep this box up to date with every merged job, in the same branch as the job.
 
@@ -70,9 +72,8 @@ Still to do, in this order:
 
 | # | What | Status |
 |---|---|---|
-| 80 | Chat mode: you talk only with the lead | In progress (80a–80d) |
-| 80a | Lead composer and recorded collapsible crew activity | Built and merged (#353); independent verification to do |
-| 80b | Inline decision controls | To do |
+| 80 | Chat mode: you talk only with the lead | In progress (80a done; 80b–80d to do) |
+| 80b | Inline decision controls | To do (next) |
 | 80c | Goal sidebar | To do |
 | 80d | Talk/Factory navigation and explicit start | To do |
 | 82 | The factory view | To do |
@@ -177,6 +178,7 @@ Still to do, in this order:
 | 78 | Clear sections everywhere (split into 78a to 78d) | Done (#324, #327, #331, #339) |
 | 78d | The chat's cards use the same section style | Done (#339) |
 | 79 | Logs you can copy | Done (#341) |
+| 80a | Lead composer and recorded collapsible crew activity | Done (#353, #402, #403) |
 | 81 | Models on the owner's computer, with no quota | Done (#371, #372, #373, #375) |
 | 87 | macOS: the app in the Mac app list | Dropped: no macOS version |
 
@@ -186,9 +188,8 @@ The full description of each job, with its branch, is in the two lists below.
 
 ### Still to do, in this order: the details
 
-- **80 — In progress.** **Chat mode: you talk only with the lead**, section 2 of [the new look](design/new-look/NEW-LOOK.md) and [job 80 sheet](../native/porting/jobs/80-look-chat.md). The four parts below are independently reviewable; the parent remains incomplete until 80a–80d finish. *(New look)*
-- **80a — Built and merged (#353); independent verification to do.** Change the composer to "Write to the lead…" / "Scrivi al lead…" and show recorded crew activity as compact, indented, collapsible groups between lead messages, with historically linked speaker names, provider colours and localized counts. [Validation](../native/porting/jobs/80a-validation.md); synthetic screenshots in `docs/images/job80a/`. Local integration checks and known regression failures are recorded in the validation file. *(New look · branch `planwharf/prepare-job-80-s-specification-from-the-part-1`)*
-- **80b — To do.** Present inline orange decision controls backed by recorded choices and the existing answer route. *(New look · part 2)*
+- **80 — In progress.** **Chat mode: you talk only with the lead**, section 2 of [the new look](design/new-look/NEW-LOOK.md) and [job 80 sheet](../native/porting/jobs/80-look-chat.md). Job 80 is split into four independently reviewable parts (80a is done; 80b–80d remain below); the parent remains incomplete until 80b–80d finish, starting with 80b, then 80c and 80d, before job 82 (the factory view). *(New look)*
+- **80b — To do (next).** Present inline orange decision controls backed by recorded choices and the existing answer route. Preserve and assess the existing unmerged 80b branch `planwharf/prepare-job-80-s-specification-from-the-part-2` at `8a84fa6` when continuing, rather than recreating or overwriting it. *(New look · part 2)*
 - **80c — To do.** Show the goal, condition outcomes, team and progress in the right sidebar. *(New look · part 3)*
 - **80d — To do.** Add Talk/Factory navigation and the explicit "Put it in the factory" action with a minimal Factory destination. The assembly-line redesign stays in job 82. *(New look · part 4)*
 - **82 — To do.** **The factory view**, section 3: the assembly line Requests → Questions → Specification → Builds ⇄ Tests → reviews by risk → Approve → Pull request / You decide, jobs as chips (orange waits for you, purple in progress, green done), the grill questions on the right *(New look · branch `feat/look-factory`)*
@@ -293,6 +294,7 @@ The full description of each job, with its branch, is in the two lists below.
 - **78 — Done (#324, #327, #331, #339) (78a to 78d).** **Clear sections everywhere** (owner, 10 December 2026: "you can't tell where each section starts and ends", across the whole app, not only Settings). One section style in `Look.cs`: a card with its title, an optional one-line explanation, the same padding and spacing, and a clear gap or line between sections, in the new look's colours ([the new look](design/new-look/NEW-LOOK.md)). Use it in every side panel (Team, Progress, Usage, Files, Decisions, Pull requests, Settings) and in the chat's cards, so they all look the same. No feature changes. Screenshot tests of each panel, before and after, in the pull request *Note:* [Sheet](../native/porting/jobs/78-look-sections.md). 78a is on this branch *(New look · branch `feat/look-sections`)*
 - **78d — Done (#339).** **The chat's cards use the same section style** (welcome, start, the work card, a decision in the thread): title, optional one-line explanation, the same padding and gap. Before and after screenshots. No feature changes [Validation](../native/porting/jobs/78d-validation.md). *(New look · branch `feat/look-sections-chat`)*
 - **79 — Done (#341).** **Logs you can copy** (owner, 16 December 2026: moved up so a doubt about a work can be settled with the logs, not screenshots): a Logs view that shows what Planwharf did in the last 10 minutes, 30 minutes or 1 hour (engine, workers and lead, with times, including each check a worker ran, its command and its exit code, so "Tests did not run" can be explained), and a **Copy** button that copies the chosen part so the owner can paste it to whoever is helping. Nothing secret in it: tokens and keys are masked. Tests for each time range, the masking and the Copy button; 1920x1080 screenshots in `docs/images/job79/`. [Sheet](../native/porting/jobs/79-logs-view.md); [independent review](../native/porting/jobs/79-independent-review.md); [validation](../native/porting/jobs/79-validation.md) *Note:* merged as #341; Windows/macOS CI, Native AOT publish, and manual desktop check were not run in the earlier local validation *(Fixes · branch `feat/logs-view`)*
+- **80a — Done (#353, #402, #403).** **Lead composer and recorded collapsible crew activity** (part 1 of job 80): changed the composer to `"Write to the lead…"` / `"Scrivi al lead…"` and displays recorded crew activity as compact, indented, collapsible groups between lead messages, with historically linked speaker names, provider colours, localized counts, and a neutral fallback when attribution is missing. [Sheet](../native/porting/jobs/80-look-chat.md); [validation](../native/porting/jobs/80a-validation.md); [Part 2 gate](engineering/job80a-main-delta-gate.md); [final verifier](engineering/job80a-configured-verifier.md); synthetic screenshots in `docs/images/job80a/`. *Note:* the independent verdict (`attempt-314` gate and `attempt-321` final verifier) recorded an unqualified pass specifically on the isolated `f83b72e` six-file overlay; separately, #353 (`c1a413e`) merged the original implementation, #402 (`ce231a6`) merged the six-file chat corrections and tests, and #403 (`0c8db2d`) merged the independent verification reports, each passing its GitHub checks *(New look · part 1 · branches `planwharf/prepare-job-80-s-specification-from-the-part-1`, `fix/job80a-chat-crew-actors`, `planwharf/run-the-configured-independent-final-ver`)*
 - **81 — Done (#371, #372, #373, #375).** **Models on the owner's computer, with no quota** (owner, 20 to 22 December 2026): the models served by Magnitude, not Ollama as first planned, are a "Local" company in Team with no quota bars, for every role, with an on/off button. Only one local step runs at a time. They start with light parts, and Planwharf learns from the results how hard the next ones can be. Not done: the comparison with a company worker on the same step, which is part of job 92
 - **87 — Dropped.** macOS app bundle: there is no macOS version (owner, 21 December 2026, #365)
 
