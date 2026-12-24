@@ -79,9 +79,71 @@ public static class ActivityEvidence
     static readonly Regex ShellWrappedOther = new(@"^(?:/usr)?(?:/bin/)?(?:bash|zsh|sh) -l?c (?:([^\s'""\\$`;&|<>()]+)|""((?:[^""\\]|\\[\s\S])*)"")$", Js);
     static readonly Regex ShellStart = new(@"^(?:/usr)?(?:/bin/)?(?:bash|zsh|sh) -l?c ", Js);
     static readonly Regex DoubleQuoteEscape = new(@"\\([""\\$`])", Js);
+    static readonly Regex CodexFolder = new(@"^ in (?:/|[A-Za-z]:\\)[^\r\n]*$", Js);
+    const int CommandLines = 500;
+
+    // Reads the one shell word that starts at `at`, whose pieces can each have their own quotes ("a"'$'"b"), and moves
+    // past it. Null when it does not end, or when the shell would do more than join the pieces.
+    static string? ShellWord(string text, ref int at)
+    {
+        var word = new System.Text.StringBuilder();
+        var start = at;
+        while (at < text.Length && !char.IsWhiteSpace(text[at]))
+        {
+            var c = text[at++];
+            if (c == '\'')
+            {
+                var end = text.IndexOf('\'', at);
+                if (end < 0) return null;
+                word.Append(text, at, end - at);
+                at = end + 1;
+            }
+            else if (c == '"')
+            {
+                while (at < text.Length && text[at] != '"')
+                {
+                    if (text[at] is '`' or '$') return null;
+                    if (text[at] == '\\' && at + 1 < text.Length && text[at + 1] is '"' or '\\' or '$' or '`') at++;
+                    word.Append(text[at++]);
+                }
+                if (at++ >= text.Length) return null;
+            }
+            else if (c == '\\' && at < text.Length) word.Append(text[at++]);
+            else if ("$`;&|<>()".Contains(c)) return null;
+            else word.Append(c);
+        }
+        return at == start ? null : word.ToString();
+    }
+
+    // False for a shell command whose quotes go on after this line.
+    static bool Closed(string line)
+    {
+        var at = ShellStart.Match(line).Length;
+        return at == 0 || ShellWord(line, ref at) is not null;
+    }
+
+    // The command that starts at lines[first], when Codex wrote it on more than one line, and the line where it ends.
+    static (string Command, int Last)? LongCommand(string[] lines, int first)
+    {
+        var text = lines[first].TrimEnd('\r');
+        var shell = ShellStart.Match(text);
+        if (!shell.Success) return null;
+        for (var last = first + 1; last < lines.Length && last < first + CommandLines; last++)
+        {
+            var line = lines[last].TrimEnd('\r');
+            text += "\n" + line;
+            if (!CodexRan.IsMatch(line)) continue;
+            var at = shell.Length;
+            if (ShellWord(text, ref at) is { } command && CodexFolder.IsMatch(text[at..])) return (command, last);
+        }
+        return null;
+    }
 
     public static string UnwrapShell(string command)
     {
+        var start = ShellStart.Match(command.Trim());
+        var at = start.Length;
+        if (start.Success && ShellWord(command.Trim(), ref at) is { } word && at == command.Trim().Length) return word;
         var wrapped = ShellWrapped.Match(command.Trim());
         if (wrapped.Success) return wrapped.Groups[1].Value.Replace("'\\''", "'").Replace("'\"'\"'", "'");
         var other = ShellWrappedOther.Match(command.Trim());
@@ -189,7 +251,7 @@ public static class ActivityEvidence
     public static JsonObject CodexCheckEvidence(string? log, IEnumerable<string> checks)
     {
         var order = new List<JsonObject>();
-        foreach (var line in (CompactCodexPlain(log) ?? "").Split('\n'))
+        foreach (var line in (CompactCodexPlain(log, several: true) ?? "").Split('\n'))
         {
             if (!line.Contains("\"command_execution\"", StringComparison.Ordinal)) continue;
             JsonObject? row;
@@ -227,12 +289,13 @@ public static class ActivityEvidence
         return new JsonObject { ["entries"] = entries };
     }
 
-    static string? CompactCodexPlain(string? log)
+    static string? CompactCodexPlain(string? log, bool several = false)
     {
         var lines = (log ?? "").Split('\n');
         var rest = new List<string>();
         var commands = new List<string>();
-        // The commands that started and have not ended. One written on several lines keeps its place as null: it is not read.
+        // The commands that started and have not ended. One written on several lines keeps its place as null, unless asked for:
+        // it counts only as a check that the worker names, because first tries that failed and were rewritten are not checks.
         var open = new Queue<string?>();
         for (var i = 0; i < lines.Length; i++)
         {
@@ -240,6 +303,9 @@ public static class ActivityEvidence
             if (line.Trim() == "exec" && i + 1 < lines.Length)
             {
                 var ran = CodexRan.Match(lines[i + 1].TrimEnd('\r'));
+                // A check written on several lines was not read: the final check had really run two of them and passed, and
+                // finished work stopped (owner's attempt-345, 24 December 2026).
+                if ((!ran.Success || !Closed(ran.Groups[1].Value)) && LongCommand(lines, i + 1) is { } whole) { open.Enqueue(several ? whole.Command : null); i = whole.Last; continue; }
                 if (ran.Success) { open.Enqueue(ran.Groups[1].Value); i++; continue; }
                 if (ShellStart.IsMatch(lines[i + 1])) open.Enqueue(null);
             }

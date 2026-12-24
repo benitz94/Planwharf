@@ -275,9 +275,14 @@ public static class ProjectWorkspace
                 {
                     // Excessive metadata is unavailable rather than an unbounded inspection scan.
                     if (++entries > 100000) return null;
-                    var file = Path.Combine(current, entry.Name);
-                    if (entry.LinkTarget is not null || Canonical(file) is not string canonical || !Within(metadata, canonical)) return null;
-                    if ((entry.Attributes & FileAttributes.Directory) != 0) pending.Add(file);
+                    var attributes = entry.Attributes;
+                    if ((attributes & FileAttributes.ReparsePoint) != 0 && entry.LinkTarget is not null) return null;
+                    // A plain file of a checked folder is inside it. Following the whole path again for each of thousands of
+                    // Git objects took over a second of every reading while the crew worked (owner, 24 December 2026).
+                    if ((attributes & FileAttributes.Directory) == 0) continue;
+                    var folderPath = Path.Combine(current, entry.Name);
+                    if (Canonical(folderPath) is not string canonical || !Within(metadata, canonical)) return null;
+                    pending.Add(folderPath);
                 }
             }
             foreach (var name in new[] { "commondir", "objects/info/alternates", "objects/info/http-alternates" })

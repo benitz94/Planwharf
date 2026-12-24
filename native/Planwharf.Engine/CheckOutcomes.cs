@@ -194,6 +194,11 @@ public static class CheckOutcomes
             // work really ran and passed. A failure is never set aside this way.
             // The same holds for what it says did not run: "the checked-but-not-run note" in a summary.
             var checkedLater = Text(command["outcome"]) is Passed or DidNotRun && Text(command["provenance"]) == Reported && group.Last().Index < verified;
+            // Two workers mistyped their own "python3 -c …" on a document, wrote it again and passed; the final check then
+            // passed too, and the first tries still stopped finished work (owner's attempts 335 and 344, 24 December 2026).
+            // A failed test, build or program of the project still does.
+            var typedBefore = group.Last().Index < verified && Text(command["provenance"]) == Observed &&
+                Text(command["outcome"]) is Failed or DidNotRun && CommandProof.OnlyTyped(Text(command["command"]));
             // Planwharf ran the project's tests itself afterwards and they passed: how a worker worded its report no longer
             // stops finished work. A check seen to fail, or that the worker says failed or did not run, still does.
             if (group.Last().Index < ownRun && !IsObservedPass(command) && OnlyWords(command))
@@ -201,7 +206,7 @@ public static class CheckOutcomes
                 command["setAside"] = true;
                 onlyShown = true;
             }
-            command["required"] = !onlyShown && !onlyReport && !checkedLater && group.Any(item => Flag(item.Entry, "required"));
+            command["required"] = !onlyShown && !onlyReport && !checkedLater && !typedBefore && group.Any(item => Flag(item.Entry, "required"));
             command["runtime"] = group.Any(item => Flag(item.Entry, "runtime"));
             command["evidenceIndexes"] = new JsonArray(group.Select(item => (JsonNode?)JsonValue.Create(item.Index)).ToArray());
             commands.Add((JsonNode)command);
@@ -568,8 +573,14 @@ public static class CheckOutcomes
     /// </summary>
     public static JsonObject WithoutSupersededWorkerProcessEntries(JsonObject outcomes, IEnumerable<JsonObject> subTasks)
     {
-        if (outcomes["entries"] is not JsonArray entries || entries.Count == 0)
-            return outcomes;
+        if (outcomes["entries"] is not JsonArray { Count: > 0 } entries) return outcomes;
+        var filtered = WithoutSupersededWorkerProcesses(entries.OfType<JsonObject>().ToList(), subTasks);
+        return filtered.Count == entries.Count ? outcomes : Aggregate(filtered);
+    }
+
+    /// <summary>The same entries without those "(worker process)" ones.</summary>
+    public static List<JsonObject> WithoutSupersededWorkerProcesses(List<JsonObject> entries, IEnumerable<JsonObject> subTasks)
+    {
         var latestCompleteAttempts = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var sub in subTasks)
         {
@@ -581,9 +592,8 @@ public static class CheckOutcomes
                 .LastOrDefault(a => !string.IsNullOrEmpty(a)) ?? "";
             if (latestAttempt.Length > 0) latestCompleteAttempts[id] = latestAttempt;
         }
-        if (latestCompleteAttempts.Count == 0)
-            return outcomes;
-        var filtered = entries.OfType<JsonObject>().Where(entry =>
+        if (latestCompleteAttempts.Count == 0) return entries;
+        return entries.Where(entry =>
         {
             if (!string.Equals(Text(entry["command"]), "(worker process)", StringComparison.Ordinal)) return true;
             var subId = Text(entry["subTaskId"]) ?? Text((entry["rawEvidence"] as JsonObject)?["subTaskId"]);
@@ -594,7 +604,6 @@ public static class CheckOutcomes
                 && latestAttempt.Length > 0
                 && !string.Equals(latestAttempt, attemptId, StringComparison.Ordinal));
         }).ToList();
-        return filtered.Count == entries.Count ? outcomes : Aggregate(filtered);
     }
 
     static JsonObject EffectiveOutcomes(JsonObject checkOutcomes) =>

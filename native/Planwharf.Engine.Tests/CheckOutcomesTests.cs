@@ -46,7 +46,11 @@ public class CheckOutcomesTests
             ["attemptId"] = "attempt-261", ["status"] = "COMPLETE", ["summary"] = "Independent verification complete.", ["blockers"] = new JsonArray(),
             ["tests"] = new JsonArray(claims.Select(claim => (JsonNode?)new JsonObject { ["command"] = claim.Command, ["status"] = "PASSED", ["evidence"] = claim.Evidence }).ToArray())
         };
-        return WorkerResult.ClassifyChecks(result, 0, ActivityEvidence.TechnicalEvidence(log, new JsonObject { ["adapter"] = "codex" }));
+        // As the engine reads it: the end of the log, then the named checks from the whole of it.
+        var technical = ActivityEvidence.TechnicalEvidence(log, new JsonObject { ["adapter"] = "codex" });
+        foreach (var entry in ActivityEvidence.CodexCheckEvidence(log, claims.Select(claim => claim.Command))["entries"]!.AsArray())
+            technical["entries"]!.AsArray().Add(entry!.DeepClone());
+        return WorkerResult.ClassifyChecks(result, 0, technical);
     }
 
     static JsonObject Ran(JsonObject outcome, string command) =>
@@ -78,6 +82,63 @@ public class CheckOutcomesTests
         Assert.Equal(1, Ran(outcome, app + " --mese 2026-13 tmp-verify/multi.csv")["exitCode"]!.GetValue<int>());
         Assert.Null(CheckOutcomes.FormatUnmetSummary(outcome));
         Assert.Null(CheckOutcomes.FormatUnmetSummary(CheckOutcomes.Deserialize(CheckOutcomes.Serialize(outcome))));
+    }
+
+    // The owner's attempt-345, 24 December 2026: the final check ran a script written on several lines, which Codex shows
+    // with pieces in different quotes, and it read as a check that nobody saw.
+    [Fact]
+    public void A_codex_command_on_several_lines_is_read_with_its_exit_code()
+    {
+        const string script = "python3 - <<'PY'\nimport re\n\nassert re.findall(r'^\\| 80 \\|$', 'x in /docs')\nprint(f\"{1}\")\nPY";
+        const string shown = "\"python3 - <<'PY'\nimport re\n\nassert re.findall(r'\"'^'\"\\\\| 80 \\\\|\"'$'\"', 'x in /docs')\nprint(f\\\"{1}\\\")\nPY\"";
+        string Log(string status) => "exec\n/bin/bash -lc " + shown + " in /home/me/project\n " + status + " in 0ms:\nChecked.\n\nexec\n/bin/bash -lc 'git status --short' in /home/me/project\n succeeded in 0ms:\n M a.md\n\ncodex\nDone.\n";
+
+        var passed = CodexOutcome(Log("succeeded"), (script, "Exit 0. Checked."), ("git status --short", "One file."));
+        Assert.Equal(CheckOutcomes.Observed, Ran(passed, script)["provenance"]!.GetValue<string>());
+        Assert.Contains("M a.md", Ran(passed, "git status --short")["rawEvidence"]!["output"]!.GetValue<string>());
+        Assert.Null(CheckOutcomes.FormatUnmetSummary(passed));
+
+        var failed = CodexOutcome(Log("exited 1"), (script, "Exit 0. Checked."));
+        Assert.Equal(CheckOutcomes.Failed, Ran(failed, script)["outcome"]!.GetValue<string>());
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(failed));
+
+        // A first try that the worker rewrote, and does not name, is not a check.
+        Assert.False(CheckOutcomes.HasUnmetRequiredChecks(CodexOutcome(Log("exited 1"), ("git status --short", "One file."))));
+    }
+
+    [Theory]
+    [InlineData("/bin/bash -lc \"python3 -c \\\"print('a \"'`b` c'\"')\\\"\"", "python3 -c \"print('a `b` c')\"")]
+    [InlineData("/bin/bash -lc 'npm test' extra", "/bin/bash -lc 'npm test' extra")]
+    [InlineData("/bin/bash -lc \"echo $HOME\"", "echo $HOME")]
+    public void A_shell_command_is_unwrapped_only_when_it_can_be_read_exactly(string shown, string command) =>
+        Assert.Equal(command, ActivityEvidence.UnwrapShell(shown));
+
+    // The owner's attempts 335 and 344, 24 December 2026: a worker mistyped its own check of a document and wrote it again.
+    [Theory]
+    [InlineData("python3 -c \"assert 'x' in open('a.md').read()\"", 1, "AssertionError", true, false)]
+    [InlineData("/bin/bash -lc \"python3 -c \\\"print('a \"'`b`'\"')\\\"\"", 1, "/bin/bash: line 1: b: command not found", true, false)]
+    // Without a final check that really passed, and for what the project holds, a failure still stops the work.
+    [InlineData("python3 -c \"assert 'x' in open('a.md').read()\"", 1, "AssertionError", false, true)]
+    [InlineData("python3 -c \"import subprocess; subprocess.run(['npm', 'test'], check=True)\"", 1, "failed", true, true)]
+    [InlineData("python3 check.py", 1, "failed", true, true)]
+    [InlineData("npm test", 1, "failed", true, true)]
+    public void A_builders_mistyped_script_is_settled_by_the_final_check(string command, int exit, string output, bool verified, bool unmet)
+    {
+        var entries = new List<JsonObject>
+        {
+            new() { ["command"] = command, ["attemptId"] = "attempt-335", ["provenance"] = "observed", ["exitCode"] = exit, ["output"] = output },
+            new() { ["command"] = "node --test docs.test.cjs", ["attemptId"] = "attempt-345", ["provenance"] = "observed", ["exitCode"] = verified ? 0 : 1, ["output"] = "done", [CheckOutcomes.Verification] = true }
+        };
+        if (!verified) entries.Add(new() { ["command"] = "node --test docs.test.cjs", ["attemptId"] = "attempt-346", ["provenance"] = "observed", ["exitCode"] = 0, ["output"] = "done" });
+        Assert.Equal(unmet, CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate(entries)));
+    }
+
+    [Fact]
+    public void Showing_a_report_that_says_not_run_is_not_a_check_that_did_not_run()
+    {
+        JsonObject Entry(int exit) => new() { ["command"] = "python3 -m json.tool /r/results/attempt-335.json", ["attemptId"] = "attempt-335", ["provenance"] = "observed", ["exitCode"] = exit, ["output"] = "The suites were not run in this step." };
+        Assert.Equal(CheckOutcomes.Passed, CheckOutcomes.Classify(Entry(0))["outcome"]!.GetValue<string>());
+        Assert.NotEqual(CheckOutcomes.Passed, CheckOutcomes.Classify(Entry(1))["outcome"]!.GetValue<string>());
     }
 
     [Theory]

@@ -601,7 +601,7 @@ public sealed partial class ExecutionBridge
     }
 
     // One more each time a worker's log is understood better, so checks saved as unmet are read once more.
-    const int CheckReader = 3;
+    const int CheckReader = 4;
 
     JsonObject ResultCheckOutcomes(JsonObject result, JsonObject mega, JsonObject? sub)
     {
@@ -677,6 +677,9 @@ public sealed partial class ExecutionBridge
                 foreach (var entry in entries.OfType<JsonObject>()) allEntries.Add(entry);
         }
         foreach (var sub in subs) EmitHistoricalForSub(sub, null);
+        // The process of an earlier attempt that ended badly, when a later one finished the step: the crew already left it
+        // out, and the finished-work card still named it (owner's attempt-331, 24 December 2026).
+        allEntries = CheckOutcomes.WithoutSupersededWorkerProcesses(allEntries, subs);
 
         // Planwharf's own run of the project's tests, made after the work was finished.
         if (allEntries.Count > 0 && status == "COMPLETE" && mega[CheckOutcomes.OwnRun] is JsonObject own
