@@ -693,7 +693,7 @@ public sealed partial class MainWindow
                 Child = done ? Look.Icon("check", 13, Palette.Good).With(i => i.HorizontalAlignment = HorizontalAlignment.Center)
                     : new TextBlock { Text = n.ToString(), Foreground = Palette.Muted, FontSize = 14, FontWeight = FontWeight.Bold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } },
             new TextBlock { Text = text, Foreground = done ? Palette.Muted : Palette.Text, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) }.With(t => Grid.SetColumn(t, 1)) } };
-        var leads = TeamViews.Leads(team);
+        var leads = TeamViews.Leads(team, everyone: true);
         var leadMenu = new ComboBox { ItemsSource = leads.Select(model => model.Label).ToList(), SelectedIndex = leads.FindIndex(model => model.Id == team.LeadId), PlaceholderText = Strings.T("Choose your lead\u2026"), MinWidth = 220 };
         leadMenu.SelectionChanged += async (_, _) =>
         {

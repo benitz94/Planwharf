@@ -597,6 +597,32 @@ public class OrchestratorTeamModelsTests
         Assert.Equal(0, zeroLimit.Pct);
     }
 
+    // The lead menu of 24 December 2026: GPT-6 Astra, the only one the catalogue calls premium, stood above 6.3 and 6.2, and
+    // the efforts of one Gemini were in no order.
+    [Fact]
+    public void A_newer_model_of_a_family_never_stands_below_an_older_one_and_efforts_go_from_high_to_low()
+    {
+        var models = Arr("""
+        [
+            {"id":"opus-5","label":"Opus 5"},
+            {"id":"astra-6","label":"GPT-6 Astra Business","kind":"premium"},
+            {"id":"sonnet","label":"Sonnet 5.5"},
+            {"id":"astra-6.2","label":"GPT-6.2-Astra Business"},
+            {"id":"sol","label":"GPT-6.2-Sol Business"},
+            {"id":"astra-5","label":"GPT-5-Astra Business"},
+            {"id":"astra-6.3","label":"GPT-6.3-Astra Business"},
+            {"id":"high","label":"gemini-helium-high"},
+            {"id":"xhigh","label":"gemini-helium-xhigh"},
+            {"id":"low","label":"gemini-helium-low"},
+            {"id":"medium","label":"gemini-helium-medium"},
+            {"id":"fable-5","label":"Fable 5"},
+            {"id":"fable-5.2","label":"Fable 5.2"}
+        ]
+        """);
+        Assert.Equal(["fable-5.2", "fable-5", "opus-5", "astra-6.3", "astra-6.2", "astra-6", "sonnet", "sol", "astra-5", "xhigh", "high", "medium", "low"],
+            OrchestratorTeamModels.LeadQuality(models).Select(model => model!["id"]!.GetValue<string>()));
+    }
+
     [Fact]
     public void LeadRankingAndQualityTieBreakingAndClaudeFamilies()
     {

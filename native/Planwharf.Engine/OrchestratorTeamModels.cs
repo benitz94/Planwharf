@@ -138,15 +138,44 @@ public static class OrchestratorTeamModels
         }
         return 0;
     }
+    static readonly string[] Efforts = ["max", "xhigh", "high", "medium", "low", "minimal"];
+    static int Effort(JsonObject model)
+    {
+        var at = System.Array.IndexOf(Efforts, FamilyOf(model).Split(' ')[^1]);
+        return at < 0 ? Efforts.Length : at;
+    }
+    static string WithoutEffort(JsonObject model)
+    {
+        var family = FamilyOf(model);
+        return Effort(model) < Efforts.Length && family.Contains(' ') ? family[..family.LastIndexOf(' ')] : family;
+    }
     static JsonArray Rank(JsonArray? list, JsonArray? plans, bool quality)
     {
-        var indexed = Rows(list).Select((model, index) => (model, index)).ToList();
+        var rows = Rows(list).ToList();
+        // The catalogue may call only one version of a family premium: a newer one is never placed below it.
+        int Placed(JsonObject model) => ClaudeOrder(model) < 4 || LocalModels.Is(model) ? LeadTier(model)
+            : rows.Where(other => FamilyOf(other) == FamilyOf(model) && Newer(model, other) <= 0).Select(LeadTier).Append(LeadTier(model)).Min();
+        var first = new Dictionary<(int, string), int>();
+        var indexed = rows.Select((model, index) =>
+        {
+            var tier = Placed(model); var family = (tier, WithoutEffort(model));
+            first.TryAdd(family, index);
+            return (model, index, tier, group: first[family]);
+        }).ToList();
         indexed.Sort((a, b) =>
         {
-            var result = LeadTier(a.model).CompareTo(LeadTier(b.model));
-            if (result == 0 && quality) result = ClaudeOrder(a.model).CompareTo(ClaudeOrder(b.model));
+            var result = a.tier.CompareTo(b.tier);
+            if (result == 0 && quality)
+            {
+                // A family stays together: its newest version first, and the efforts of one model from high to low.
+                result = ClaudeOrder(a.model).CompareTo(ClaudeOrder(b.model));
+                if (result == 0) result = a.group.CompareTo(b.group);
+                if (result == 0) result = Newer(a.model, b.model);
+                if (result == 0) result = Effort(a.model).CompareTo(Effort(b.model));
+                return result == 0 ? a.index.CompareTo(b.index) : result;
+            }
             if (result == 0 && FamilyOf(a.model) == FamilyOf(b.model)) result = Newer(a.model, b.model);
-            if (result == 0 && !quality)
+            if (result == 0)
             {
                 var x = ModelPolicy.QuotaLeft(a.model, plans); var y = ModelPolicy.QuotaLeft(b.model, plans);
                 result = (x is null).CompareTo(y is null);
