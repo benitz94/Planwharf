@@ -1024,6 +1024,15 @@ public class OrchestratorLeadQuestionsTests
         Assert.False(wrongProj.Ok);
         Assert.Contains("different project", wrongProj.Reason);
         Assert.Empty(adapter.Invocations);
+
+        // Work for alpha that only refers to beta reaches alpha's lead.
+        var refers = await OrchestratorLeadQuestions.AskAsync(
+            new OrchestratorLeadQuestions.LeadAskTurnRequest(
+                "Add the retry here in the same way that Beta does it, and test it", "alpha", "s1", "default", null, null,
+                TwoProjectSnap(), null, history, [lead], () => true),
+            adapter, services);
+        Assert.True(refers.Ok, refers.Reason);
+        Assert.DoesNotContain("beta-private", Assert.Single(adapter.Invocations).State.ToJsonString());
     }
 
     [Fact]
