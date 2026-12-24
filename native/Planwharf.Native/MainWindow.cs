@@ -56,7 +56,8 @@ public sealed partial class MainWindow : Window
     internal Action<WorkAlert>? AlertReceived { get; set; }
     JsonNode? snapshot;
     string? projectId, threadSig, splitSig, listSig, sideSig, sideMode, projectsRoot;
-    bool busy, menuOpen, refreshing, decisionRefreshPending, closed;
+    bool busy, menuOpen, refreshing, closed;
+    long snapshotRequestGeneration;
     JsonArray providerStatus = new();
     readonly Dictionary<string, RepoView> repos = new();
     readonly HashSet<string> repoLoading = new();
@@ -79,7 +80,7 @@ public sealed partial class MainWindow : Window
     {
         this.version = version;
         Closed += (_, _) => { closed = true; CancelLogsLoad(); };
-        Title = Strings.T("Planwharf"); Width = 1360; Height = 860; MinWidth = 960; MinHeight = 560; Background = Palette.Background;
+        Title = Strings.T("Planwharf"); Width = 1360; Height = 860; MinWidth = 900; MinHeight = 560; Background = Palette.Background;
         // The bar is always there and wide enough to take with the mouse: alone it shrank to a thin line (owner, 23 December 2026).
         threadScroll = new ScrollViewer { Content = thread, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, AllowAutoHide = false };
         foreach (var (key, value) in new (string, object)[] { ("ScrollBarSize", 14d), ("ScrollBarTrackFill", Palette.Panel), ("ScrollBarTrackFillPointerOver", Palette.Panel),
@@ -263,6 +264,9 @@ public sealed partial class MainWindow : Window
         fresh.projectId = projectId;
         fresh.projectsRoot = projectsRoot;
         foreach (var (groupKey, expanded) in crewGroupExpanded) fresh.crewGroupExpanded[groupKey] = expanded;
+        foreach (var (key, draft) in decisionDraft) fresh.decisionDraft[key] = draft;
+        foreach (var (key, err) in decisionError) fresh.decisionError[key] = err;
+        foreach (var key in decisionCompleted.Keys) fresh.decisionCompleted[key] = 0;
         if (api != null) fresh.Connect(api);
         if (snapshot != null) fresh.Show(snapshot);
         fresh.OpenSide(sideMode);
@@ -276,6 +280,7 @@ public sealed partial class MainWindow : Window
     {
         // A refresh started before closing can complete after a replacement window opens.
         if (closed) return;
+        state = ProtectCompletedDecisions(state);
         foreach (var edit in savingTeam) edit(state);
         // A decision may change without any work status, step or chat message changing.
         var oldDecisions = projectId == null ? null : RowOf(projectId)?["openDecisions"];
@@ -338,32 +343,44 @@ public sealed partial class MainWindow : Window
     async Task RefreshAsync(bool readOnly, bool queueAfterCurrent = false)
     {
         if (api == null) return;
-        if (refreshing)
-        {
-            if (queueAfterCurrent) decisionRefreshPending = true;
-            return;
-        }
+        // A post-change read supersedes an in-flight read instead of letting pre-save truth repaint.
+        if (refreshing && !queueAfterCurrent) return;
+        var generation = ++snapshotRequestGeneration;
         refreshing = true;
+        var retryRefresh = false;
         try
         {
             var edits = teamEdits;
             var asked = projectId;
             var state = await api.SnapshotAsync(readOnly, asked);
+            if (closed || generation != snapshotRequestGeneration) return;
             // Read before the team or the open project changed: showing it would put a button back for a moment, or show
             // the team of the project just left.
-            if (edits == teamEdits && (asked == null || asked == projectId)) Show(state); else decisionRefreshPending = true;
+            if (edits == teamEdits && (asked == null || asked == projectId))
+            {
+                Show(state);
+                ConfirmCompletedDecisions(state, generation);
+            }
+            else
+            {
+                retryRefresh = true;
+            }
             await RefreshPhoneStatusAsync();
+            if (closed || generation != snapshotRequestGeneration) return;
             if (sideMode == "team" || DateTime.UtcNow < localFollowUntil) _ = LoadLocalStateAsync();
             if (sideMode == "pulls" && pullPayload?["fixing"] is JsonArray { Count: > 0 } && ticks % 2 == 0) _ = LoadPullsAsync(false);
         }
-        catch (Exception error) { hint.Text = Strings.T("Planwharf is not answering: ") + error.Message; }
+        catch (Exception error)
+        {
+            if (!closed && generation == snapshotRequestGeneration)
+                hint.Text = Strings.T("Planwharf is not answering: ") + error.Message;
+        }
         finally
         {
-            refreshing = false;
-            if (decisionRefreshPending && !closed)
+            if (generation == snapshotRequestGeneration)
             {
-                decisionRefreshPending = false;
-                await RefreshAsync(readOnly: true);
+                refreshing = false;
+                if (retryRefresh && !closed) await RefreshAsync(readOnly: true);
             }
         }
     }
@@ -707,7 +724,7 @@ public sealed partial class MainWindow : Window
             if (secondButton != null) buttons.Children.Add(secondButton);
             if (buttons.Children.Count > 0) line3.Children.Add(buttons);
             panel.Children.Add(line3);
-            if (decisions.Count > 0) panel.Children.Add(DecisionBox(decisions));
+            // Job 80b: open decisions are rendered inline in the thread as an orange DecisionThreadCard.
             // Work to commit, and what git answered, stay in view (owner, 23 December 2026: "why is commit and push hidden?").
             // Commits that only wait for GitHub have their button above.
             var git = GitBox(projectId, work, card.Repo);
@@ -751,7 +768,6 @@ public sealed partial class MainWindow : Window
         else
         {
             panel.Children.Add(Line(stopped && work.NextAction.Length > 0 ? work.NextAction : work.Title));
-            if (stopped && !proposal && work.OpenDecisions.Count > 0) panel.Children.Add(DecisionBox(work.OpenDecisions));
             if (card.Summary.Count > 0) panel.Children.Add(List(Strings.T("Summary"), card.Summary));
             if (!proposal)
             {
@@ -761,11 +777,7 @@ public sealed partial class MainWindow : Window
             }
             foreach (var step in work.Steps) panel.Children.Add(StepRow(step, team, editable: step.Status != "done"));
             if (proposal && work.OpenDecisions.Count > 0)
-            {
-                var asks = DecisionBox(work.OpenDecisions);
-                asks.Children.Add(Line(Strings.T("Answer these before you approve, so the crew knows what to do."), Palette.Muted, 14));
-                panel.Children.Add(asks);
-            }
+                panel.Children.Add(Line(Strings.T("Answer these before you approve, so the crew knows what to do."), Palette.Muted, 14));
             if (proposal) panel.Children.Add(Line(card.AutoApprove ? Strings.T("The crew approves this by itself.") : Strings.T("Press Approve and start below, or tell the lead what to change."), Palette.Muted, 14));
             if (!stopped && !proposal && card.Activity.Text.Length > 0)
                 panel.Children.Add(Kept("activity:" + work.Id, open: true, fold: Fold(Strings.Format("What {0} is doing", card.Activity.Who), new SelectableTextBlock { Text = card.Activity.Text, TextWrapping = TextWrapping.Wrap, FontFamily = new FontFamily("Consolas, Menlo, monospace"), FontSize = 14, Foreground = Palette.Muted })));
@@ -899,7 +911,6 @@ public sealed partial class MainWindow : Window
         var said = work.PlainSummary.Length > 0 ? work.PlainSummary : WholeWorkFallback(work);
         if (said.Length > 0) panel.Children.Add(Line(said, Palette.Text, 15));
         panel.Children.Add(Line(Strings.T("The crew finished its steps. The lead is checking whether the goal is reached; the work is finished only when it says so. Nothing to do for now."), Palette.Muted, 14));
-        if (work.OpenDecisions.Count > 0) panel.Children.Add(DecisionBox(work.OpenDecisions));
         var details = new StackPanel { Spacing = 8 };
         foreach (var step in work.Steps) details.Children.Add(StepRow(step, team, editable: false));
         if (work.Results.Count > 0) details.Children.Add(List(Strings.T("What each worker reported"), work.Results));
@@ -985,72 +996,8 @@ public sealed partial class MainWindow : Window
     }
 
 
-    // Open decisions with their answer buttons, where the owner sees them (not folded away, not pasted into the chat).
-    StackPanel DecisionBox(IReadOnlyList<(string Id, string Text, string Suggestion)> decisions)
-    {
-        var asks = new StackPanel { Spacing = 8, Children = { Line(Strings.T("Needs your decision"), Palette.Warn, 14, FontWeight.SemiBold) } };
-        foreach (var decision in decisions)
-        {
-            var card = DecisionCard(decision.Id, decision.Text, decision.Suggestion);
-            card.Margin = new Thickness(0, 0, 0, (card.IsCard ? Look.SectionGap : Look.PlainSectionGap) - asks.Spacing);
-            asks.Children.Add(card);
-        }
-        return asks;
-    }
-
-    SectionCard DecisionCard(string id, string text, string suggestion = "")
-    {
-        var box = Look.Field(new TextBox { Watermark = Strings.T("Or write your answer") });
-        var yes = Small(Strings.T("Yes"), true);
-        var no = Small(Strings.T("No"), false);
-        var letLead = Look.Button(Strings.T("Let the lead decide"), "bot", Look.Kind.Small);
-        var send = Small(Strings.T("Send"), false);
-        Avalonia.Automation.AutomationProperties.SetName(box, Strings.T("Or write your answer"));
-        var saving = false;
-        void SetSaving(bool value)
-        {
-            saving = value;
-            yes.IsEnabled = no.IsEnabled = letLead.IsEnabled = send.IsEnabled = box.IsEnabled = !value;
-        }
-        async Task Answer(string value)
-        {
-            if (api == null || projectId == null || saving) return;
-            SetSaving(true);
-            try
-            {
-                await api.PostAsync("/api/decisions/answer", new { projectId, decisionId = id, answer = value });
-                threadSig = null;
-                await RefreshAsync(readOnly: true, queueAfterCurrent: true);
-            }
-            catch (Exception error) { hint.Text = error.Message; hint.Foreground = Palette.Danger; }
-            finally { SetSaving(false); }
-        }
-        async Task Delegate()
-        {
-            if (api == null || projectId == null || saving) return;
-            SetSaving(true);
-            try
-            {
-                await api.PostAsync("/api/decisions/delegate", new { projectId, decisionId = id });
-                threadSig = null;
-                await RefreshAsync(readOnly: true, queueAfterCurrent: true);
-            }
-            catch (Exception error) { hint.Text = error.Message; hint.Foreground = Palette.Danger; }
-            finally { SetSaving(false); }
-        }
-        yes.Click += async (_, _) => await Answer("yes");
-        no.Click += async (_, _) => await Answer("no");
-        letLead.Click += async (_, _) => await Delegate();
-        send.Click += async (_, _) => { if ((box.Text ?? "").Trim().Length > 0) await Answer(box.Text!.Trim()); };
-        var card = Look.Section("check", Palette.Warn, Palette.WarnSoft, text,
-            suggestion.Length > 0 ? Strings.Format("Suggestion: {0}", suggestion) : null);
-        card.Margin = new Thickness(0, 0, 0, (card.IsCard ? Look.SectionGap : Look.PlainSectionGap) - thread.Spacing);
-        card.Children.Add(new WrapPanel { ItemSpacing = 8, LineSpacing = 8, Children = { yes, no, letLead } });
-        var answer = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8, Children = { box, send } };
-        Grid.SetColumn(send, 1);
-        card.Children.Add(answer);
-        return card;
-    }
+    // Job 80b: open decisions render as orange inline boxes in the thread (see MainWindow.Chat.cs DecisionThreadCard).
+    // The side-panel Decisions inbox still uses OpenDecisionCard/AnsweredDecisionCard below.
 
     void UpdateDecisionsTab(int openCount)
     {

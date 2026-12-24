@@ -19,7 +19,7 @@ public sealed class ChatSectionScreenshotTests
         ("chat-welcome", ChatSectionFixtures.Welcome, "Welcome aboard, captain", ["Welcome aboard, captain", "New project"], false),
         ("chat-start", ChatSectionFixtures.Start, "Weather dashboard", ["Weather dashboard", "Write below what you want built."], false),
         ("chat-work", ChatSectionFixtures.Work, "Work finished", ["Work finished", "Built the 7-day forecast page and charts."], true),
-        ("chat-decision", ChatSectionFixtures.ThreadDecision, "The lead proposes this work", ["The lead proposes this work", "Needs your decision", "Celsius"], false)
+        ("chat-decision", ChatSectionFixtures.ThreadDecision, "The lead proposes this work", ["The lead proposes this work", "Lead asks for your decision", "Celsius"], false)
     ];
 
     [AvaloniaFact]
@@ -77,6 +77,15 @@ public sealed class ChatSectionScreenshotTests
             Assert.Equal(new CornerRadius(Look.SectionRadius), section.CornerRadius);
             Assert.Equal(Look.SectionSpacing, Assert.IsType<StackPanel>(section.Child).Spacing);
             Assert.True(section.Bounds.Width > 0 && section.Bounds.Height > 0);
+            if (card.Name == "chat-decision")
+            {
+                var decision = Assert.Single(window.GetVisualDescendants().OfType<SectionCard>(), item =>
+                    item.GetVisualDescendants().OfType<TextBlock>().Any(block => block.Text == "Should the forecast page show temperatures in Celsius by default?"));
+                Assert.Same(section.Parent, decision.Parent);
+                Assert.DoesNotContain(section.GetVisualDescendants().OfType<TextBlock>(), block => block.Text == "Lead asks for your decision");
+                Assert.Equal(Palette.Warn, decision.BorderBrush);
+                Assert.Equal(Palette.WarnSoft, decision.Background);
+            }
             foreach (var control in section.GetVisualDescendants().OfType<Control>()
                 .Where(control => control is Button or ComboBox or TextBox && control.IsEffectivelyVisible))
             {
@@ -86,7 +95,7 @@ public sealed class ChatSectionScreenshotTests
                 Assert.InRange(location.Value.X + control.Bounds.Width, 0, section.Bounds.Width + 1);
             }
 
-            var frame = window.CaptureRenderedFrame();
+            using var frame = window.CaptureRenderedFrame();
             Assert.NotNull(frame);
             // The pictures in docs change only when asked: a test run must not leave changed files in the project.
             if (Environment.GetEnvironmentVariable("PLANWHARF_CAPTURE_DOCS") != "1") directory = Path.Combine(AppContext.BaseDirectory, "docs-shots");

@@ -8,6 +8,37 @@ namespace Planwharf.Native.Tests;
 public class ProjectViewTests
 {
     [Fact]
+    public void Open_decision_preserves_recorded_fields_and_normalizes_only_recorded_options()
+    {
+        var raw = JsonNode.Parse("""
+            {"id":"d", "text":"Fast or safe? yes/no?", "suggestion":"Keep both, or ask later",
+             "breaks":true, "at":"2026-11-12T10:02:00Z",
+             "options":[" Italian ","Numeric","italian",null,7], "choices":["Ignored"]}
+            """)!.AsObject();
+        var before = raw.ToJsonString();
+        var view = ProjectViews.OpenDecision(raw);
+        Assert.Equal("d", view.Id);
+        Assert.Equal("Fast or safe? yes/no?", view.Text);
+        Assert.Equal("Keep both, or ask later", view.Suggestion);
+        Assert.True(view.Breaks);
+        Assert.Equal(DateTimeOffset.Parse("2026-11-12T10:02:00Z"), view.At);
+        Assert.Equal(new[] { "Italian", "Numeric" }, view.Choices);
+        Assert.Equal(before, raw.ToJsonString());
+    }
+
+    [Fact]
+    public void Recorded_choices_fall_back_only_to_another_usable_array()
+    {
+        var raw = JsonNode.Parse("""
+            {"text":"Choose yes or no?", "options":[null, 1, "  "], "choices":[" Compact ","compact","Detailed"]}
+            """)!.AsObject();
+        Assert.Equal(new[] { "Compact", "Detailed" }, ProjectViews.DecisionChoices(raw));
+        raw.Remove("choices");
+        Assert.Empty(ProjectViews.DecisionChoices(raw));
+        Assert.Null(ProjectViews.OpenDecision(raw).At);
+    }
+
+    [Fact]
     public void Reads_the_server_address_line()
     {
         Assert.Equal("http://127.0.0.1:4173", ServerHost.ReadAddress("Planwharf starting\nhttp://127.0.0.1:4173\n"));

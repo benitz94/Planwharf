@@ -11,6 +11,7 @@ public sealed record ProjectItem(string Id, string Name, string Status)
     public string StatusKind { get; init; } = "";
 }
 public sealed record ChatMessage(bool FromUser, string Who, string Text, DateTimeOffset At);
+public sealed record OpenDecisionView(string Id, string Text, string Suggestion, bool Breaks, DateTimeOffset? At, IReadOnlyList<string> Choices);
 public sealed record StepResult(string Role, string Model, string Summary);
 public sealed record WorkStep(string Id, string Role, string Model, string Status, string ModelId, string Title = "", string PlainLine = "", string Instruction = "");
 public sealed record GoalSplitPartView(string Title, string Status, string Branch);
@@ -72,6 +73,33 @@ public sealed record ProjectView(string Id, string Name, string Status, IReadOnl
 // Reads the server's snapshot the way the chat page does: same labels, same next action, same stop sentences.
 public static class ProjectViews
 {
+    public static IReadOnlyList<string> DecisionChoices(JsonObject decision)
+    {
+        foreach (var key in new[] { "options", "choices" })
+        {
+            if (decision[key] is not JsonArray array) continue;
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var choices = new List<string>();
+            foreach (var item in array)
+            {
+                if (item is not JsonValue value || !value.TryGetValue<string>(out var text)) continue;
+                text = text.Trim();
+                if (text.Length > 0 && seen.Add(text)) choices.Add(text);
+            }
+            if (choices.Count > 0) return choices;
+        }
+        return [];
+    }
+
+    public static OpenDecisionView OpenDecision(JsonObject decision)
+    {
+        var suggestion = S(decision["suggestion"]);
+        return new(S(decision["id"]), S(decision["text"]),
+            string.IsNullOrWhiteSpace(suggestion) ? "" : suggestion,
+            decision["breaks"] is JsonValue value && value.TryGetValue<bool>(out var breaks) && breaks,
+            DateTimeOffset.TryParse(S(decision["at"]), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var at) ? at : null,
+            DecisionChoices(decision));
+    }
     static readonly Regex Suggested = new(@"^\s*\**Suggested next goal:\**\s*(.+)$", RegexOptions.Multiline | RegexOptions.IgnoreCase);
     static readonly Regex Addition = new(@"^\s*\**Addition to this work:\**\s*(.+)$", RegexOptions.Multiline | RegexOptions.IgnoreCase);
     const string VerifyPrefix = "Verify the work independently";

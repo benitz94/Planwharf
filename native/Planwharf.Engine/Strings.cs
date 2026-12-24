@@ -755,6 +755,10 @@ public static class Strings
         "Companies",
         "Suggestion: {0}",
         "Or write your answer",
+        "Accept: {0}",
+        "Accept suggestion",
+        "Lead asks for your decision",
+        "Could not save your answer. Try again.",
         "Yes",
         "Check PRs",
         "Pull requests",
@@ -1205,6 +1209,17 @@ public static class Strings
         ["Crew member"] = "Membro della squadra",
         ["expanded"] = "espanso",
         ["collapsed"] = "compresso",
+        ["Yes"] = "Sì",
+        ["Needs your decision"] = "Serve una tua decisione",
+        ["Let the lead decide"] = "Lascia decidere al lead",
+        ["Or write your answer"] = "Oppure scrivi la tua risposta",
+        ["Send"] = "Invia",
+        ["Suggestion: {0}"] = "Suggerimento: {0}",
+        ["Could break something"] = "Potrebbe rompere qualcosa",
+        ["Accept: {0}"] = "Accetta: {0}",
+        ["Accept suggestion"] = "Accetta suggerimento",
+        ["Lead asks for your decision"] = "Il lead chiede una tua decisione",
+        ["Could not save your answer. Try again."] = "Non è stato possibile salvare la risposta. Riprova.",
     };
 
     static string language = "en";

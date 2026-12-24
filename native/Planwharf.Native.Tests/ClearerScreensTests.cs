@@ -521,18 +521,31 @@ public class ClearerScreensTests
             Assert.Contains("Tests passed and verification confirmed the goal.", Texts(window));
             Assert.Contains("Try the result in the project folder.", Texts(window));
 
-            // An open decision is answered on the card itself, with buttons, not by pasting it into the chat.
+            // Job 80b: an open decision is answered inline in the thread as an orange box.
+            // A suggestion without recorded choices adds fallback acceptance alongside Yes and No.
             var decided = SampleState.Finished();
-            decided["projects"]![0]!["openDecisions"] = JsonNode.Parse("""[{ "id": "d1", "text": "Keep the sample charts?", "suggestion": "Keep them" }]""");
+            decided["projects"]![0]!["openDecisions"] = JsonNode.Parse("""[{ "id": "d1", "projectId": "weather", "text": "Keep the sample charts?", "suggestion": "Keep them", "at": "2026-11-11T15:55:00Z" }]""");
             window.Show(decided);
             window.UpdateLayout();
             Assert.Contains("Tests passed and verification confirmed the goal.", Texts(window));
-            Assert.Contains("Answer the decision below to go on.", Texts(window));
             Assert.Contains("Keep the sample charts?", Texts(window));
             Assert.Contains("Suggestion: Keep them", Texts(window));
+            var decisionCard = Assert.Single(window.GetVisualDescendants().OfType<SectionCard>(),
+                card => card.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text == "Keep the sample charts?"));
+            Assert.Same(Palette.Warn, decisionCard.BorderBrush);
+            Assert.Same(Palette.WarnSoft, decisionCard.Background);
+            var workCard = Assert.Single(window.GetVisualDescendants().OfType<SectionCard>(),
+                card => card.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text == "Work finished"));
+            Assert.Same(workCard.Parent, decisionCard.Parent);
+            Assert.Contains("Answer the decision below to go on.", Texts(workCard));
+            Assert.DoesNotContain("Keep the sample charts?", Texts(workCard));
+            Assert.DoesNotContain("Lead asks for your decision", Texts(workCard));
+            Assert.Equal(1, Texts(window).Count(text => text == "Lead asks for your decision"));
+            Assert.NotNull(ButtonNamed(window, "Accept suggestion"));
             Assert.NotNull(ButtonNamed(window, "Yes"));
             Assert.NotNull(ButtonNamed(window, "No"));
             Assert.NotNull(ButtonNamed(window, "Let the lead decide"));
+            Assert.NotNull(ButtonNamed(window, "Send"));
             Assert.Null(ButtonNamed(window, "Answer decision"));
         }
         finally { window.Close(); }
