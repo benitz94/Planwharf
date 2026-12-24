@@ -1,7 +1,11 @@
 # The new look
 
 This folder holds the design the owner chose for Planwharf's new look.
-Build it in pieces, one goal per piece, in the order below.
+Build it in pieces, one goal per piece, in the order below. Piece 1 is done,
+and 80a has delivered part of the Chat design; the remaining Chat work is
+80b–80d, followed by the Factory assembly line in section 3 as job 82. The
+requirements below remain design intent for the pieces that are not yet
+delivered.
 
 - `prototype.html`: a clickable prototype of every screen. Open it in a
   browser. Treat it as the reference for layout, wording and colours.
@@ -40,6 +44,15 @@ Each colour has the same meaning on every screen:
   company colour, for example "Lead → Luna", "Luna · ChatGPT" or
   "Haiku · Claude". A collapsed group shows a single line, such as
   "3 exchanges in the crew".
+- Status: 80a delivered the English and Italian lead composer and collapsible groups of recorded crew activity with localized counts, historically supported speaker names and provider colours, and a neutral fallback for missing attribution. The implementation is merged as [#353](https://github.com/benitz94/Planwharf/pull/353),
+  corrections and tests as [#402](https://github.com/benitz94/Planwharf/pull/402),
+  and independent verification reports as [#403](https://github.com/benitz94/Planwharf/pull/403).
+  That independent pass covered the isolated `f83b72e` overlay only; see the
+  [80a validation record](../../../native/porting/jobs/80a-validation.md) and
+  [final verifier verdict](../../engineering/job80a-configured-verifier.md).
+  The recorded activity is not invented dialogue. 80b inline decision controls
+  are next; 80c goal sidebar and 80d Talk/Factory navigation and explicit start
+  remain. The section 3 Factory assembly line is job 82.
 - When the crew needs a decision, the lead brings it in an orange box with
   one button per choice. The answer goes back to the lead.
 - A goal sheet sits on the right side. It shows:
