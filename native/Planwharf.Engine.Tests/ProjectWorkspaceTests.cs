@@ -344,6 +344,16 @@ public sealed class ProjectWorkspaceTests : IDisposable
         LinkDirectory(Path.Combine(escaped, ".git", "leave"), Dir("outside-meta"));
         Assert.Null(ProjectWorkspace.SafeGitWorkspace(escaped));
 
+        if (!OperatingSystem.IsWindows())
+        {
+            var linkedFile = Metadata("linked-file", cleanConfig);
+            var objects = Directory.CreateDirectory(Path.Combine(linkedFile, ".git", "objects", "ab")).FullName;
+            File.WriteAllText(Path.Combine(objects, "plain"), "x");
+            Assert.NotNull(ProjectWorkspace.SafeGitWorkspace(linkedFile));
+            File.CreateSymbolicLink(Path.Combine(objects, "link"), Path.Combine(elsewhere, "config"));
+            Assert.Null(ProjectWorkspace.SafeGitWorkspace(linkedFile));
+        }
+
         var common = Metadata("common", cleanConfig);
         File.WriteAllText(Path.Combine(common, ".git", "commondir"), "../other\n");
         Assert.Null(ProjectWorkspace.SafeGitWorkspace(common));

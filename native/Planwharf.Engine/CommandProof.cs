@@ -48,7 +48,7 @@ public static class CommandProof
             parts.All(part => part.Before is "" or "&&" && (Folder(part.Text) is not null || (Shows.IsMatch(part.Text) && !Asks.IsMatch(part.Text))));
     }
 
-    static readonly Regex Looks = new(@"^(?:find|rg|grep|sed|tree|echo|stat|file|test(?=\s+(?:!\s+)?-[a-z]\s))(?:\s.*)?$", RegexOptions.CultureInvariant | RegexOptions.Singleline);
+    static readonly Regex Looks = new(@"^(?:find|rg|grep|sed|tree|echo|stat|file|python3? -m json\.tool(?=\s+[^\s-]\S*$)|test(?=\s+(?:!\s+)?-[a-z]\s))(?:\s.*)?$", RegexOptions.CultureInvariant | RegexOptions.Singleline);
 
     /// <summary>A command that only reads files or looks for them, which a check of the work cannot rest on.</summary>
     public static bool OnlyLooks(string? command) =>
@@ -76,6 +76,16 @@ public static class CommandProof
     static readonly Regex Script = new(@"^(?:python3?|node) -(?:c|e) ", RegexOptions.CultureInvariant);
     static readonly Regex StartsOthers = new(@"subprocess|os\.system|os\.popen|child_process|exec(?:File)?Sync", RegexOptions.CultureInvariant);
     static readonly Regex ShellCouldNotRead = new(@"^\S*(?:bash|zsh|sh): .*(?:unexpected EOF while looking for matching|syntax error)", RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// One script that the worker typed into the command itself ("python3 -c …"), which starts no other program. The
+    /// project does not hold it, so nobody can run it again.
+    /// </summary>
+    public static bool OnlyTyped(string? command)
+    {
+        var text = ActivityEvidence.UnwrapShell(command ?? "");
+        return Script.IsMatch(text) && !StartsOthers.IsMatch(text);
+    }
 
     /// <summary>
     /// A failed command that only tried to write this attempt's own report. The report was then written another way, or

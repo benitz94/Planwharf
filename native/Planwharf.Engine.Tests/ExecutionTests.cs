@@ -1895,6 +1895,22 @@ public sealed class ExecutionTests
     }
 
     [Theory]
+    [InlineData("COMPLETE", false)]
+    [InlineData("RUNNING", true)]
+    public void AnEarlierProcessThatEndedBadlyIsNotShownOnceTheStepIsFinished(string status, bool shown)
+    {
+        // The owner's attempt-331, 24 December 2026: the card of finished work named "(worker process)".
+        var f = new CollectionFixture();
+        f.Collect();
+        f.Sub["status"] = status;
+        f.Sub["attemptIds"] = new JsonArray("attempt-0", Text(f.Part["attemptId"]));
+        f.Sub["historicalCheckEntries"] = new JsonArray(new JsonObject { ["command"] = "(worker process)", ["subTaskId"] = Text(f.Sub["id"]),
+            ["attemptId"] = "attempt-0", ["provenance"] = "observed", ["exitCode"] = 1, ["status"] = "FAILED" });
+        var checks = f.Bridge.Paint(f.Mega)["checkOutcomes"] as JsonObject;
+        Assert.Equal(shown, (checks?["commands"] as JsonArray ?? []).Any(command => Text(command!["command"]) == "(worker process)"));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void A_codex_check_counts_from_the_whole_log_even_when_it_was_saved_as_missed(bool savedAsMissed)
