@@ -550,6 +550,20 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
         var shortHead = Git(folder, "rev-parse", "--short=7", "HEAD");
         return shortHead.Ok ? shortHead.Stdout.Trim() : "not committed";
     }
+    // The last commit of a branch the folder is no longer on, or "" when the branch is gone or holds nothing new.
+    public string BranchCommit(string folder, string branch)
+    {
+        if (branch.Length == 0 || !IsGit(folder)) return "";
+        foreach (var name in new[] { "refs/heads/" + branch, "refs/remotes/origin/" + branch })
+        {
+            var tip = Git(folder, "rev-parse", "--verify", "--quiet", name);
+            var full = tip.Stdout.Trim();
+            if (!tip.Ok || full.Length < 7) continue;
+            var match = Regex.Match(Parse(Read(folder)).Base, @"\b([0-9a-f]{7,40})\b", RegexOptions.IgnoreCase);
+            return match.Success && full.StartsWith(match.Groups[1].Value, StringComparison.OrdinalIgnoreCase) ? "" : full[..7];
+        }
+        return "";
+    }
     public bool Finish(string folder, string? summary = null, string? branch = null, bool? pushed = null)
     {
         if (!File.Exists(PlanPath(folder))) return false;

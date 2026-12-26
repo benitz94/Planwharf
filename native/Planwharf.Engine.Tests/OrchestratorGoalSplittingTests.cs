@@ -53,13 +53,15 @@ public sealed class OrchestratorGoalSplittingTests
         public bool FailSwitch, FailMergeBase;
         public string Dirty = "";
         public string PrState = "MISSING";
+        public string? PrBranch;
+        public readonly Dictionary<string, string> Refs = new(StringComparer.Ordinal);
         public string? MergedAt = "2026-01-02T00:00:00Z";
         public PlanGitResult RunGh(string folder, IReadOnlyList<string> args, int timeoutMs = 20000)
         {
             if (PrState == "UNKNOWN") return new(false);
             return new(true, PrState == "MISSING" ? "[]" : new JsonArray(new JsonObject
             {
-                ["headRefName"] = Current, ["state"] = PrState,
+                ["headRefName"] = PrBranch ?? Current, ["state"] = PrState,
                 ["mergedAt"] = PrState == "MERGED" ? MergedAt : null
             }).ToJsonString());
         }
@@ -78,6 +80,8 @@ public sealed class OrchestratorGoalSplittingTests
                 Current = name;
                 return new(true);
             }
+            if (command.StartsWith("rev-parse --verify --quiet refs/", StringComparison.Ordinal))
+                return Refs.TryGetValue(args[3], out var tip) ? new(true, tip) : new(false);
             if (args.Count == 2 && args[0] == "switch" && Branches.Contains(args[1])) { Current = args[1]; return new(true); }
             return command switch
             {
@@ -2085,6 +2089,37 @@ public sealed class OrchestratorGoalSplittingTests
         Assert.Equal(exitCode == 0 ? "built" : "proposed", Text(f.Split()?["stage"]));
         Assert.Equal(exitCode != 0, (bool)f.Split()!["chainPaused"]!);
         Assert.Equal(exitCode == 0 ? 1 : 0, f.Notes("The checks of the finished work were read again"));
+    }
+
+    // Owner, 26 December 2026 (AI_COMPANION_3D): the part was merged and the folder was back on main before the update
+    // could read its checks. The part never counted as built, so the next one never started.
+    [Theory]
+    [InlineData("refs/heads/", true)]
+    [InlineData("refs/remotes/origin/", true)]
+    [InlineData("", false)]
+    public async Task A_merged_part_is_known_from_its_own_branch_when_the_folder_is_back_on_main(string kept, bool goesOn)
+    {
+        using var f = new Fixture(canSplit: true);
+        await SplitByApprovalAsync(f);
+        f.Git.Head = "bbbbbbb2222222222222222222222222222222bb";
+        var branch = Text(f.Split()?["branch"]);
+        for (var i = 0; i < 10; i++)
+        {
+            var pending = f.Spawned.Where(w => !f.Finished.Contains(f.Spawned.IndexOf(w) + 4001)).ToList();
+            if (pending.Count == 0) break;
+            foreach (var worker in pending) f.Complete(worker, "COMPLETE", CheckTestsArray("dotnet test", "PASSED", "ok"), ObservedCommandLog("dotnet test", 0));
+            if (f.Spawned.Count > 1) { f.Git.Current = "main"; f.Git.PrBranch = branch; f.Git.PrState = "MERGED"; }
+            await f.Root.TickAsync("a");
+        }
+        f.Git.Head = "ccccccc3333333333333333333333333333333cc";
+        // A branch that holds nothing beyond its base is no proof of work.
+        f.Git.Refs[(kept.Length > 0 ? kept : "refs/heads/") + branch] = goesOn ? "bbbbbbb2222222222222222222222222222222bb" : FakeGit.Base;
+        await f.Root.GoalSplitTickAsync();
+        await f.Root.GoalSplitTickAsync();
+
+        Assert.Equal(goesOn ? 2 : 1, (int)f.Split()!["partNumber"]!);
+        Assert.Equal(goesOn ? 1 : 0, f.Notes("Part 1 of 2 was merged"));
+        if (goesOn) Assert.Equal("merged", f.SavedParts().Parts[0].Status);
     }
 
     // Owner, 23 December 2026: every test had passed and the part stopped, because of how the worker wrote it.
