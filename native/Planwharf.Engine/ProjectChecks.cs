@@ -60,6 +60,18 @@ public static class ProjectChecks
     public static CheckSpec? TestCommand(string? folder)
     {
         if (string.IsNullOrEmpty(folder)) return null;
+        if (TestScript(folder) is not null)
+            return OperatingSystem.IsWindows()
+                ? new CheckSpec(WindowsShell(), ["/d", "/s", "/c", "npm test"], "npm test")
+                : new CheckSpec("npm", ["test"], "npm test");
+        return TestFiles(folder).Length > 0
+            ? new CheckSpec(NodeProgram(), ["--test", .. OwnNodeTests(folder)], "node --test")
+            : null;
+    }
+
+    // The "test" script of the folder's own package.json, or null when it has none that tests something.
+    internal static string? TestScript(string folder)
+    {
         try
         {
             var text = Encoding.UTF8.GetString(File.ReadAllBytes(Path.Combine(folder, "package.json")));
@@ -71,19 +83,13 @@ public static class ProjectChecks
                 && test.TryGetValue<string>(out var script)
                 && script.Trim().Length > 0
                 && !NoTestSpecified.IsMatch(script))
-            {
-                return OperatingSystem.IsWindows()
-                    ? new CheckSpec(WindowsShell(), ["/d", "/s", "/c", "npm test"], "npm test")
-                    : new CheckSpec("npm", ["test"], "npm test");
-            }
+                return script;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Text.Json.JsonException)
         {
-            // No usable package script. Fall through to test files.
+            // No usable package script.
         }
-        return TestFiles(folder).Length > 0
-            ? new CheckSpec(NodeProgram(), ["--test", .. OwnNodeTests(folder)], "node --test")
-            : null;
+        return null;
     }
 
     // What `node --test` looks for by itself. Newer versions also take TypeScript.
@@ -215,7 +221,7 @@ public static class ProjectChecks
     }
 
     // An empty ComSpec is missing. A shell path with spaces is kept and is not a joined command line.
-    static string WindowsShell()
+    internal static string WindowsShell()
     {
         var comSpec = Environment.GetEnvironmentVariable("ComSpec");
         return string.IsNullOrEmpty(comSpec) ? "cmd.exe" : comSpec;
@@ -285,18 +291,24 @@ public static class ProjectChecks
         var runs = new List<CheckResult>();
         var notRun = new List<string>();
         var unsteady = new List<string>();
-        if (TestCommand(folder) is { } script) runs.Add(await RunOne(script, TimeoutMs, folder, options, starter).ConfigureAwait(false));
-        foreach (var suite in ProjectTestSuites.Find(folder, options?.FindProgram))
+        var suites = ProjectTestSuites.Find(folder, options?.FindProgram);
+        // Test files that all belong to inner packages run there, with the script and the settings of each package.
+        var inner = suites.Where(suite => suite.Dir.Length > 0).Select(suite => Path.Combine(folder, suite.Dir) + Path.DirectorySeparatorChar).ToList();
+        if (TestCommand(folder) is { } script && (inner.Count == 0 || TestScript(folder) is not null ||
+            !TestFiles(folder).All(path => inner.Any(dir => path.StartsWith(dir, StringComparison.Ordinal)))))
+            runs.Add(await RunOne(script, TimeoutMs, folder, options, starter).ConfigureAwait(false));
+        foreach (var suite in suites)
         {
+            var at = Path.Combine(folder, suite.Dir);
             var env = new Dictionary<string, string>(suite.Env);
             foreach (var pair in options?.Env ?? new Dictionary<string, string>()) env[pair.Key] = pair.Value;
             var how = new CheckOptions { Env = env, TimeoutMs = options?.TimeoutMs, Now = options?.Now };
-            var result = await RunOne(suite.Spec, suite.TimeoutMs, folder, how, starter).ConfigureAwait(false);
+            var result = await RunOne(suite.Spec, suite.TimeoutMs, at, how, starter).ConfigureAwait(false);
             // Among thousands of tests one can fail by chance on a busy computer, and that would send finished work back.
             // A suite that ran and failed runs once more; it is said when only the second run passed.
             if (result is { TimedOut: false, ExitCode: > 0 } && suite.NotReady(result) is null)
             {
-                var again = await RunOne(suite.Spec, suite.TimeoutMs, folder, how, starter).ConfigureAwait(false);
+                var again = await RunOne(suite.Spec, suite.TimeoutMs, at, how, starter).ConfigureAwait(false);
                 if (again is { TimedOut: false, ExitCode: 0 }) unsteady.Add($"{result.Label} failed the first time and passed the second. The first run ended with:\n{Tail(result.Output, 1_000)}");
                 result = again with { Seconds = Math.Round(result.Seconds + again.Seconds, 1) };
             }
