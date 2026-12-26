@@ -747,11 +747,17 @@ public sealed partial class Orchestrator
         var partId = Text(record["partId"]);
         var partNumber = (int?)record["partNumber"] ?? 1;
         var planFile = GoalSplitPlanFile();
-        string commit, branch;
-        try { commit = planFile.CommitNote(folder); branch = planFile.CurrentBranch(folder); }
+        string commit;
+        // The owner may have merged the part and gone back to main before its checks were read again: the commit is then
+        // on the part's own branch (owner's AI_COMPANION_3D, 26 December 2026: part 2 never started, and nothing said why).
+        try
+        {
+            commit = planFile.CurrentBranch(folder) == Text(record["branch"]) ? planFile.CommitNote(folder)
+                : planFile.BranchCommit(folder, Text(record["branch"]));
+        }
         catch (Exception error) when (error is InvalidOperationException or IOException or UnauthorizedAccessException)
-        { commit = ""; branch = ""; }
-        if (!System.Text.RegularExpressions.Regex.IsMatch(commit, @"\A[0-9a-fA-F]{7,40}\z") || branch != Text(record["branch"]))
+        { commit = ""; }
+        if (!System.Text.RegularExpressions.Regex.IsMatch(commit, @"\A[0-9a-fA-F]{7,40}\z"))
         {
             NoteOnce(projectId, "goal-part-uncommitted:" + partId,
                 $"Part {partNumber} finished, but no new commit was found on {Text(record["branch"])}; it is not marked built.");
