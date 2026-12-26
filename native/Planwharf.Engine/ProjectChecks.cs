@@ -293,13 +293,13 @@ public static class ProjectChecks
         var unsteady = new List<string>();
         var suites = ProjectTestSuites.Find(folder, options?.FindProgram);
         // Test files that all belong to inner packages run there, with the script and the settings of each package.
-        var inner = suites.Where(suite => suite.Dir.Length > 0).Select(suite => Path.Combine(folder, suite.Dir) + Path.DirectorySeparatorChar).ToList();
+        var inner = suites.Where(suite => suite.Dir.Length > 0).Select(suite => Path.GetFullPath(Path.Combine(folder, suite.Dir)) + Path.DirectorySeparatorChar).ToList();
         if (TestCommand(folder) is { } script && (inner.Count == 0 || TestScript(folder) is not null ||
-            !TestFiles(folder).All(path => inner.Any(dir => path.StartsWith(dir, StringComparison.Ordinal)))))
+            !TestFiles(folder).All(path => inner.Any(dir => Path.GetFullPath(path).StartsWith(dir, StringComparison.Ordinal)))))
             runs.Add(await RunOne(script, TimeoutMs, folder, options, starter).ConfigureAwait(false));
         foreach (var suite in suites)
         {
-            var at = Path.Combine(folder, suite.Dir);
+            var at = suite.Dir.Length == 0 ? folder : Path.GetFullPath(Path.Combine(folder, suite.Dir));
             var env = new Dictionary<string, string>(suite.Env);
             foreach (var pair in options?.Env ?? new Dictionary<string, string>()) env[pair.Key] = pair.Value;
             var how = new CheckOptions { Env = env, TimeoutMs = options?.TimeoutMs, Now = options?.Now };
