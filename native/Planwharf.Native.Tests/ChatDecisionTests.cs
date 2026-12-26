@@ -220,6 +220,7 @@ public class ChatDecisionTests : IDisposable
         public TaskCompletionSource<EngineReply>? PendingPost;
         public readonly Queue<TaskCompletionSource<EngineReply>> PendingSnapshots = new();
         public bool FailNextPost;
+        public Action? Answered;
         public bool FailSnapshots;
         public string FailMessage = "Simulated save error";
         public Task StartAsync(string version, TimeSpan timeout, CancellationToken ct = default) => Task.CompletedTask;
@@ -235,6 +236,7 @@ public class ChatDecisionTests : IDisposable
                     FailNextPost = false;
                     return Task.FromResult(new EngineReply(500, "{\"error\":\"" + FailMessage + "\"}"));
                 }
+                Answered?.Invoke();
                 return Task.FromResult(new EngineReply(200, "{\"ok\":true}"));
             }
             if (path.StartsWith("/api/orchestrator?", StringComparison.Ordinal))
@@ -1516,8 +1518,14 @@ public class ChatDecisionTests : IDisposable
             box.Text = "  Keep both  ";
             Assert.True(Button(card, Strings.T("Send")).Focus());
             service.PendingPost = null;
-            service.Snapshot = state.DeepClone();
-            service.Snapshot["projects"]![0]!["openDecisions"] = new JsonArray();
+            // The decision is gone only once the answer has arrived: the window reads by itself every 2 seconds, and a
+            // reading just before the key took the card away, so nothing was sent (Windows CI, 26 December 2026).
+            service.Answered = () =>
+            {
+                service.Snapshot = state.DeepClone();
+                service.Snapshot["projects"]![0]!["openDecisions"] = new JsonArray();
+            };
+            await Refresh(window);
             Key(window, PhysicalKey.Enter);
             await Until(() => FindCard(window, "Keyboard choice?") == null);
             var posts = service.Calls.Where(call => call.Method == "POST").ToArray();
