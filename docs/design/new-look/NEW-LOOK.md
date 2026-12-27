@@ -2,8 +2,8 @@
 
 This folder holds the design the owner chose for Planwharf's new look.
 Build it in pieces, one goal per piece, in the order below. Piece 1 is done,
-and 80a has delivered part of the Chat design; the remaining Chat work is
-80b–80d, followed by the Factory assembly line in section 3 as job 82. The
+and 80a–80b have delivered part of the Chat design; the remaining Chat work is
+80c–80d, followed by the Factory assembly line in section 3 as job 82. The
 requirements below remain design intent for the pieces that are not yet
 delivered.
 
@@ -50,8 +50,14 @@ Each colour has the same meaning on every screen:
   That independent pass covered the isolated `f83b72e` overlay only; see the
   [80a validation record](../../../native/porting/jobs/80a-validation.md) and
   [final verifier verdict](../../engineering/job80a-configured-verifier.md).
-  The recorded activity is not invented dialogue. 80b inline decision controls
-  are next; 80c goal sidebar and 80d Talk/Factory navigation and explicit start
+  The recorded activity is not invented dialogue. 80b delivered orange inline
+  decision boxes backed by recorded choices, fallback Yes/No and suggestion
+  acceptance, custom answers, and delegation to the lead, merged as
+  [#410](https://github.com/benitz94/Planwharf/pull/410) (implementation, strings,
+  and tests) and [#412](https://github.com/benitz94/Planwharf/pull/412)
+  (screenshot tests and synthetic captures under docs/images/job80b/); see the
+  [80b validation record](../../../native/porting/jobs/80b-validation.md).
+  80c goal sidebar is next; 80d Talk/Factory navigation and explicit start
   remain. The section 3 Factory assembly line is job 82.
 - When the crew needs a decision, the lead brings it in an orange box with
   one button per choice. The answer goes back to the lead.
