@@ -193,7 +193,8 @@ public static class CheckOutcomes
             // What a builder only says it ran is no proof, and it is not needed once the independent check of the whole
             // work really ran and passed. A failure is never set aside this way.
             // The same holds for what it says did not run: "the checked-but-not-run note" in a summary.
-            var checkedLater = Text(command["outcome"]) is Passed or DidNotRun && Text(command["provenance"]) == Reported && group.Last().Index < verified;
+            // Or for a summary that speaks of a timeout: it is no command, and the later check ran everything.
+            var checkedLater = (Text(command["outcome"]) is Passed or DidNotRun || (Text(command["outcome"]) == TimedOut && IsSyntheticReport(command))) && Text(command["provenance"]) == Reported && group.Last().Index < verified;
             // Two workers mistyped their own "python3 -c …" on a document, wrote it again and passed; the final check then
             // passed too, and the first tries still stopped finished work (owner's attempts 335 and 344, 24 December 2026).
             // A failed test, build or program of the project still does.
@@ -208,7 +209,8 @@ public static class CheckOutcomes
             }
             var forOthers = Text(command["outcome"]) == DidNotRun && Text(command["provenance"]) == Reported &&
                 CommandProof.LeftForOthers(Text(command["command"]), Text(command["rawEvidence"]?["evidence"]));
-            command["required"] = !onlyShown && !onlyReport && !checkedLater && !typedBefore && !forOthers && group.Any(item => Flag(item.Entry, "required"));
+            var notProject = !IsObservedPass(command) && CommandProof.OnlyLooksInPlanwharf(Text(command["command"]));
+            command["required"] = !notProject && !onlyShown && !onlyReport && !checkedLater && !typedBefore && !forOthers && group.Any(item => Flag(item.Entry, "required"));
             command["runtime"] = group.Any(item => Flag(item.Entry, "runtime"));
             command["evidenceIndexes"] = new JsonArray(group.Select(item => (JsonNode?)JsonValue.Create(item.Index)).ToArray());
             commands.Add((JsonNode)command);
@@ -321,6 +323,8 @@ public static class CheckOutcomes
     }
 
     static bool IsObservedPass(JsonObject entry) => Text(entry["provenance"]) == Observed && Text(entry["outcome"]) == Passed;
+
+    static bool IsSyntheticReport(JsonObject entry) => (Text(entry["normalizedCommand"]) ?? "").StartsWith("(worker report ", StringComparison.Ordinal);
 
     static bool IsSyntheticAttemptEntry(JsonObject entry)
     {

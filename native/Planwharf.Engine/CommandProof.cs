@@ -54,6 +54,19 @@ public static class CommandProof
     public static bool OnlyLooks(string? command) =>
         Split((command ?? "").Trim()) is { } parts && parts.All(part => Folder(part.Text) is not null || Looks.IsMatch(part.Text) || Shows.IsMatch(part.Text));
 
+    static readonly Regex PlanwharfFolder = new(@"[/\\](?:Planwharf[/\\]data[/\\]|\.attempts-)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// A command that only looks for something in Planwharf's own data folder. It says nothing of the project: a worker
+    /// mistyped that folder ("test -d …/.attempts-planwharf/results") and finished work read as "Tests failed" (owner,
+    /// 27 December 2026).
+    /// </summary>
+    public static bool OnlyLooksInPlanwharf(string? command)
+    {
+        var text = ActivityEvidence.UnwrapShell(command ?? "");
+        return PlanwharfFolder.IsMatch(text) && OnlyLooks(text);
+    }
+
     static readonly Regex Expected = new(@"^\s*expected exit(?: code)?\s*[:=]?\s*(\d{1,3})\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     // A word of the command that names a check ("unittest", "--test", "test:unit"), or a script file named after one.
     static readonly Regex NamesCheck = new(

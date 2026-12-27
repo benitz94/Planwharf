@@ -10,7 +10,7 @@ public sealed record PlanSpec(string Goal = "", string Base = "", string Branch 
 { public string? PartsText { get; init; } }
 public sealed record ParsedPlan(string Goal, string Base, string Branch, string Rules, string Done, IReadOnlyList<PlanStep> Steps)
 { public string PartsText { get; init; } = ""; }
-public sealed record PlanPrepareOptions(string Goal = "", string? Branch = null, IReadOnlyList<PlanStep>? Steps = null, bool KeepWorkPlan = false, bool WriteWorkPlan = true);
+public sealed record PlanPrepareOptions(string Goal = "", string? Branch = null, IReadOnlyList<PlanStep>? Steps = null, bool KeepWorkPlan = false, bool WriteWorkPlan = true, bool PreviousUnfinished = false);
 public sealed record PlanPrepareResult(bool Ok, bool Git = false, string? Branch = null, string? Base = null, bool Offline = false, string? Chat = null, string? Reason = null);
 public sealed record PlanGitResult(bool Ok, string Stdout = "", string Stderr = "", string? Error = null);
 public interface IPlanGit
@@ -648,8 +648,13 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
         if (!options.KeepWorkPlan) EnsureExclude(folder);
         var goalText = options.Goal.Trim();
         var asked = options.Branch is not null && Regex.IsMatch(options.Branch, "^[A-Za-z0-9][A-Za-z0-9._/-]*$") ? options.Branch : null;
-        var name = asked ?? NamedBranch(goalText) ?? PullRequestBranch(folder, goalText) ?? LeadingBranch(folder, goalText) ?? BranchName(goalText, null);
         var dirty = DirtyLines(folder, options.KeepWorkPlan).Where(line => !IsNoise(line)).ToList();
+        var named = asked ?? NamedBranch(goalText) ?? PullRequestBranch(folder, goalText) ?? LeadingBranch(folder, goalText);
+        // Work that corrects or checks the unfinished one before it needs that work in the folder: the files went to the
+        // stash, the new branch came from main, and the crew tested the old code (owner, 27 December 2026).
+        var kept = named is null && options.PreviousUnfinished && dirty.Count > 0 && CurrentBranch(folder) is { Length: > 0 } here
+            && here == Parse(Read(folder)).Branch && here != RemoteDefault(folder)?.Split('/', 2)[^1] ? here : null;
+        var name = named ?? kept ?? BranchName(goalText, null);
         if (options.KeepWorkPlan)
         {
             var previous = Parse(Read(folder));
@@ -662,7 +667,7 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
             var names = dirty.Select(DirtyName).Where(value => value.Length > 0).Take(8);
             var stashed = Git(folder, "stash", "push", "-u", "-m", "Planwharf set these aside to start " + name);
             if (!stashed.Ok) return new(false, Reason: DirtyMessage(dirty));
-            setAside = $"Set aside uncommitted changes so the crew could start: {string.Join(", ", names)}. They are in the git stash.";
+            setAside = $"Set aside uncommitted changes so the crew could start: {string.Join(", ", names)}. They are safe in the git stash of this folder, under the name \"Planwharf set these aside to start {name}\".";
         }
         if (options.KeepWorkPlan) EnsureExclude(folder, true);
         var fetched = Git(folder, 30000, "fetch", "origin");
@@ -704,6 +709,7 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
         var current = Git(folder, "branch", "--show-current").Stdout.Trim();
         if (current.Length == 0) current = name;
         if (options.WriteWorkPlan) WritePlan(folder, new(goalText, baseText, current, options.Steps ?? []));
+        if (kept is not null && kept != BranchName(goalText, null)) setAside = $"The work before this one is not finished and not saved, so the crew goes on from its files, on branch {kept}.";
         if (setAside.Length > 0) chat = chat is null ? setAside : setAside + " " + chat;
         // Offline only when the remote could not be read: changes set aside alone also leave a chat line
         // (owner, 17 December 2026: a split part refused to start after Planwharf set changes aside).

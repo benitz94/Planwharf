@@ -600,6 +600,46 @@ public sealed class OrchestratorReviewLoopAnswerTests
 {
     static string Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : "";
 
+    [Theory]
+    [InlineData("Accept the work as it is", false)]
+    [InlineData("sì", false)]
+    [InlineData("Accetto il lavoro così com'è. Non fare commit e fermati.", false)]
+    [InlineData("Ok, I accept the work as it is. No commits, stop here.", false)]
+    [InlineData("Accetto il lavoro, ma aggiungi un test", true)]
+    [InlineData("I accept it if the tests pass", true)]
+    [InlineData("Non accetto il lavoro: manca il test", true)]
+    public async Task Written_acceptance_ends_the_work_and_starts_no_model(string answer, bool goesOn)
+    {
+        var dir = Path.Combine(ScenarioParityTests.RealRootForTests(Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar)), "planwharf-review-loop-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var asked = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var root = Orchestrator.Create(new OrchestratorOptions
+            {
+                Dir = dir, SessionId = "auto-session", Attempts = AttemptEngine.Create(Path.Combine(dir, "attempts")),
+                ReadPlan = _ => Task.FromResult(new NotebookPlan([new NotebookProject("a", "A", dir, Revisions: [new NotebookRevision("Build")])])),
+                Now = () => "2026-01-01T00:00:00.000Z", IsProcessAlive = _ => false, KillWorker = _ => false, SpawnWorker = _ => new JsonObject(),
+                PrepareTask = (request, _) => { asked.TrySetResult("started"); return ValueTask.FromResult(new JsonObject { ["ok"] = true }); }
+            });
+            Assert.True((await root.SetAutonomyAsync("a", true))["ok"]!.GetValue<bool>());
+            root.Store["autonomy"]!["a"]!["stopReason"] = "REVIEW_LOOP";
+            ((JsonArray)root.Store["execution"]!["decisions"]!).Add((JsonNode)new JsonObject
+            {
+                ["id"] = "review-loop-MT-1", ["kind"] = "no-progress", ["projectId"] = "a", ["megaTaskId"] = "MT-1", ["breaks"] = true,
+                ["at"] = "2026-01-01T00:00:00.000Z", ["answer"] = "", ["text"] = "Loop.", ["suggestion"] = "Accept the work as it is"
+            });
+            Assert.True(root.AnswerDecision("a", "review-loop-MT-1", answer)["ok"]!.GetValue<bool>());
+            if (goesOn) Assert.Equal("started", await asked.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+            else
+            {
+                Assert.Equal("GOAL_REACHED", Text(root.Store["autonomy"]!["a"]!["stopReason"]));
+                Assert.False(asked.Task.IsCompleted);
+            }
+        }
+        finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
+    }
+
     [Fact]
     public async Task Accepting_a_review_loop_decision_ends_the_work_as_the_goal_reached()
     {

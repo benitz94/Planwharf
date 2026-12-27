@@ -499,6 +499,27 @@ public class CheckOutcomesTests
         Assert.False(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([Said(), Check(0)])));
     }
 
+    // Owner, 27 December 2026: a mistyped folder of Planwharf and a summary that spoke of a timeout held good work back.
+    [Fact]
+    public void Looking_in_Planwharfs_own_folder_and_words_about_a_timeout_do_not_hold_verified_work_back()
+    {
+        const string look = "test -d /home/o/.config/Planwharf/data/.attempts-planwharf/results && echo ready";
+        var tests = Evidence("npm test", 0, attempt: "a");
+        JsonObject Work(string command) => CheckOutcomes.Aggregate([Evidence(command, 1, attempt: "a"), (JsonObject)tests.DeepClone()]);
+        Assert.False(CheckOutcomes.HasUnmetRequiredChecks(Work(look)));
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(Work("test -d dist && echo ready")));
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(Work("node --test /home/o/.config/Planwharf/data/x.test.js")));
+
+        JsonObject said = new()
+        {
+            ["command"] = "(worker report summary)", ["provenance"] = CheckOutcomes.Reported, ["attemptId"] = "a", ["evidence"] = "mind.test.ts timed out before the fix"
+        };
+        JsonObject Check(int exit) => Verifying(Evidence("npm test", exit, attempt: "b"));
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([said, Check(1)])));
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([Check(0), said])));
+        Assert.False(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([said, Check(0)])));
+    }
+
     static JsonObject Verifying(JsonObject entry) { entry[CheckOutcomes.Verification] = true; return entry; }
 
     // The owner's attempts 254 to 257, 22 December 2026: the work was good and was sent back twice.
