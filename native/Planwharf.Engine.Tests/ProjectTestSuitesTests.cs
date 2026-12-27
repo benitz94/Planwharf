@@ -84,6 +84,76 @@ public sealed class ProjectTestSuitesTests : IDisposable
         Assert.Equal(Path.GetFullPath(Path.Combine(root, own)), Path.GetFullPath(Assert.Single(ProjectTestSuites.Find(root, Installed)).Spec.Command));
     }
 
+    // Owner's AI_COMPANION_3D, 26 December 2026: its tests are in packages/brain and were never run here.
+    [Fact]
+    public async Task The_npm_tests_of_inner_packages_run_in_their_own_folder()
+    {
+        const string tested = """{"scripts":{"test":"node --test"}}""";
+        static string? WithNode(string name) => name == "node" ? "/tools/bin/node" : null;
+        Write("packages/brain/package.json", tested);
+        Write("packages/brain/test/a.test.js");
+        Write("packages/body/package.json", tested);
+        Write("apps/desktop/package.json", """{"scripts":{"start":"node start.mjs"}}""");
+        Write("examples/one/package.json", tested);
+        Write("node_modules/x/package.json", tested);
+        Assert.True(ProjectChecks.HasTests(root));
+        Assert.Equal(["cd packages/body && npm test", "cd packages/brain && npm test"], Labels(WithNode));
+        Directory.Delete(Path.Combine(root, "node_modules"), true);
+        var places = new List<string>();
+        async Task<ProjectChecks.CheckResult?> Answer(int exit, string output)
+        {
+            places.Clear();
+            return await ProjectChecks.RunChecks(root, new ProjectChecks.CheckOptions { FindProgram = WithNode }, (request, events) =>
+            {
+                if (request.WorkingDirectory != root) Assert.StartsWith(Path.GetDirectoryName("/tools/bin/node") + Path.PathSeparator, request.Environment["PATH"]);
+                places.Add(Path.GetRelativePath(root, request.WorkingDirectory).Replace('\\', '/'));
+                events.Output(output);
+                events.Close(exit);
+            });
+        }
+        var good = await Answer(0, "ok");
+        Assert.Equal(["packages/body", "packages/brain"], places);
+        Assert.Equal(0, good!.ExitCode);
+        Assert.Equal(1, (await Answer(1, "not ok 1 - a"))!.ExitCode);
+        Assert.Null(await Answer(1, "TypeError [ERR_UNKNOWN_FILE_EXTENSION]: Unknown file extension \".ts\" for /a/b.test.ts"));
+        const string missing = "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'three' imported from /a/b.js";
+        // It asks for no package, so nothing is left to install.
+        Assert.Equal(1, (await Answer(1, missing))!.ExitCode);
+        foreach (var name in new[] { "brain", "body" }) Write($"packages/{name}/package.json", """{"scripts":{"test":"node --test"},"devDependencies":{"three":"1"}}""");
+        Assert.Null(await Answer(1, missing));
+        Directory.CreateDirectory(Path.Combine(root, "node_modules"));
+        Assert.Equal(1, (await Answer(1, missing))!.ExitCode);
+
+        // Test files outside the packages still run as before.
+        Write("test/top.test.js");
+        await Answer(0, "ok");
+        Assert.Equal([".", "packages/body", "packages/brain"], places);
+        // The project's own script says itself what to run.
+        Write("package.json", tested);
+        Assert.Empty(Labels(WithNode));
+    }
+
+    [Fact]
+    public void TypeScript_tests_use_an_installed_Node_that_runs_them()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        string Node(string dir, string says)
+        {
+            Write(dir + "/node", $"#!/bin/sh\necho {says}\n");
+            var path = Path.Combine(root, dir, "node");
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            return path;
+        }
+        var (system, old, good) = (Node(".n/system", ""), Node(".n/old", ""), Node(".n/good", "strip"));
+        Write("packages/brain/package.json", """{"scripts":{"test":"node --test \"test/**/*.test.ts\""}}""");
+        string Used(string own) => Assert.Single(ProjectTestSuites.Find(root, name => name == "node" ? own : null, () => [old, good])).Env["PATH"].Split(Path.PathSeparator)[0];
+        Assert.Equal(Path.GetDirectoryName(good), Used(system));
+        Write("packages/brain/package.json", """{"scripts":{"test":"node --test"}}""");
+        Assert.Equal(Path.GetDirectoryName(system), Used(system));
+        Write("packages/brain/test/a.test.ts");
+        Assert.Equal(Path.GetDirectoryName(good), Used(system));
+    }
+
     [Fact]
     public async Task All_suites_run_and_one_that_fails_makes_the_run_fail()
     {
