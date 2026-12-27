@@ -496,7 +496,11 @@ public static class Runner
         return true;
     }
 
-    public static List<int> LivingTree(int pid)
+    /// <summary>
+    /// A process and everything it started that is still alive. <paramref name="seen"/> holds the ones found before: when a
+    /// parent ends, its children get another parent and could not be found again.
+    /// </summary>
+    public static List<int> LivingTree(int pid, HashSet<int>? seen = null)
     {
         if (OperatingSystem.IsWindows())
         {
@@ -516,7 +520,7 @@ public static class Runner
 
         try
         {
-            var psi = new ProcessStartInfo("ps", ["-A", "-o", "pid=,pgid=,stat="])
+            var psi = new ProcessStartInfo("ps", ["-A", "-o", "pid=,ppid=,pgid=,stat="])
             {
                 RedirectStandardOutput = true,
                 UseShellExecute = false,
@@ -529,21 +533,25 @@ public static class Runner
             if (proc.ExitCode != 0 || string.IsNullOrEmpty(text))
                 return IsProcessAlive(pid) ? [pid] : [];
 
-            var list = new List<int>();
+            var rows = new List<(int Id, int Parent, int Group)>();
             foreach (var line in text.Split('\n'))
             {
                 var parts = line.Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-                if (parts.Length >= 3)
-                {
-                    var stat = parts[2];
-                    if (stat.StartsWith("Z", StringComparison.Ordinal)) continue;
-                    if (int.TryParse(parts[0], out var id) && int.TryParse(parts[1], out var group))
-                    {
-                        if (id == pid || group == pid) list.Add(id);
-                    }
-                }
+                if (parts.Length < 4 || parts[3].StartsWith("Z", StringComparison.Ordinal)) continue;
+                if (int.TryParse(parts[0], out var id) && int.TryParse(parts[1], out var parent) && int.TryParse(parts[2], out var group))
+                    rows.Add((id, parent, group));
             }
-            return list;
+            // By parent, not only by group: Planwharf makes no group for a worker, and a worker's commands may have their own.
+            var tree = seen ?? [];
+            tree.Add(pid);
+            bool added;
+            do
+            {
+                added = false;
+                foreach (var row in rows)
+                    if ((row.Group == pid || tree.Contains(row.Parent)) && tree.Add(row.Id)) added = true;
+            } while (added);
+            return rows.Where(row => tree.Contains(row.Id)).Select(row => row.Id).ToList();
         }
         catch
         {
@@ -586,23 +594,23 @@ public static class Runner
         }
 
         // POSIX
+        // Each process by itself: a signal to the group of a worker reached nobody, because it has none, and kill() only
+        // answers -1 (owner, 28 December 2026: "Could not terminate worker process tree(s)").
+        var seen = new HashSet<int>();
         void Signal(int signum)
         {
-            try { PosixKill(-pid, signum); }
-            catch
-            {
-                try { PosixKill(pid, signum); } catch { }
-            }
+            foreach (var id in LivingTree(pid, seen))
+                if (id > 1 && id != Environment.ProcessId) _ = PosixKill(id, signum);
         }
 
         bool WaitGone(int timeoutMs)
         {
             var sw = Stopwatch.StartNew();
-            while (LivingTree(pid).Count > 0 && sw.ElapsedMilliseconds < timeoutMs)
+            while (LivingTree(pid, seen).Count > 0 && sw.ElapsedMilliseconds < timeoutMs)
             {
                 Thread.Sleep(50);
             }
-            return LivingTree(pid).Count == 0;
+            return LivingTree(pid, seen).Count == 0;
         }
 
         Signal(15); // SIGTERM

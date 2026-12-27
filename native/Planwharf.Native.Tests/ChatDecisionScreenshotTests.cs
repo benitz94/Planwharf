@@ -42,15 +42,24 @@ public class ChatDecisionScreenshotTests
         window.UpdateLayout();
     }
 
-    static ScrollViewer ScrollToDecisions(MainWindow window, SectionCard first)
+    static async Task<ScrollViewer> ScrollToDecisions(MainWindow window, string heading)
     {
-        var scroll = first.GetVisualAncestors().OfType<ScrollViewer>().First();
-        var position = first.TranslatePoint(default, scroll);
-        Assert.NotNull(position);
-        // Put the first card at the top of the thread viewport, preserving room for later cards.
-        scroll.Offset = new Vector(scroll.Offset.X, scroll.Offset.Y + position.Value.Y - 2);
-        window.UpdateLayout();
-        return scroll;
+        // The window moves the thread too, a moment after it draws it (to the end, or back where it was). On a busy
+        // computer that came after this scroll, so scroll again until the card stays at the top.
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (true)
+        {
+            var first = Card(window, heading);
+            var scroll = first.GetVisualAncestors().OfType<ScrollViewer>().First();
+            var position = first.TranslatePoint(default, scroll);
+            Assert.NotNull(position);
+            // Put the first card at the top of the thread viewport, preserving room for later cards.
+            scroll.Offset = new Vector(scroll.Offset.X, scroll.Offset.Y + position.Value.Y - 2);
+            window.UpdateLayout();
+            await Task.Delay(50); // Render the selected offset before capturing the frame.
+            window.UpdateLayout();
+            if ((Card(window, heading).TranslatePoint(default, scroll) is { } now && Math.Abs(now.Y - 2) <= 1) || DateTime.UtcNow > deadline) return scroll;
+        }
     }
 
     static void AssertInsideViewport(Control control, ScrollViewer scroll)
@@ -92,9 +101,7 @@ public class ChatDecisionScreenshotTests
                     var expectedSend = language == "it" ? "Invia" : "Send";
                     var expectedYes = language == "it" ? "Sì" : "Yes";
                     var expectedNo = "No";
-                    var viewport = ScrollToDecisions(window, Card(window, headings[0]));
-                    await Task.Delay(50); // Render the selected offset before capturing the frame.
-                    window.UpdateLayout();
+                    var viewport = await ScrollToDecisions(window, headings[0]);
 
                     foreach (var heading in headings)
                     {
@@ -199,11 +206,9 @@ public class ChatDecisionScreenshotTests
             // Let the rebuilt thread restore its saved offset before positioning the capture.
             await Task.Delay(50);
             window.UpdateLayout();
-            var viewport = ScrollToDecisions(window, Card(window, "Which unit should the forecast charts use?"));
-            await Task.Delay(50);
-            window.UpdateLayout();
+            var viewport = await ScrollToDecisions(window, "Which unit should the forecast charts use?");
             AssertInsideViewport(Card(window, "Which unit should the forecast charts use?"), viewport);
-            AssertInsideViewport(reopened, viewport);
+            AssertInsideViewport(Card(window, heading), viewport);
             Capture(window, "decisions-en-1920-error.png", 1920);
         }
         finally { window.Close(); Strings.CurrentLanguage = old; }

@@ -210,6 +210,33 @@ public sealed class RunnerTests
         Assert.False(Runner.AbortSupervisor());
     }
 
+    // Owner, 28 December 2026: "Could not terminate worker process tree(s)". On Linux Stop reached nothing: it spoke to a
+    // process group that Planwharf never makes. The commands of a worker can also be in a session of their own.
+    [Fact]
+    public void Stop_ends_a_worker_and_everything_it_started()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var file = Path.Combine(Path.GetTempPath(), "planwharf-stop-" + Guid.NewGuid().ToString("N"));
+        var info = new System.Diagnostics.ProcessStartInfo("bash", ["-c",
+            "sleep 300 & echo $! >> \"$0\"; setsid sleep 300 & echo $! >> \"$0\"; bash -c 'trap \"\" TERM; echo $$ >> \"$0\"; while :; do sleep 0.2; done' \"$0\" & wait", file]) { UseShellExecute = false };
+        using var worker = System.Diagnostics.Process.Start(info)!;
+        int[] Started() => File.Exists(file) ? File.ReadAllLines(file).Where(line => line.Length > 0).Select(int.Parse).ToArray() : [];
+        try
+        {
+            Assert.True(SpinWait.SpinUntil(() => Started().Length == 3, TimeSpan.FromSeconds(10)));
+            Assert.True(Runner.KillWorker(worker.Id));
+            Assert.False(Runner.IsProcessAlive(worker.Id));
+            Assert.All(Started(), pid => Assert.False(Runner.IsProcessAlive(pid)));
+            Assert.True(Runner.IsProcessAlive(Environment.ProcessId));
+        }
+        finally
+        {
+            foreach (var pid in Started().Append(worker.Id))
+                try { System.Diagnostics.Process.GetProcessById(pid).Kill(); } catch (Exception error) when (error is ArgumentException or InvalidOperationException) { }
+            File.Delete(file);
+        }
+    }
+
     [Fact]
     public void CliModelOf_and_ToolRequestRule_and_DropThinking()
     {
