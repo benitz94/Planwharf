@@ -39,6 +39,10 @@ public static class CheckOutcomes
         @"\b(?:timed[ _-]?out|etimedout)\b|\btimeouts?\b[^.\n]{0,40}?\b(?:exceeded|expired|reached|elapsed)\b|\b(?:exceeded|reached|hit)\s+(?:the\s+|its\s+|a\s+)?(?:\w+\s+)?timeout\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+    // A test that passed, in the way node, jest, dotnet, go, pytest and unittest print it, and the name that node prints first.
+    static readonly Regex PassedTest = new(@"^[ \t]*(?:(?:✔|✓|√|--- PASS:|ok \d+)[ \t]|# Subtest:|Passed[ \t]+[^\s.]+\.\S).*$|^.*(?:[ \t]PASSED(?:[ \t]*\[[^\]\n]*\])?| \.\.\. ok)[ \t]*\r?$",
+        RegexOptions.CultureInvariant | RegexOptions.Multiline);
+
     static readonly Regex SaysExitZero = new(@"^\s*exit(?:ed)?(?:\s+with)?(?:\s+(?:code|status))?\s*[:=]?\s*0(?![\d.])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     public static string CanonicalState(string? state) => state?.Trim().ToLowerInvariant() switch
@@ -78,7 +82,9 @@ public static class CheckOutcomes
         // The worker's own words (status, summary, blockers) describe the whole step: "did not repeat the timed-out
         // node run" there made every observed passing command read as "Tests did not run" (job 77a, 13 December 2026).
         var signal = NegativeControl(string.Join("\n", (observed ? new[] { "output", "evidence" } : new[] { "status", "state", "output", "evidence", "summary", "blockers" })
-            .Select(key => raw[key]?.ToString() ?? "")));
+            // "✔ … ignores timed-out provider results" is the name of a test that passed. With exit 0 it had good work
+            // sent back twice as "Tests timed out" (owner's attempts 385 and 389, 27 December 2026).
+            .Select(key => raw[key]?.ToString() ?? "").Select(text => observed && exit == 0 ? PassedTest.Replace(text, "") : text)));
         // What a command that only reads shows is the text of a file: "(not run)" in a notebook says nothing of the
         // reading itself (owner's attempt-277, 23 December 2026).
         if (observed && exit == 0 && CommandProof.OnlyLooks(Text(raw["command"]))) signal = null;
@@ -209,7 +215,8 @@ public static class CheckOutcomes
             }
             var forOthers = Text(command["outcome"]) == DidNotRun && Text(command["provenance"]) == Reported &&
                 CommandProof.LeftForOthers(Text(command["command"]), Text(command["rawEvidence"]?["evidence"]));
-            var notProject = !IsObservedPass(command) && CommandProof.OnlyLooksInPlanwharf(Text(command["command"]));
+            var notProject = !IsObservedPass(command) && (CommandProof.OnlyLooksInPlanwharf(Text(command["command"])) ||
+                (Text(command["provenance"]) == Observed && CommandProof.FoundNothing(Text(command["command"]), Integer(command["exitCode"]), Text(command["rawEvidence"]?["output"]))));
             command["required"] = !notProject && !onlyShown && !onlyReport && !checkedLater && !typedBefore && !forOthers && group.Any(item => Flag(item.Entry, "required"));
             command["runtime"] = group.Any(item => Flag(item.Entry, "runtime"));
             command["evidenceIndexes"] = new JsonArray(group.Select(item => (JsonNode?)JsonValue.Create(item.Index)).ToArray());

@@ -499,6 +499,43 @@ public class CheckOutcomesTests
         Assert.False(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([Said(), Check(0)])));
     }
 
+    // The owner's attempts 385, 389 and 392, 27 December 2026: 26 of 26 tests passed and the work was sent back twice.
+    [Fact]
+    public void A_passed_test_named_after_a_timeout_a_retry_with_the_right_node_and_an_empty_search_do_not_hold_work_back()
+    {
+        const string tests = "node --test --test-timeout=10000 test/mind.test.ts";
+        JsonObject Ran(string command, int exit, string output)
+        {
+            var entry = Evidence(command, exit, attempt: "attempt-389");
+            entry["output"] = output;
+            return entry;
+        }
+        bool Unmet(params JsonObject[] entries) => CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate(entries));
+
+        foreach (var line in new[] { "✔ Mind ignores late aborted or timed-out provider results (31.3ms)", "# Subtest: a timed-out provider\nok 26 - a timed-out provider",
+            "  Passed Some.Tests.Provider_that_timed out [3 ms]", "tests/test_a.py::test_x[timed out] PASSED [ 50%]", "test_a (t.A) timed out ... ok" })
+        {
+            Assert.False(Unmet(Ran(tests, 0, line + "\nℹ tests 26\nℹ pass 26\nℹ fail 0")), line);
+            Assert.True(Unmet(Ran(tests, 0, line + "\nthe run timed out")), line);
+        }
+        Assert.True(Unmet(Ran(tests, 0, "passed 3, timed out 1")));
+        Assert.True(Unmet(Ran(tests, 0, "✖ timed out")));
+
+        var wrongNode = Ran(tests, 1, "code: 'ERR_UNKNOWN_FILE_EXTENSION'\nNode.js v22.22.1");
+        var right = Ran("/home/o/.nvm/versions/node/v22.24.0/bin/" + tests, 0, "ℹ pass 26");
+        JsonObject Copy(JsonObject entry) => (JsonObject)entry.DeepClone();
+        Assert.False(Unmet(Copy(wrongNode), Copy(right)));
+        Assert.True(Unmet(Copy(right), Copy(wrongNode)));
+        Assert.True(Unmet(Copy(wrongNode), Ran("/usr/bin/node --test --test-timeout=10000 test/other.test.ts", 0, "")));
+
+        var passed = Ran("npm test", 0, "");
+        Assert.False(Unmet(Ran("rg -l 'R-attempt-392|attempt-392' .planwharf", 1, ""), Copy(passed)));
+        Assert.True(Unmet(Ran("grep -q ready out.txt", 1, ""), Copy(passed)));
+        Assert.True(Unmet(Ran("rg -l x missing", 2, "missing: No such file"), Copy(passed)));
+        // Alone it proves nothing either.
+        Assert.Equal(CheckOutcomes.Unknown, CheckOutcomes.Aggregate([Ran("rg -l x", 1, "")])["outcome"]!.GetValue<string>());
+    }
+
     // Owner, 27 December 2026: a mistyped folder of Planwharf and a summary that spoke of a timeout held good work back.
     [Fact]
     public void Looking_in_Planwharfs_own_folder_and_words_about_a_timeout_do_not_hold_verified_work_back()
