@@ -1829,6 +1829,33 @@ public sealed class OrchestratorGoalSplittingTests
         Assert.Equal("RUNNING", f.Status(Text(f.Split()?["replacementMegaTaskId"])));
     }
 
+    // 28 December 2026: the owner's project did nothing for 39 minutes, and no record said why.
+    [Fact]
+    public async Task Automatic_work_that_does_not_go_on_says_in_the_diary_where_it_is()
+    {
+        using var f = new Fixture(canSplit: true);
+        await SplitByApprovalAsync(f);
+        await f.EnableAutonomyAsync();
+        await f.Root.AutonomyTickAsync();
+        Assert.StartsWith("next step: ", f.Root.AutonomyDiary["a:step"]);
+        Assert.False(f.Root.AutonomyDiary.ContainsKey("a:slow"));
+
+        var release = new TaskCompletionSource();
+        var before = Orchestrator.AutonomySlowMs;
+        try
+        {
+            Orchestrator.AutonomySlowMs = 0;
+            var other = f.Root.WithProjectGateAsync("a", () => release.Task);
+            var waiting = f.Root.AutonomyTickAsync();
+            await f.Root.AutonomyTickAsync();
+            Assert.Equal("not finished for a long time, at: waiting for another order of this project", f.Root.AutonomyDiary["a:slow"]);
+            release.SetResult();
+            await other;
+            await waiting;
+        }
+        finally { release.TrySetResult(); Orchestrator.AutonomySlowMs = before; }
+    }
+
     [Fact]
     public async Task Autonomy_waiting_for_merge_continues_from_its_own_tick()
     {

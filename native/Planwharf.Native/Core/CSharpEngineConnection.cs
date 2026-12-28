@@ -1634,7 +1634,7 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
         catch (OperationCanceledException) { }
         catch (Exception error)
         {
-            Console.Error.WriteLine("Execution monitoring failed: " + error.Message);
+            BackgroundFailed("Execution monitoring failed: ", error);
         }
         finally
         {
@@ -1678,7 +1678,19 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
     {
         try { await work().ConfigureAwait(false); }
         catch (OperationCanceledException) { }
-        catch (Exception error) { Console.Error.WriteLine(prefix + error.Message); }
+        catch (Exception error) { BackgroundFailed(prefix, error); }
+    }
+
+    // The window has no console to read: these errors go to the diary, each one once until it changes.
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> BackgroundErrors = new(StringComparer.Ordinal);
+    internal static bool BackgroundFailed(string prefix, Exception error)
+    {
+        Console.Error.WriteLine(prefix + error.Message);
+        var text = error.GetType().Name + ": " + error.Message;
+        if (BackgroundErrors.TryGetValue(prefix, out var before) && before == text) return false;
+        BackgroundErrors[prefix] = text;
+        Planwharf.Engine.Diary.Log(prefix + text);
+        return true;
     }
 
     public async ValueTask DisposeAsync()

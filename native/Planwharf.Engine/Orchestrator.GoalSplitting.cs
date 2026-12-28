@@ -759,6 +759,7 @@ public sealed partial class Orchestrator
         { commit = ""; }
         if (!System.Text.RegularExpressions.Regex.IsMatch(commit, @"\A[0-9a-fA-F]{7,40}\z"))
         {
+            AutonomyTell(projectId, "part", $"part {partNumber} has no commit yet ({(commit.Length > 0 ? commit : "nothing new on its branch")})");
             NoteOnce(projectId, "goal-part-uncommitted:" + partId,
                 $"Part {partNumber} finished, but no new commit was found on {Text(record["branch"])}; it is not marked built.");
             Persist();

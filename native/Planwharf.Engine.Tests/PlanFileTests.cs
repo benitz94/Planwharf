@@ -904,6 +904,37 @@ public class PlanFileTests
         finally { Remove(root); }
     }
 
+    sealed class SignedIn(string login) : IPlanGit
+    {
+        readonly ProcessPlanGit _git = new();
+        public PlanGitResult Run(string folder, IReadOnlyList<string> args, int timeoutMs = 20000) => _git.Run(folder, args, timeoutMs);
+        public PlanGitResult RunGh(string folder, IReadOnlyList<string> args, int timeoutMs = 20000) =>
+            login.Length > 0 && args[1] == "user" ? new(true, $"12345+{login}@users.noreply.github.com\n") : new(false);
+    }
+
+    // Owner's PC, 28 December 2026: "git said: author identity unknown" after every step, so nothing was saved.
+    [Theory]
+    [InlineData("octo-cat", true)]
+    [InlineData("", false)]
+    public void A_step_is_saved_with_the_github_account_when_git_has_no_author(string login, bool saved)
+    {
+        var (root, folder) = WithRemote();
+        try
+        {
+            var file = new PlanFile(new SignedIn(login));
+            Assert.True(file.Prepare(folder, new("add the rules")).Ok);
+            Git(folder, "config", "user.name", "");
+            Git(folder, "config", "user.email", "");
+            File.WriteAllText(Path.Combine(folder, "rules.txt"), "one");
+            var (commit, reason) = file.SaveStep(folder, "Add the rules", "x");
+            Assert.Equal(saved, commit.Length > 0);
+            if (saved) Assert.Equal("octo-cat 12345+octo-cat@users.noreply.github.com", Git(folder, "log", "-1", "--format=%an %ae"));
+            else { Assert.StartsWith("git said: ", reason); Assert.Equal("?? rules.txt", Git(folder, "status", "--porcelain")); }
+            Assert.Equal("", Git(folder, "config", "user.name"));
+        }
+        finally { Remove(root); }
+    }
+
     [Fact]
     public void A_commit_that_git_refuses_leaves_the_files_as_they_were()
     {
