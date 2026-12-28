@@ -847,6 +847,22 @@ public sealed class ExecutionTests
         Assert.Equal("TECHNICAL", Text(f.Bridge.Data.Results[0]!["evidenceKind"]));
     }
 
+    // The commit that saved the step before is on the branch already: a step that then ends with nothing did not deliver it.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ACommitThatSavedAnEarlierStepIsNoDeliveryOfALaterOne(bool saved)
+    {
+        var f = new CollectionFixture(); f.Collect();
+        if (saved) f.Mega["savedHead"] = new string('b', 40);
+        f.LaunchAgain();
+        Assert.Equal(2, f.Launches);
+        f.Mega["repoBefore"]!["repoHead"] = new string('a', 40);
+        f.Git = call => new Worktrees.GitReply(0, call.Args.Contains("rev-parse") ? new string('b', 40) : call.Args.Contains("diff") ? "src/a.cs\n" : "");
+        f.Collect();
+        Assert.Equal(!saved, Text(f.Sub["status"]) == "COMPLETE");
+    }
+
     [Fact]
     public void CancelledMegaTaskIsNotDispatchedAndMissingOwnedPartFailsWithoutInventedResult()
     {
@@ -960,6 +976,47 @@ public sealed class ExecutionTests
             Assert.Equal("COMPLETE", Text(f.Mega["status"]));
             Assert.Equal("Review", Text(f.Mega["nextAction"])); Assert.False(f.Mega["repoAfter"]!["gitReadable"]!.GetValue<bool>());
             Assert.Empty(f.Mega["repoAfter"]!["commitIds"]!.AsArray());
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
+    sealed class SavingGit : IPlanGit
+    {
+        public readonly List<string> Commits = [];
+        public PlanGitResult Run(string folder, IReadOnlyList<string> args, int timeoutMs = 20000)
+        {
+            if (args[0] == "commit") { Commits.Add(args[2]); return new(true); }
+            return args[0] switch
+            {
+                "rev-parse" when args[1] == "--is-inside-work-tree" => new(true, "true\n"),
+                "rev-parse" when args[1] == "HEAD" => new(true, new string('b', 40) + "\n"),
+                "branch" => new(true, "work\n"),
+                "status" => new(true, "?? src/a.cs\0"),
+                "add" or "reset" => new(true),
+                _ => new(false)
+            };
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AFinishedStepIsSavedUnlessAnotherOneWorksInTheSameFolder(bool another)
+    {
+        var folder = Directory.CreateTempSubdirectory("pw-save-step-").FullName;
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(folder, ".planwharf"));
+            var git = new SavingGit();
+            var f = new CollectionFixture { Plan = new PlanFile(git) };
+            f.Plan.WritePlan(folder, new("Goal", "origin/main", "work", [new(Title: "Build", Role: "Build")]));
+            f.Bridge = f.Create(); f.Part["projectFolder"] = folder;
+            if (another) f.Bridge.Data.SubTasks.Add((JsonNode)new JsonObject { ["id"] = "other", ["megaTaskId"] = f.Mega["id"]!.DeepClone(), ["status"] = "RUNNING", ["title"] = "Other" });
+            f.Evidence();
+            f.Collect();
+            Assert.Equal("COMPLETE", Text(f.Sub["status"]));
+            Assert.Equal(another ? [] : ["Build"], git.Commits);
+            Assert.Equal(another ? "" : new string('b', 40), Text(f.Mega["savedHead"]));
         }
         finally { Directory.Delete(folder, true); }
     }

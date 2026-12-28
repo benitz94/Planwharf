@@ -835,6 +835,124 @@ public class PlanFileTests
         finally { Remove(root); }
     }
 
+    static (string Root, string Folder) WithRemote()
+    {
+        var root = ScenarioParityTests.RealRootForTests(Folder());
+        var (folder, remote) = (Path.Combine(root, "work"), Path.Combine(root, "remote.git"));
+        Directory.CreateDirectory(folder);
+        Directory.CreateDirectory(remote);
+        Git(remote, "init", "--bare", "-q", "-b", "main");
+        Git(folder, "init", "-q", "-b", "main");
+        Git(folder, "config", "user.name", "Test");
+        Git(folder, "config", "user.email", "test@example.com");
+        Git(folder, "commit", "--allow-empty", "-qm", "initial");
+        Git(folder, "remote", "add", "origin", remote);
+        Git(folder, "push", "-q", "-u", "origin", "main");
+        return (root, folder);
+    }
+
+    // Owner, 28 December 2026: seven finished files stayed unsaved for hours.
+    [Fact]
+    public void A_finished_step_is_saved_on_the_branch_of_the_work_and_nowhere_else()
+    {
+        var (root, folder) = WithRemote();
+        try
+        {
+            var file = new PlanFile();
+            var branch = file.Prepare(folder, new("add the rules")).Branch!;
+            Assert.Equal(("", ""), file.SaveStep(folder, "Nothing", "x"));
+            File.WriteAllText(Path.Combine(folder, "rules è.txt"), "one");
+            var (commit, reason) = file.SaveStep(folder, "Add the rules", "Goal\nBuild: Model");
+            Assert.Equal("", reason);
+            Assert.Equal(Git(folder, "rev-parse", "HEAD"), commit);
+            Assert.Equal("Add the rules\n\nGoal\nBuild: Model", Git(folder, "log", "-1", "--format=%B"));
+            Assert.Equal("", Git(folder, "status", "--porcelain"));
+            Assert.Equal("", Git(folder, "ls-remote", "origin", branch));
+
+            // A branch that is not the work's, and main even when the plan names it, are the owner's.
+            File.WriteAllText(Path.Combine(folder, "mine.txt"), "mine");
+            Git(folder, "switch", "-q", "-c", "my-own");
+            Assert.Equal("", file.SaveStep(folder, "No", "x").Commit);
+            Git(folder, "switch", "-q", "main");
+            file.WritePlan(folder, new("x", "origin/main", "main"));
+            Assert.Equal("", file.SaveStep(folder, "No", "x").Commit);
+            Assert.Contains("mine.txt", Git(folder, "status", "--porcelain"));
+        }
+        finally { Remove(root); }
+    }
+
+    [Theory]
+    [InlineData(".env", false)]
+    [InlineData("config/.env.local", false)]
+    [InlineData("server.pem", false)]
+    [InlineData(".env.example", true)]
+    [InlineData("model.bin", false)]
+    public void A_step_with_a_secret_or_a_huge_file_is_not_saved_and_says_why(string name, bool saved)
+    {
+        var (root, folder) = WithRemote();
+        try
+        {
+            var file = new PlanFile();
+            Assert.True(file.Prepare(folder, new("add the rules")).Ok);
+            var path = Path.Combine(folder, name);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            using (var stream = File.Create(path)) stream.SetLength(name == "model.bin" ? 51L * 1024 * 1024 : 10);
+            var (commit, reason) = file.SaveStep(folder, "Add it", "x");
+            Assert.Equal(saved, commit.Length > 0);
+            if (!saved) { Assert.Contains(name, reason); Assert.Equal("", Git(folder, "diff", "--cached", "--name-only")); }
+        }
+        finally { Remove(root); }
+    }
+
+    [Fact]
+    public void A_commit_that_git_refuses_leaves_the_files_as_they_were()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var (root, folder) = WithRemote();
+        try
+        {
+            var file = new PlanFile();
+            Assert.True(file.Prepare(folder, new("add the rules")).Ok);
+            var hook = Path.Combine(folder, ".git", "hooks", "pre-commit");
+            Directory.CreateDirectory(Path.GetDirectoryName(hook)!);
+            File.WriteAllText(hook, "#!/bin/sh\necho 'lint failed' >&2\nexit 1\n");
+            File.SetUnixFileMode(hook, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            File.WriteAllText(Path.Combine(folder, "rules.txt"), "one");
+            Assert.Equal(("", "git said: lint failed"), file.SaveStep(folder, "Add the rules", "x"));
+            Assert.Equal("?? rules.txt", Git(folder, "status", "--porcelain"));
+        }
+        finally { Remove(root); }
+    }
+
+    // The steps of unfinished work are commits now, so nothing in the folder is unsaved: its fix still goes on from them.
+    [Fact]
+    public void Work_after_unfinished_saved_work_goes_on_from_its_commits_until_they_are_on_main()
+    {
+        var (root, folder) = WithRemote();
+        try
+        {
+            var file = new PlanFile();
+            var first = file.Prepare(folder, new("add the rules")).Branch!;
+            File.WriteAllText(Path.Combine(folder, "rules.txt"), "one");
+            Assert.NotEqual("", file.SaveStep(folder, "Add the rules", "x").Commit);
+
+            var fix = file.Prepare(folder, new("check the timeout", PreviousUnfinished: true));
+            Assert.Equal(first, fix.Branch);
+            Assert.Contains("is not finished, so the crew goes on from it", fix.Chat);
+
+            var other = file.Prepare(folder, new("something new"));
+            Assert.NotEqual(first, other.Branch);
+            Assert.Contains($"The work on branch {first} is saved on this computer and is not on GitHub yet.", other.Chat);
+
+            // Merged on GitHub: the next work starts from main.
+            Git(folder, "switch", "-q", first);
+            file.WritePlan(folder, new("add the rules", "origin/main", first));
+            Git(folder, "push", "-q", "origin", first + ":main");
+            Assert.NotEqual(first, file.Prepare(folder, new("one more", PreviousUnfinished: true)).Branch);
+        }
+        finally { Remove(root); }
+    }
+
     [Fact]
     public void New_goal_sets_aside_dirty_work_but_same_goal_keeps_it()
     {

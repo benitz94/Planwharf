@@ -953,6 +953,8 @@ public sealed partial class ExecutionBridge
             try
             {
                 var folder = Execution.Text(part["projectFolder"]);
+                try { SaveStep(mega, sub, part, folder); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or NotSupportedException) { /* the files stay in the folder */ }
                 var commit = Execution.Truthy(part["branch"]) && Options.Git is not null ? Execution.Text(part["branch"]) + " " +
                     new Worktrees(Options.Git).Git(Execution.Text(part["folder"]), "rev-parse", "--short", "HEAD") : Options.Plan?.CommitNote(folder) ?? "";
                 Options.Plan?.TickStep(folder, new PlanStep(Title: Execution.Text(sub["title"]), Role: StepRole(sub), Model: Execution.Text(part["label"]), Commit: commit));
@@ -1058,7 +1060,8 @@ public sealed partial class ExecutionBridge
             (Execution.Truthy(exit["provider"]) && !JsonNode.DeepEquals(exit["provider"], sub["provider"])) ||
             (Execution.Truthy(exit["model"]) && !JsonNode.DeepEquals(exit["model"], sub["cli"])))) return null;
         var folder = Options.Files.LinkedWorkspace(Execution.Text(part["folder"]));
-        var before = Execution.Text(part["baseHead"] ?? mega["repoBefore"]?["repoHead"]);
+        // A commit that Planwharf made before this step started is no delivery of this step.
+        var before = Execution.Text(part["baseHead"] ?? part["savedHead"] ?? mega["repoBefore"]?["repoHead"]);
         if (folder is null || before.Length == 0 || Options.Git is null ||
             Options.Files.LinkedWorkspace(Execution.Text(part["projectFolder"])) is null ||
             !(Options.SafeGitWorkspace?.Invoke(Execution.Text(part["projectFolder"])) ?? (ProjectWorkspace.SafeGitWorkspace(Execution.Text(part["projectFolder"])) is not null))) return null;
@@ -1072,6 +1075,27 @@ public sealed partial class ExecutionBridge
         return names.Length == 0 ? null : new JsonObject { ["filesChanged"] = StringArray(names.Take(40)),
             ["summary"] = "Delivered on disk: the step committed before the process ended, with no result file." };
     }
+
+    // The files of a finished step become a commit on the work's branch. While another step works in the same folder its
+    // files are half done, so the last one to finish saves them all.
+    void SaveStep(JsonObject mega, JsonObject sub, JsonObject part, string folder)
+    {
+        if (Options.Plan is null || Execution.Truthy(part["branch"]) || SubTasks(mega).Any(other => !ReferenceEquals(other, sub) && Execution.Text(other["status"]) == "RUNNING")) return;
+        var title = Regex.Replace(Execution.Text(sub["title"]), @"\s+", " ").Trim();
+        if (title.Length > 72) title = title[..72] is var cut && cut.LastIndexOf(' ') is > 36 and var space ? cut[..space] : title[..72];
+        var body = string.Join("\n", new[] { Regex.Replace(Execution.Text(mega["title"]), @"\s+", " ").Trim(), StepRole(sub) + ": " + Execution.Text(part["label"]) }.Where(line => line.Length > 0));
+        var (commit, reason) = Options.Plan.SaveStep(folder, title.Length > 0 ? title : "Work by the crew", body);
+        var links = new JsonObject { ["megaTaskId"] = mega["id"]?.DeepClone(), ["subTaskId"] = sub["id"]?.DeepClone() };
+        if (commit.Length > 0)
+        {
+            mega["savedHead"] = commit;
+            Event(Execution.Text(mega["projectId"]), "STEP_SAVED", $"Saved on this computer as commit {commit[..7]}. Nothing was sent to GitHub.", links);
+        }
+        else if (reason.Length > 0) Event(Execution.Text(mega["projectId"]), "STEP_NOT_SAVED", "The files of this step are not saved in git: " + reason, links);
+    }
+
+    static string SavedSteps(JsonObject mega) => !Execution.Truthy(mega["savedHead"]) || Execution.Text(mega["repoBefore"]?["repoHead"]) is not { Length: > 0 } start ? ""
+        : $"\n\nPlanwharf saved the finished steps of this work as commits, so \"git diff\" alone does not show them: \"git diff {start}\" shows all the changes of this work.";
 
     bool ReportExists(JsonObject result, JsonObject part)
     {
@@ -1627,6 +1651,7 @@ public sealed partial class ExecutionBridge
             part["branch"] = worktree.Branch;
             if (Options.Git is not null) part["baseHead"] = new Worktrees(Options.Git).Git(folder!, "rev-parse", "HEAD");
         }
+        else if (Execution.Truthy(mega["savedHead"])) part["savedHead"] = mega["savedHead"]!.DeepClone();
         Options.Files.CreateDirectory(Path.GetDirectoryName(resultPath)!);
         Options.Files.Write(resultPath, Encoding.UTF8.GetBytes("STATUS: WATCHING\n"));
         Options.AttachAttemptResult(new JsonObject { ["attemptId"] = attemptId, ["resultPath"] = structured });
@@ -1655,7 +1680,7 @@ public sealed partial class ExecutionBridge
             scope += $"\nLast time this part was stopped for changing files outside its scope: {string.Join(", ", violations.Select(Execution.Text))}. Do not touch them: if the work needs them, say so in your result and stop.";
         var asked = research ? "" : Options.OwnerRequest?.Invoke(item) ?? "";
         if (asked.Length > 0) asked = "\n\n" + asked + "\nDo only the SubTask below; the request is there so that what you build is what was asked.";
-        var detail = TakeoverText(sub) + $"{(job.ContainsKey("detail") ? job["detail"]?.ToString() ?? "null" : "undefined")}{asked}\n\nSubTask: {(sub.ContainsKey("detail") ? sub["detail"]?.ToString() ?? "null" : "undefined")}{scope}{(research ? "" : "\n\n" + NotABlocker)}\n\n" +
+        var detail = TakeoverText(sub) + $"{(job.ContainsKey("detail") ? job["detail"]?.ToString() ?? "null" : "undefined")}{asked}\n\nSubTask: {(sub.ContainsKey("detail") ? sub["detail"]?.ToString() ?? "null" : "undefined")}{scope}{(research ? "" : "\n\n" + NotABlocker + SavedSteps(mega))}\n\n" +
             (research ? $"Source project (read only for research): {projectFolder ?? "null"}" : $"Project folder (work here): {folder ?? "null"}") +
             "\n\nDurable handoff:\n" + handoff.ToJsonString(Execution.Json);
         var request = (JsonObject)part.DeepClone();

@@ -550,6 +550,55 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
         var shortHead = Git(folder, "rev-parse", "--short=7", "HEAD");
         return shortHead.Ok ? shortHead.Stdout.Trim() : "not committed";
     }
+    static readonly Regex Secret = new(@"(^|/)(?:\.env(?:\.(?!example$|sample$|template$|dist$)[^/]*)?|id_(?:rsa|dsa|ecdsa|ed25519)|[^/]*\.(?:pem|p12|pfx|key))$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    const long TooLarge = 50L * 1024 * 1024;
+
+    /// <summary>
+    /// Saves what the crew has in the folder as a commit on the work's own branch, after a step that finished. Nothing is
+    /// sent to GitHub. Seven finished files stayed unsaved for hours (owner, 28 December 2026: "Attiva salvataggio").
+    /// Commit is empty when nothing was saved, and Reason then says why, or is empty when there was nothing to save.
+    /// </summary>
+    public (string Commit, string Reason) SaveStep(string folder, string title, string body)
+    {
+        if (!IsGit(folder)) return ("", "");
+        var branch = CurrentBranch(folder);
+        // Only the branch that Planwharf made for this work: main and any other branch are the owner's.
+        if (branch.Length == 0 || branch is "main" or "master" || branch != Parse(Read(folder)).Branch) return ("", "");
+        var main = Git(folder, "symbolic-ref", "--short", "refs/remotes/origin/HEAD");
+        if (main.Ok && main.Stdout.Trim() == "origin/" + branch) return ("", "");
+        var listed = Git(folder, "status", "--porcelain", "-z", "--untracked-files=all");
+        if (!listed.Ok) return ("", "git could not read the folder.");
+        var rows = listed.Stdout.Split('\0');
+        var files = new List<string>();
+        for (var i = 0; i < rows.Length; i++)
+        {
+            var row = rows[i];
+            if (row.Length < 4) continue;
+            if (row[0] == 'U' || row[1] == 'U' || row[..2] is "AA" or "DD") return ("", "the folder has a merge with conflicts.");
+            if (!IsNoise(row)) files.Add(row[3..]);
+            if (row[0] is 'R' or 'C') i++;
+        }
+        if (files.Count == 0) return ("", "");
+        if (Git(folder, "rev-parse", "-q", "--verify", "MERGE_HEAD").Ok) return ("", "a merge is not finished in the folder.");
+        if (files.FirstOrDefault(name => Secret.IsMatch(name)) is { } secret) return ("", $"{secret} may hold a password or a key. Add it to .gitignore, or commit yourself.");
+        if (files.FirstOrDefault(name => new FileInfo(Path.Combine(folder, name)) is { Exists: true, Length: > TooLarge }) is { } large)
+            return ("", $"{large} is larger than 50 MB, and GitHub may refuse it. Add it to .gitignore, or commit yourself.");
+        var added = Git(folder, "add", "-A");
+        var saved = added.Ok ? Git(folder, 60000, "commit", "-m", title, "-m", body) : added;
+        if (!saved.Ok)
+        {
+            Git(folder, "reset", "-q");
+            var said = FirstLine((saved.Stderr.Trim().Length > 0 ? saved.Stderr : saved.Stdout).Trim());
+            return ("", "git said: " + LogRedaction.Redact(said.Length > 0 ? said : saved.Error ?? "commit failed"));
+        }
+        var head = Git(folder, "rev-parse", "HEAD");
+        return (head.Ok ? head.Stdout.Trim() : "", "");
+    }
+
+    // Whether the branch in the folder holds commits that the main branch on GitHub does not have.
+    bool HasOwnCommits(string folder, string? main) =>
+        main is not null && Git(folder, "rev-list", "--count", main + "..HEAD") is { Ok: true, Stdout: var count } && int.TryParse(count.Trim(), out var ahead) && ahead > 0;
+
     // The last commit of a branch the folder is no longer on, or "" when the branch is gone or holds nothing new.
     public string BranchCommit(string folder, string branch)
     {
@@ -652,8 +701,13 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
         var named = asked ?? NamedBranch(goalText) ?? PullRequestBranch(folder, goalText) ?? LeadingBranch(folder, goalText);
         // Work that corrects or checks the unfinished one before it needs that work in the folder: the files went to the
         // stash, the new branch came from main, and the crew tested the old code (owner, 27 December 2026).
-        var kept = named is null && options.PreviousUnfinished && dirty.Count > 0 && CurrentBranch(folder) is { Length: > 0 } here
-            && here == Parse(Read(folder)).Branch && here != RemoteDefault(folder)?.Split('/', 2)[^1] ? here : null;
+        // The same when its steps are already saved as commits. GitHub is read first: a branch merged there is not gone on with.
+        var here = CurrentBranch(folder);
+        var crewBranch = here.Length > 0 && here == Parse(Read(folder)).Branch && here != RemoteDefault(folder)?.Split('/', 2)[^1];
+        if (crewBranch && dirty.Count == 0) Git(folder, 30000, "fetch", "origin");
+        var ownCommits = crewBranch && HasOwnCommits(folder, RemoteDefault(folder));
+        var kept = named is null && options.PreviousUnfinished && crewBranch && (dirty.Count > 0 || ownCommits) ? here : null;
+        var unsent = ownCommits && !Pushed(folder, here);
         var name = named ?? kept ?? BranchName(goalText, null);
         if (options.KeepWorkPlan)
         {
@@ -709,7 +763,11 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
         var current = Git(folder, "branch", "--show-current").Stdout.Trim();
         if (current.Length == 0) current = name;
         if (options.WriteWorkPlan) WritePlan(folder, new(goalText, baseText, current, options.Steps ?? []));
-        if (kept is not null && kept != BranchName(goalText, null)) setAside = $"The work before this one is not finished and not saved, so the crew goes on from its files, on branch {kept}.";
+        if (kept is not null && kept != BranchName(goalText, null)) setAside = dirty.Count > 0
+            ? $"The work before this one is not finished and not saved, so the crew goes on from its files, on branch {kept}."
+            : $"The work before this one is not finished, so the crew goes on from it, on branch {kept}.";
+        if (unsent && current != here)
+            setAside = (setAside + $" The work on branch {here} is saved on this computer and is not on GitHub yet.").Trim();
         if (setAside.Length > 0) chat = chat is null ? setAside : setAside + " " + chat;
         // Offline only when the remote could not be read: changes set aside alone also leave a chat line
         // (owner, 17 December 2026: a split part refused to start after Planwharf set changes aside).
