@@ -121,17 +121,41 @@ public static class CommandProof
         ForOthers.IsMatch(evidence ?? "") && !NamesCheck.IsMatch(command ?? "");
 
     static readonly Regex Script = new(@"^(?:python3?|node) -(?:c|e) ", RegexOptions.CultureInvariant);
+    // The same script given on the lines below: "python3 - <<'PY'" up to the closing word, with nothing after it. A long
+    // command is saved with its end cut off.
+    static readonly Regex ScriptBelow = new(@"^(?:python3?|node)(?: -)? <<-?[ ]?(?:'(?<end>\w+)'|""(?<end>\w+)""|(?<end>\w+))[ \t]*\r?\n(?:.*?\n)??(?:[ \t]*\k<end>\s*$|.*\[excerpt truncated\]\s*$)",
+        RegexOptions.CultureInvariant | RegexOptions.Singleline);
     static readonly Regex StartsOthers = new(@"subprocess|os\.system|os\.popen|child_process|exec(?:File)?Sync", RegexOptions.CultureInvariant);
     static readonly Regex ShellCouldNotRead = new(@"^\S*(?:bash|zsh|sh): .*(?:unexpected EOF while looking for matching|syntax error)", RegexOptions.CultureInvariant);
 
     /// <summary>
-    /// One script that the worker typed into the command itself ("python3 -c …"), which starts no other program. The
-    /// project does not hold it, so nobody can run it again.
+    /// One script that the worker typed into the command itself ("python3 -c …" or "python3 - &lt;&lt;'PY'"), which starts no
+    /// other program. The project does not hold it, so nobody can run it again.
     /// </summary>
     public static bool OnlyTyped(string? command)
     {
         var text = ActivityEvidence.UnwrapShell(command ?? "");
-        return Script.IsMatch(text) && !StartsOthers.IsMatch(text);
+        return (Script.IsMatch(text) || ScriptBelow.Match(text) is { Success: true } below && EndsOnce(text, below.Groups["end"].Value)) && !StartsOthers.IsMatch(text);
+    }
+
+    // The first line that is only the closing word ends the script: anything after it is another command.
+    static bool EndsOnce(string text, string end)
+    {
+        var lines = text.TrimEnd().Split('\n').Skip(1).Select(line => line.Trim()).ToList();
+        var at = lines.IndexOf(end);
+        return at < 0 || at == lines.Count - 1;
+    }
+
+    /// <summary>
+    /// Whether one typed script is another one written again: most of its lines are the same. The worker corrected its
+    /// own check, so the last run of it counts.
+    /// </summary>
+    public static bool TypedAgain(string? later, string? earlier)
+    {
+        if (!OnlyTyped(later) || !OnlyTyped(earlier)) return false;
+        static HashSet<string> Lines(string? text) => ActivityEvidence.UnwrapShell(text ?? "").Split('\n').Skip(1).Select(line => line.Trim()).Where(line => line.Length > 3).ToHashSet(StringComparer.Ordinal);
+        var (now, before) = (Lines(later), Lines(earlier));
+        return before.Count >= 3 && before.Count(now.Contains) * 2 > before.Count;
     }
 
     /// <summary>

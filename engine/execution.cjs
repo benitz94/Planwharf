@@ -10,7 +10,7 @@ const scopeText = (sub, isolated = false) => Array.isArray(sub.scope) && sub.sco
   : '';
 // A finished step that stops for evidence no worker can make here sends the work round again (job 54 part 3,
 // 2 December 2026: an hour of work reported BLOCKED only for CI on other systems).
-const NOT_A_BLOCKER = 'What you cannot do here is not a blocker: CI on other systems (the Windows, macOS and Linux runs on GitHub), a test the owner runs by hand, a push, a pull request or a merge. Do not stop or report BLOCKED for them. If your work is done and the checks you can run here pass, finish with status COMPLETE and list them in your summary under "For the owner to check:".';
+const NOT_A_BLOCKER = 'What you cannot do here is not a blocker: CI on other systems (the Windows, macOS and Linux runs on GitHub), a test the owner runs by hand, a push, a pull request or a merge. A main branch that moved on after this work started is not one either: go on from the commit you have, do not merge or rebase, and say it in your summary. Do not stop or report BLOCKED for them. If your work is done and the checks you can run here pass, finish with status COMPLETE and list them in your summary under "For the owner to check:".';
 const slash = file => String(file).replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
 const inScope = (file, scope) => scope.some(entry => file === entry || file.startsWith(entry + '/'));
 // Files that differ from the last commit, as git lists them (renames count by their new name).

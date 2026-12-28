@@ -80,10 +80,41 @@ public sealed class InvocationLedger
         Write(copy);
     }
 
-    public void Finish(string? id, string? status, JsonNode? processExit = null, JsonObject? tokens = null)
+    /// <summary>
+    /// When a process that is no longer there ended: the time of its exit file or, without one, of the last line of its
+    /// log. A step that ended while Planwharf was closed read as 16.8 hours of work (owner, 28 December 2026).
+    /// <paramref name="now"/> when the files say nothing, or something that cannot be.
+    /// </summary>
+    public static string ProcessEnd(string? exitPath, string? logPath, string? startedAt, string now)
+    {
+        if (!UnixMs(now, out var latest) || !UnixMs(startedAt, out var start)) return now;
+        foreach (var path in new[] { exitPath, logPath })
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(path) || !System.IO.File.Exists(path)) continue;
+                var end = new DateTimeOffset(System.IO.File.GetLastWriteTimeUtc(path)).ToUnixTimeMilliseconds();
+                return end < start || end >= latest ? now
+                    : DateTimeOffset.FromUnixTimeMilliseconds(end).UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { }
+        }
+        return now;
+    }
+
+    // Planwharf keeps results/attempt-1.exit.json and logs/attempt-1.log side by side.
+    string EndOf(JsonObject row)
+    {
+        var exit = Text(row, "exitPath");
+        var folder = string.IsNullOrEmpty(exit) ? null : Path.GetDirectoryName(Path.GetDirectoryName(exit));
+        var attempt = Text(row, "attemptId");
+        return ProcessEnd(exit, string.IsNullOrEmpty(folder) || string.IsNullOrEmpty(attempt) ? null : Path.Combine(folder, "logs", attempt + ".log"), Text(row, "startTime"), _now());
+    }
+
+    public void Finish(string? id, string? status, JsonNode? processExit = null, JsonObject? tokens = null, string? endedAt = null)
     {
         if (id is null || !_records.TryGetValue(id, out var row) || !Running(row)) return;
-        var endTime = _now();
+        var endTime = endedAt ?? _now();
         var copy = Copy(row);
         copy["status"] = status;
         copy["endTime"] = endTime;
@@ -113,7 +144,7 @@ public sealed class InvocationLedger
             var result = FindResult(snapshot, row);
             if (result is not null)
             {
-                Finish(key, Text(result, "status"), result.ContainsKey("exitCode") ? result["exitCode"]?.DeepClone() : null, tokens);
+                Finish(key, Text(result, "status"), result.ContainsKey("exitCode") ? result["exitCode"]?.DeepClone() : null, tokens, Text(result, "processEndedAt"));
                 continue;
             }
             if (!JsTruthy(Prop(row, "pid")) || isAlive is null || isAlive(row["pid"])) continue;
@@ -133,7 +164,7 @@ public sealed class InvocationLedger
             text = text.Replace("\r\n", "\n").Replace('\r', '\n');
             var matched = StatusLine.Match(text);
             var status = !matched.Success ? "BLOCKED" : matched.Groups[1].Value == "CHECKPOINTED" ? "BLOCKED" : matched.Groups[1].Value;
-            Finish(key, status, exitCode, tokens);
+            Finish(key, status, exitCode, tokens, EndOf(row));
         }
     }
 

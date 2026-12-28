@@ -924,8 +924,10 @@ public sealed partial class ExecutionBridge
                 result["blockers"]!.AsArray().Add((JsonNode?)JsonValue.Create(error.Message));
             }
         }
-        sub["finishedAt"] = Options.Now();
+        sub["finishedAt"] = Execution.Truthy(part["processEndedAt"]) ? part["processEndedAt"]!.DeepClone() : JsonValue.Create(Options.Now());
         result = (JsonObject)result.DeepClone();
+        if (Execution.Truthy(part["processEndedAt"])) result["processEndedAt"] = part["processEndedAt"]!.DeepClone();
+        part.Remove("processEndedAt");
         foreach (var key in new[] { "assignedModelId", "provider", "cli" }) result[key] = sub[key]?.DeepClone();
         result["pid"] = part["pid"]?.DeepClone(); result["startedAt"] = part["startedAt"]?.DeepClone();
         CopyLinkIfMissing(result, "attemptId", part["attemptId"]);
@@ -1100,6 +1102,10 @@ public sealed partial class ExecutionBridge
             var alive = Execution.Truthy(part["pid"]) && (Options.IsProcessAlive?.Invoke((int)Number(part["pid"])) ?? false);
             part["observedAlive"] = alive; part["alive"] = alive;
             if (alive) continue;
+            // It may have ended long before now, while Planwharf was closed.
+            var now = Options.Now();
+            var ended = InvocationLedger.ProcessEnd(Execution.Text(part["exitPath"]), Execution.Text(part["logPath"]), Execution.Text(part["startedAt"]), now);
+            if (ended != now) part["processEndedAt"] = ended;
             var result = ValidatedResult(mega, sub, part);
             var valid = result is not null && (Execution.Text(sub["type"]) != "RESEARCH" || Execution.Text(result["status"]) != "COMPLETE" || ReportExists(result, part));
             if (!valid && RerouteRefusal(mega, sub, part)) continue;
@@ -1492,7 +1498,7 @@ public sealed partial class ExecutionBridge
 
     // A finished step that stops for evidence no worker can make here sends the work round again (job 54 part 3,
     // 2 December 2026: an hour of work reported BLOCKED only for CI on other systems).
-    const string NotABlocker = "What you cannot do here is not a blocker: CI on other systems (the Windows, macOS and Linux runs on GitHub), a test the owner runs by hand, a push, a pull request or a merge. Do not stop or report BLOCKED for them. If your work is done and the checks you can run here pass, finish with status COMPLETE and list them in your summary under \"For the owner to check:\".";
+    const string NotABlocker = "What you cannot do here is not a blocker: CI on other systems (the Windows, macOS and Linux runs on GitHub), a test the owner runs by hand, a push, a pull request or a merge. A main branch that moved on after this work started is not one either: go on from the commit you have, do not merge or rebase, and say it in your summary. Do not stop or report BLOCKED for them. If your work is done and the checks you can run here pass, finish with status COMPLETE and list them in your summary under \"For the owner to check:\".";
 
     JsonObject? LocalStepRunning(JsonObject except) => Data.SubTasks.OfType<JsonObject>().FirstOrDefault(other => !ReferenceEquals(other, except)
         && Execution.Text(other["status"]) == "RUNNING" && LocalModels.IsProvider(Execution.Text(other["provider"])));

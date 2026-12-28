@@ -32,6 +32,8 @@ public class CommitMessagesTests
         Assert.True(subject.Length <= 72, subject);
         Assert.StartsWith("On branch `port/03-fake-ai-programs`, do job 03", subject);
         Assert.False(subject.EndsWith(' '));
+        // A whole first sentence is better than a cut second one (owner, 28 December 2026).
+        Assert.Equal("Completare esclusivamente la verifica della Parte 4", CommitMessages.Default(Work("Completare esclusivamente la verifica della Parte 4. Eseguire direttamente da packages/brain, con Node 22.24.0")).Split('\n')[0]);
         Assert.Equal("Add a page", CommitMessages.Default(Work("Add a page")).Split('\n')[0]);
         Assert.Equal("Work by the crew", CommitMessages.Default(Work("")).Split('\n')[0]);
     }

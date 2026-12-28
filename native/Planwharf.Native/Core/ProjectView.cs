@@ -231,6 +231,8 @@ public static class ProjectViews
         // The line says "Tests failed: …" (or did not run, or timed out): it names the checks that went wrong, not
         // passes that were only reported. AI_COMPANION_3D, 19 December 2026: one mistyped unittest failed and the
         // card read "Tests failed: npm test, npm run typecheck, ollama", three checks that had passed.
+        // A script typed into the command filled the whole card (owner, 28 December 2026): its first line names it.
+        static string FirstLine(string text) => text.IndexOf('\n') is > 0 and var end ? text[..end].TrimEnd() + " …" : text;
         string StateOf(JsonObject cmd) => CheckOutcomes.CanonicalState(
             S(cmd["outcome"]) is { Length: > 0 } outcome ? outcome
             : S(cmd["status"]) is { Length: > 0 } status ? status
@@ -242,7 +244,7 @@ public static class ProjectViews
         var unresolvedNames = named
             .Select(cmd => S(cmd["command"]) is { Length: > 0 } cmdName ? cmdName : S(cmd["normalizedCommand"]))
             .Where(name => !string.IsNullOrWhiteSpace(name))
-            .Select(name => name.Trim())
+            .Select(name => FirstLine(name.Trim()))
             .Distinct(StringComparer.Ordinal)
             .Take(3)
             .ToList();
