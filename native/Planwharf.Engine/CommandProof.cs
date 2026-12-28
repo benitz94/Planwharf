@@ -54,6 +54,29 @@ public static class CommandProof
     public static bool OnlyLooks(string? command) =>
         Split((command ?? "").Trim()) is { } parts && parts.All(part => Folder(part.Text) is not null || Looks.IsMatch(part.Text) || Shows.IsMatch(part.Text));
 
+    static readonly Regex PlanwharfFolder = new(@"[/\\](?:Planwharf[/\\]data[/\\]|\.attempts-)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// A command that only looks for something in Planwharf's own data folder. It says nothing of the project: a worker
+    /// mistyped that folder ("test -d …/.attempts-planwharf/results") and finished work read as "Tests failed" (owner,
+    /// 27 December 2026).
+    /// </summary>
+    public static bool OnlyLooksInPlanwharf(string? command)
+    {
+        var text = ActivityEvidence.UnwrapShell(command ?? "");
+        return PlanwharfFolder.IsMatch(text) && OnlyLooks(text);
+    }
+
+    static readonly Regex Searches = new(@"^(?:rg|grep|git grep)\s(?!(?:.*\s)?(?:-[a-zA-Z]*q[a-zA-Z]*|--quiet|--silent)(?:\s|$))", RegexOptions.CultureInvariant | RegexOptions.Singleline);
+
+    /// <summary>
+    /// A search that found nothing: grep and rg then end with 1 and print nothing. That is an answer, not a failed test
+    /// (owner's attempt-392, 27 December 2026). With -q the exit code is what was asked for, so it stays a check.
+    /// </summary>
+    public static bool FoundNothing(string? command, int? exit, string? output) =>
+        exit == 1 && string.IsNullOrWhiteSpace(output) && Split(ActivityEvidence.UnwrapShell(command ?? "")) is { } parts &&
+        parts.All(part => part.Before is "" or "&&") && parts.Where(part => Folder(part.Text) is null).ToList() is [var only] && Searches.IsMatch(only.Text);
+
     static readonly Regex Expected = new(@"^\s*expected exit(?: code)?\s*[:=]?\s*(\d{1,3})\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     // A word of the command that names a check ("unittest", "--test", "test:unit"), or a script file named after one.
     static readonly Regex NamesCheck = new(
@@ -180,12 +203,17 @@ public static class CommandProof
         return Runs(part) is [var some] && Runs(whole).Any(all => Holds(all, some));
     }
 
+    static readonly Regex FullPath = new(@"^(?:/|[A-Za-z]:[/\\])(?:[^\s""']*[/\\])?((?:node|npm|npx|python3?|dotnet|go|cargo)(?:\.exe|\.cmd)?)$", RegexOptions.CultureInvariant);
+
     static bool Holds((string? Folder, string Text) all, (string? Folder, string Text) some)
     {
         static List<string> Words(string text) => Wordy.Replace(text, "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Where(word => !ChangesNoTest.IsMatch(word)).ToList();
 
         if (all.Folder is not null && some.Folder is not null && !SameFolder(all.Folder, some.Folder)) return false;
         var (wide, narrow) = (Words(all.Text), Words(some.Text));
+        // The same program by its full path: the system's Node.js could not run the tests, the right one did (owner's
+        // attempt-389, 27 December 2026).
+        if (wide.Count > 0 && narrow.Count > 0 && FullPath.Match(wide[0]) is { Success: true } program && !FullPath.IsMatch(narrow[0])) wide[0] = program.Groups[1].Value;
         var runner = wide.FindIndex(RunsTests.IsMatch);
         if (runner < 0 || narrow.Count < wide.Count) return false;
         for (var i = 0; i < wide.Count; i++)

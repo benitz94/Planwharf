@@ -113,6 +113,7 @@ The crew commits on the work's branch and never pushes: every worker runs with a
 | --- | --- |
 | "Let the crew do it" is disabled | The line next to it says what is missing: a lead, a builder, the folder, or a goal. |
 | "Commit or stash the changes in the folder first" | Files in the folder do not belong to this work. Commit them, or set them aside with `git stash push -u`. |
+| "The work before this one is not finished and not saved" | The crew goes on from those files, on the same branch. Nothing was moved. |
 | A model is missing | Sign in to that tool, check it is **On** in Team, then **Look for models again**. A hidden model may have an expired plan. |
 | No model can take a step | Give a model the role the step needs (Build or Verify), and check its quota and limit. |
 | A quota shows a reason instead of a number | The provider did not report it; Planwharf does not guess. |

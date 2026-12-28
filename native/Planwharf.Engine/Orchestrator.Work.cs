@@ -354,14 +354,30 @@ public sealed partial class Orchestrator
                 return new PlanStep(Role: role, Model: label, Title: title);
             }).ToArray();
             var prepared = planFile.Prepare(folder, new PlanPrepareOptions(Goal: goal, Steps: crewSteps,
-                KeepWorkPlan: Options.KeepWorkPlan?.Invoke() ?? false, Branch: WholeGoalForTask(projectId, task, goal) is not null ? planFile.CurrentBranch(folder) : part is null ? null : Text(part["branch"])));
+                KeepWorkPlan: Options.KeepWorkPlan?.Invoke() ?? false, Branch: WholeGoalForTask(projectId, task, goal) is not null ? planFile.CurrentBranch(folder) : part is null ? null : Text(part["branch"]),
+                PreviousUnfinished: WorkPreviousUnfinished(projectId, task?.Id)));
             if (!prepared.Ok) return (false, prepared.Reason);
+            // Where the files went, or that the remote could not be read: the owner must see it.
+            if (!string.IsNullOrEmpty(prepared.Chat)) Note(projectId, prepared.Chat);
             return (true, null);
         }
         catch (Exception error) when (error is InvalidOperationException or ArgumentException or IOException)
         {
             return (false, error.Message);
         }
+    }
+
+    // Whether the last work the crew started here, before this task, was left unfinished: not complete, with checks that
+    // did not pass, or sent back by the lead and not accepted by the owner.
+    public bool WorkPreviousUnfinished(string projectId, string? taskId)
+    {
+        var last = (Store["execution"]?["megaTasks"] as JsonArray ?? []).OfType<JsonObject>().LastOrDefault(mega =>
+            Text(mega["projectId"]) == projectId && Text(mega["approvedMegaTaskId"]).Length > 0 && !Truthy(mega["detached"])
+            && (taskId is null || Text(mega["taskId"]) != taskId));
+        if (last is null) return false;
+        if (Text(last["status"]) != "COMPLETE" || CheckOutcomes.HasUnmetRequiredChecks(AutonomyMegaCheckOutcomes(projectId, Text(last["id"])))) return true;
+        return (Store["execution"]?["decisions"] as JsonArray ?? []).OfType<JsonObject>().Any(decision =>
+            Text(decision["projectId"]) == projectId && Text(decision["id"]) == "review-loop-" + Text(last["id"]) && !AutonomyAccepts(decision));
     }
 
     bool WorkReleaseRunningJob(string projectId, NotebookProject item, JsonObject facts)

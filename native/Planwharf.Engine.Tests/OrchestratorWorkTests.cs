@@ -272,6 +272,42 @@ public sealed class OrchestratorWorkTests
         finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
     }
 
+    // Owner, 27 December 2026: the correction of a work with unmet checks started without that work's files.
+    [Fact]
+    public void The_last_started_work_counts_as_unfinished_until_it_passes_or_the_owner_accepts_it()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "planwharf-work-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var root = Orchestrator.Create(new OrchestratorOptions
+            {
+                Dir = dir, Attempts = AttemptEngine.Create(Path.Combine(dir, "attempts")),
+                ReadPlan = _ => Task.FromResult(new NotebookPlan([new NotebookProject("a", "A", dir)])),
+                Now = () => "2026-01-01T00:00:00.000Z", IsProcessAlive = _ => false, KillWorker = _ => false, SpawnWorker = _ => new JsonObject()
+            });
+            JsonObject Checks(int exit) => CheckOutcomes.Aggregate([new JsonObject { ["command"] = "npm test", ["provenance"] = "observed", ["exitCode"] = exit }]);
+            var megas = (JsonArray)root.Store["execution"]!["megaTasks"]!;
+            Assert.False(root.WorkPreviousUnfinished("a", "fix"));
+            var mega = new JsonObject { ["id"] = "MT-1", ["projectId"] = "a", ["taskId"] = "one", ["status"] = "COMPLETE", ["approvedMegaTaskId"] = "MT-1", ["checkOutcomes"] = Checks(1) };
+            megas.Add((JsonNode)mega);
+            megas.Add((JsonNode)new JsonObject { ["id"] = "MT-2", ["projectId"] = "a", ["taskId"] = "fix", ["status"] = "READY_FOR_APPROVAL" });
+            Assert.True(root.WorkPreviousUnfinished("a", "fix"));
+            Assert.False(root.WorkPreviousUnfinished("b", "fix"));
+            mega["checkOutcomes"] = Checks(0);
+            Assert.False(root.WorkPreviousUnfinished("a", "fix"));
+            mega["status"] = "FAILED";
+            Assert.True(root.WorkPreviousUnfinished("a", "fix"));
+            mega["status"] = "COMPLETE";
+            var asked = new JsonObject { ["id"] = "review-loop-MT-1", ["projectId"] = "a", ["megaTaskId"] = "MT-1", ["answer"] = "", ["suggestion"] = "Accept the work as it is" };
+            ((JsonArray)root.Store["execution"]!["decisions"]!).Add((JsonNode)asked);
+            Assert.True(root.WorkPreviousUnfinished("a", "fix"));
+            asked["answer"] = "yes";
+            Assert.False(root.WorkPreviousUnfinished("a", "fix"));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
     [Fact]
     public async Task Start_auto_task_forwards_keep_work_plan_option_to_plan_prepare()
     {

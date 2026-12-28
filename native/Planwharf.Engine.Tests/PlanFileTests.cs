@@ -789,6 +789,52 @@ public class PlanFileTests
         finally { Remove(folder); }
     }
 
+    // Owner, 27 December 2026: "Tell the lead to fix it" put the work to fix in the stash and started from main.
+    [Fact]
+    public void Work_after_unfinished_work_goes_on_with_its_unsaved_files_on_its_branch()
+    {
+        var root = ScenarioParityTests.RealRootForTests(Folder());
+        var folder = Path.Combine(root, "work");
+        var remote = Path.Combine(root, "remote.git");
+        try
+        {
+            Directory.CreateDirectory(folder);
+            Directory.CreateDirectory(remote);
+            Git(remote, "init", "--bare", "-q", "-b", "main");
+            Git(folder, "init", "-q", "-b", "main");
+            Git(folder, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", "initial");
+            Git(folder, "remote", "add", "origin", remote);
+            Git(folder, "push", "-q", "-u", "origin", "main");
+            var file = new PlanFile();
+            var first = file.Prepare(folder, new("add the rules"));
+            Assert.True(first.Ok, first.Reason);
+            var draft = Path.Combine(folder, "rules.txt");
+            File.WriteAllText(draft, "not saved yet");
+
+            var fix = file.Prepare(folder, new("check the timeout", PreviousUnfinished: true));
+            Assert.True(fix.Ok, fix.Reason);
+            Assert.Equal(first.Branch, fix.Branch);
+            Assert.Equal(first.Branch, Git(folder, "branch", "--show-current"));
+            Assert.True(File.Exists(draft));
+            Assert.Equal("", Git(folder, "stash", "list"));
+            Assert.Contains(first.Branch!, fix.Chat);
+
+            // Finished work before it, or a branch asked for by name: a branch of its own, and the note says where the files are.
+            var other = file.Prepare(folder, new("something new"));
+            Assert.True(other.Ok, other.Reason);
+            Assert.NotEqual(first.Branch, other.Branch);
+            Assert.False(File.Exists(draft));
+            Assert.Contains("Planwharf set these aside to start " + other.Branch, other.Chat);
+
+            // Files changed on main are the owner's: main is never the crew's branch.
+            Git(folder, "switch", "-q", "main");
+            File.WriteAllText(draft, "mine");
+            file.WritePlan(folder, new("x", "origin/main", "main"));
+            Assert.NotEqual("main", file.Prepare(folder, new("one more", PreviousUnfinished: true)).Branch);
+        }
+        finally { Remove(root); }
+    }
+
     [Fact]
     public void New_goal_sets_aside_dirty_work_but_same_goal_keeps_it()
     {

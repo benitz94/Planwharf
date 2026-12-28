@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import sys
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 
@@ -14,6 +15,13 @@ def fetch_json(path):
                                'Accept': 'application/vnd.github+json'})
     with urlopen(request, timeout=15) as response:
         return json.load(response)
+
+
+def no_answer(error):
+    """Why GitHub could not be asked now, or None when something is wrong with this project's own files."""
+    if isinstance(error, HTTPError):
+        return f'GitHub refused the request (HTTP {error.code})' if error.code in (403, 429) or error.code >= 500 else None
+    return 'GitHub could not be reached' if isinstance(error, (URLError, TimeoutError, ConnectionError)) else None
 
 
 def tree(repo, revision):
@@ -87,6 +95,11 @@ def check(root, offline=False):
             if local_changes:
                 print('LOCAL DIFFERENCES (preserve during updates): ' + ', '.join(local_changes))
         except Exception as error:
+            # GitHub allows 60 anonymous requests an hour. Its refusal says nothing about this project, and as a failed
+            # check it held finished work back twice (27 December 2026).
+            if reason := no_answer(error):
+                print(f'NOT CHECKED: {manifest.name}: {reason}. Nothing is wrong here; try again later.')
+                continue
             unknown = True
             print(f'UNKNOWN: {manifest.name}: {type(error).__name__}: {error}')
     return 1 if unknown else 0

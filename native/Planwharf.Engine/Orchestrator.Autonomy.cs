@@ -881,6 +881,24 @@ public sealed partial class Orchestrator
         return answered;
     }
 
+    static readonly System.Text.RegularExpressions.Regex SaysAccept = new(
+        @"^\W*(?:(?:yes|ok|okay|s[iì]|va bene)\b\W*)*(?:(?:(?:i|we)\s+)?accept(?:ed)?|(?:lo\s+|l['’]\s*)?accett(?:o|a|alo|iamo|ato))(?!\w)",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+    // Words that ask for something more, anywhere in the answer, or that make the acceptance depend on something.
+    static readonly System.Text.RegularExpressions.Regex AsksMore = new(
+        @"\b(?:but|however|except|unless|missing|add|fix|ma|però|tranne|eccetto|purché|manca|mancano|aggiungi|aggiungere|correggi|correggere|sistema|sistemare)\b|^[^.\n;]*\b(?:if|when|once|after|se|quando|dopo|appena)\b",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    // The app's Yes button sends "yes", under "Suggestion: Accept the work as it is". The owner may also write it: "Accetto
+    // il lavoro così com'è. Non fare commit e fermati." started two more steps (27 December 2026).
+    static bool AutonomyAccepts(JsonObject decision)
+    {
+        var answer = Text(decision["answer"]).Trim();
+        if (answer.Length == 0) return false;
+        return answer == Text(decision["suggestion"]) || System.Text.RegularExpressions.Regex.IsMatch(answer, @"^(?:yes|s[iì]|ok|okay|va bene)\W*$", System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+            || (SaysAccept.IsMatch(answer) && !AsksMore.IsMatch(answer));
+    }
+
     // ==================== resumeAfterStall ====================
 
     void AutonomyResumeAfterStall(string projectId, JsonObject decision)
@@ -891,8 +909,7 @@ public sealed partial class Orchestrator
         // Accepting work the lead kept sending back ends it: the goal is reached as the owner says,
         // unless derived required checks for the MegaTask/row are unmet.
         if (Text(decision["id"]).StartsWith("review-loop-", StringComparison.Ordinal) &&
-            // The app's Yes button sends "yes", under "Suggestion: Accept the work as it is".
-            (Text(decision["answer"]) == Text(decision["suggestion"]) || Text(decision["answer"]).Equals("yes", StringComparison.OrdinalIgnoreCase)))
+            AutonomyAccepts(decision))
         {
             var megaId = Text(decision["megaTaskId"]);
             var outcomes = AutonomyMegaCheckOutcomes(projectId, string.IsNullOrEmpty(megaId) ? null : megaId);
