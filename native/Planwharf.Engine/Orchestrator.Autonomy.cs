@@ -11,7 +11,23 @@ namespace Planwharf.Engine;
 public sealed partial class Orchestrator
 {
     // A project still running its last step is skipped: its next tick picks up without interference.
-    readonly ConcurrentDictionary<string, byte> _autonomyBusy = new(StringComparer.Ordinal);
+    // The time each project's automatic step began. One that does not end is written to the diary: on 28 December 2026
+    // the owner's project did nothing for 39 minutes after Let the crew do it, and no record said where it was.
+    readonly ConcurrentDictionary<string, long> _autonomyBusy = new(StringComparer.Ordinal);
+    readonly ConcurrentDictionary<string, string> _autonomyAt = new(StringComparer.Ordinal);
+    readonly ConcurrentDictionary<string, string> _autonomyTold = new(StringComparer.Ordinal);
+    public static long AutonomySlowMs { get; set; } = 120_000;
+
+    // The last line of each kind, by "project:kind": the diary gets a line only when it changes.
+    public IReadOnlyDictionary<string, string> AutonomyDiary => _autonomyTold;
+
+    void AutonomyTell(string projectId, string kind, string text)
+    {
+        var key = projectId + ":" + kind;
+        if (_autonomyTold.TryGetValue(key, out var told) && told == text) return;
+        _autonomyTold[key] = text;
+        Diary.Log($"automatic work of {projectId}: {text}");
+    }
 
     // The supervisor instance is created lazily on first use; the review callback calls the lead adapter.
     Supervisor? _supervisor;
@@ -88,7 +104,14 @@ public sealed partial class Orchestrator
             var projectId = Text(row["id"]);
             if (string.IsNullOrEmpty(projectId)) continue;
             var settings = (Store["autonomy"] as JsonObject)?[projectId] as JsonObject;
-            if (!Truthy(settings?["enabled"]) || Truthy(settings?["preparing"]) || !_autonomyBusy.TryAdd(projectId, 0)) continue;
+            if (!Truthy(settings?["enabled"]) || Truthy(settings?["preparing"])) continue;
+            if (!_autonomyBusy.TryAdd(projectId, Environment.TickCount64))
+            {
+                if (_autonomyBusy.TryGetValue(projectId, out var since) && Environment.TickCount64 - since >= AutonomySlowMs)
+                    AutonomyTell(projectId, "slow", "not finished for a long time, at: " + _autonomyAt.GetValueOrDefault(projectId, "?"));
+                continue;
+            }
+            _autonomyAt[projectId] = "waiting for another order of this project";
             steps.Add(AutonomyRunOneProjectAsync(projectId, row, snapshotData, cancellationToken));
         }
         await Task.WhenAll(steps).ConfigureAwait(false);
@@ -135,6 +158,7 @@ public sealed partial class Orchestrator
     {
         var settings = (Store["autonomy"] as JsonObject)?[projectId] as JsonObject;
         if (settings is null) return;
+        _autonomyAt[projectId] = "looking at the split parts";
         var supervisorEntry = (snapshotData["supervisor"]?["projects"] as JsonArray)?.OfType<JsonObject>()
             .FirstOrDefault(e => Text(e["projectId"]) == projectId);
         var alerts = supervisorEntry?["alerts"] as JsonArray ?? new JsonArray();
@@ -150,6 +174,8 @@ public sealed partial class Orchestrator
             return;
         }
         var step = Autonomy.NextStep(Text(Store["mode"]), _sessionId, settings, row, alerts, nowMs);
+        _autonomyAt[projectId] = "next step " + Text(step["type"]);
+        AutonomyTell(projectId, "step", "next step: " + Text(step["type"]) + (Text(step["reason"]) is { Length: > 0 } why ? ", " + why : ""));
         if (Text(step["type"]) == "none")
         {
             if (Text(settings["stopReason"]) == "GOAL_PART_BUILT" && Truthy(settings["enabled"]))

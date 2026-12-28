@@ -553,6 +553,20 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
     static readonly Regex Secret = new(@"(^|/)(?:\.env(?:\.(?!example$|sample$|template$|dist$)[^/]*)?|id_(?:rsa|dsa|ecdsa|ed25519)|[^/]*\.(?:pem|p12|pfx|key))$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     const long TooLarge = 50L * 1024 * 1024;
 
+    // Without a name and an email git refuses every commit: on the owner's PC no step was saved (28 December 2026). The
+    // GitHub account the computer is signed in to signs this commit, with its private address; git's settings stay as they
+    // are. When GitHub does not answer, git's own message goes to the chat.
+    string[] Author(string folder)
+    {
+        var name = Git(folder, "config", "user.name").Stdout.Trim();
+        var email = Git(folder, "config", "user.email").Stdout.Trim();
+        if (name.Length > 0 && email.Length > 0) return [];
+        var account = RunGh(folder, "api", "user", "--jq", "\"\\(.id)+\\(.login)@users.noreply.github.com\"");
+        var address = Regex.Match(account.Ok ? account.Stdout.Trim() : "", @"\A\d+\+([A-Za-z0-9-]+)@users\.noreply\.github\.com\z");
+        if (!address.Success) return [];
+        return ["-c", "user.name=" + (name.Length > 0 ? name : address.Groups[1].Value), "-c", "user.email=" + (email.Length > 0 ? email : address.Value)];
+    }
+
     /// <summary>
     /// Saves what the crew has in the folder as a commit on the work's own branch, after a step that finished. Nothing is
     /// sent to GitHub. Seven finished files stayed unsaved for hours (owner, 28 December 2026: "Attiva salvataggio").
@@ -584,7 +598,7 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
         if (files.FirstOrDefault(name => new FileInfo(Path.Combine(folder, name)) is { Exists: true, Length: > TooLarge }) is { } large)
             return ("", $"{large} is larger than 50 MB, and GitHub may refuse it. Add it to .gitignore, or commit yourself.");
         var added = Git(folder, "add", "-A");
-        var saved = added.Ok ? Git(folder, 60000, "commit", "-m", title, "-m", body) : added;
+        var saved = added.Ok ? Git(folder, 60000, [.. Author(folder), "commit", "-m", title, "-m", body]) : added;
         if (!saved.Ok)
         {
             Git(folder, "reset", "-q");

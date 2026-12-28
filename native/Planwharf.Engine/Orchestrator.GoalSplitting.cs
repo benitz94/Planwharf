@@ -759,6 +759,7 @@ public sealed partial class Orchestrator
         { commit = ""; }
         if (!System.Text.RegularExpressions.Regex.IsMatch(commit, @"\A[0-9a-fA-F]{7,40}\z"))
         {
+            AutonomyTell(projectId, "part", $"part {partNumber} has no commit yet ({(commit.Length > 0 ? commit : "nothing new on its branch")})");
             NoteOnce(projectId, "goal-part-uncommitted:" + partId,
                 $"Part {partNumber} finished, but no new commit was found on {Text(record["branch"])}; it is not marked built.");
             Persist();
@@ -894,6 +895,18 @@ public sealed partial class Orchestrator
         Persist();
     }
 
+    // A part that finished without a commit paused the chain. The owner then committed it with the Commit button and merged
+    // it, and nothing looked again: the next part never started (owner's job 80c, 28 December 2026).
+    void GoalSplitCommittedLater(string projectId)
+    {
+        if (GoalSplitRecord(projectId) is not { } record || !Truthy(record["chainPaused"])
+            || Text(record["pauseReason"]) != "GOAL_PART_NOT_BUILT" || !GoalSplitTrackBuilt(projectId)) return;
+        GoalSplitUnpause(projectId);
+        if (Store["autonomy"]?[projectId] is JsonObject settings && Truthy(settings["enabled"]) && !Truthy(settings["stopReason"]))
+            settings["stopReason"] = "GOAL_PART_BUILT";
+        Persist();
+    }
+
     internal Task<bool> GoalSplitContinueProjectAsync(string projectId, CancellationToken cancellationToken)
         => WithWorkContextAsync(projectId, async () =>
         {
@@ -907,6 +920,7 @@ public sealed partial class Orchestrator
         if (IsShuttingDown) return false;
         await GoalSplitRunOwnTestsAsync(projectId, cancellationToken).ConfigureAwait(false);
         ReadUnmetChecksAgain(projectId);
+        GoalSplitCommittedLater(projectId);
         if (GoalSplitRecord(projectId) is not { } record
             || Truthy(record["chainPaused"]) || Text(EntryRow(projectId)["goalSize"]?["override"]) == "whole") return false;
         var (item, task) = await WorkFindAsync(projectId, cancellationToken).ConfigureAwait(false);
