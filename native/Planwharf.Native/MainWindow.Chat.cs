@@ -310,9 +310,20 @@ public sealed partial class MainWindow
         if (thinking.Length > 4000) thinking = thinking[^4000..];
         var row = RowOf(view.Id);
         var goalReady = TeamViews.GoalReady(row, view.NextGoal, AskAt(view.Id), view.Work?.StartedAt);
+        var latestAsk = items.OfType<AskItem>().OrderBy(ask => ask.At).LastOrDefault();
+        var recordedGoal = Str(row?["goal"]);
+        // Only the start card displays the saved goal. In an existing conversation the goal can
+        // change without changing the thread, except when it changes the offer to reuse a message.
+        string? messageGoal = null;
+        if (Pending == null && view.NextGoal == null && view.Action == CrewAction.LetTheCrewDoIt
+            && !TeamViews.GoalReady(row, null)
+            && latestAsk is { } mine && mine.Question.Trim() is { Length: > 0 } trimmed && trimmed != recordedGoal.Trim()
+            && !(view.Work is { } last && DateTimeOffset.TryParse(last.StartedAt, out var started) && mine.At <= started))
+            messageGoal = trimmed;
         var sig = string.Join("|", items.Select(ThreadItemSig))
             + ":" + Strings.CurrentLanguage
-            + Pending + $":{draft.Length}:{draft}:{thinking.Length}:{thinking}" + view.NextGoal + view.Action + view.ChatMode + view.SavingMode + Str(row?["folder"]) + Str(row?["goal"]) + TeamViews.GoalStarted(row)
+            + Pending + $":{draft.Length}:{draft}:{thinking.Length}:{thinking}" + view.NextGoal + view.Action + view.ChatMode + view.SavingMode + Str(row?["folder"])
+            + ":" + (latestAsk == null ? "G:" + SigPart(recordedGoal) : messageGoal is { } mg ? "M:" + SigPart(mg) : "N")
             + TeamRead + string.Join(",", TeamViews.Missing(snapshot!, view.Id, goalReady))
             + (view.Work is { } w ? w.Title + w.Status + w.NextAction + w.Waiting + w.PlainSummary + w.PlainSummaryFrom + "|" + w.CheckOutcomes + "|" + string.Join(",", w.Steps.Select(s => s.ModelId + s.Status)) + w.Results.Count : "")
             + string.Join(",", team.Models.Select(m => m.Id + m.Build + m.Verify + m.Review + m.QuotaLeft))
@@ -335,8 +346,7 @@ public sealed partial class MainWindow
             : default;
         thread.Children.Clear();
 
-        var asked = items.OfType<AskItem>().Any();
-        if (!asked)
+        if (latestAsk == null)
         {
             if (team.LeadId == null && TeamRead) thread.Children.Add(WelcomeCard());
             thread.Children.Add(StartCard(view, row, goalReady));
@@ -345,7 +355,6 @@ public sealed partial class MainWindow
         var finished = view.Work is { Status: "COMPLETE" } done ? done : null;
         var finishedAt = finished != null && DateTimeOffset.TryParse(finished.CompletedAt, out var at) ? at : DateTimeOffset.MaxValue;
         var placed = false;
-        var latestAsk = items.OfType<AskItem>().OrderBy(ask => ask.At).LastOrDefault();
         foreach (var item in items)
         {
             if (finished != null && !placed && item.At > finishedAt) { thread.Children.Add(WorkCard(view.Id, finished, team, card, view.SavingMode, checking: view.Action == CrewAction.StopTheCrew)); placed = true; }
@@ -368,15 +377,11 @@ public sealed partial class MainWindow
                 new TextBlock { Text = view.NextGoal, FontSize = 14, FontWeight = FontWeight.Bold, Foreground = Palette.Text, TextWrapping = TextWrapping.Wrap },
                 new TextBlock { Text = Strings.T("Not right yet? Keep talking with the lead."), FontSize = 14, Foreground = Palette.Muted } } }));
         // The user wrote exactly what to do, and the lead suggested no goal: the message itself can be the goal.
-        if (Pending == null && view.NextGoal == null && view.Action == CrewAction.LetTheCrewDoIt
-            && !TeamViews.GoalReady(row, null)
-            && items.OfType<AskItem>().OrderBy(ask => ask.At).LastOrDefault() is { Question.Length: > 0 } mine && mine.Question.Trim() != Str(row?["goal"]).Trim()
-            // A message written before the last work started was already acted on: it is not offered again.
-            && !(view.Work is { } last && DateTimeOffset.TryParse(last.StartedAt, out var started) && mine.At <= started))
+        if (messageGoal != null)
         {
             var use = Look.Button(Strings.T("Use my message as the goal"), "check", Look.Kind.Small);
             use.HorizontalAlignment = HorizontalAlignment.Left;
-            use.Click += async (_, _) => await DoAsync(() => api!.SaveGoalAsync(view.Id, mine.Question.Trim()), Strings.T("Goal saved. Press Let the crew do it to start."));
+            use.Click += async (_, _) => await DoAsync(() => api!.SaveGoalAsync(view.Id, messageGoal), Strings.T("Goal saved. Press Let the crew do it to start."));
             thread.Children.Add(Hint("alert", new StackPanel { Spacing = 8, Children = {
                 new TextBlock { Text = Strings.T("No goal suggested yet. Keep talking with the lead, or give the crew exactly what you wrote."), FontSize = 14, Foreground = Palette.Muted, TextWrapping = TextWrapping.Wrap }, use } }));
         }
