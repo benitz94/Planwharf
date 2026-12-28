@@ -133,6 +133,33 @@ public class CheckOutcomesTests
         Assert.Equal(unmet, CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate(entries)));
     }
 
+    const string Licences = "python3 - <<'PY'\nfrom pathlib import Path\nnote = Path('docs/Tev1.md').read_bytes()\nassert note.count(b'approval') == 1\nassert b'MIT' in note\nPY";
+
+    // Owner, 28 December 2026: 253 tests passed, and a check of licence texts typed on the spot stopped the work.
+    [Theory]
+    [InlineData(Licences, "verified", false)]
+    [InlineData(Licences, "own run", false)]
+    [InlineData(Licences, "corrected", false)]
+    [InlineData("/bin/bash -lc \"python3 - <<'PY'\nassert 1 == 2\nPY\"", "verified", false)]
+    // Nothing settled it, another script passed, or it is more than one typed script.
+    [InlineData(Licences, "nothing", true)]
+    [InlineData(Licences, "another script", true)]
+    [InlineData(Licences + "\nnpm test", "verified", true)]
+    [InlineData(Licences + "\nnpm test\nPY", "verified", true)]
+    [InlineData("python3 - <<'PY'\nimport subprocess\nsubprocess.run(['npm', 'test'], check=True)\nPY", "verified", true)]
+    public void A_script_typed_below_the_command_is_no_test_of_the_project(string command, string then, bool unmet)
+    {
+        JsonObject Ran(string text, string attempt, int exit) => new() { ["command"] = text, ["attemptId"] = attempt, ["provenance"] = "observed", ["exitCode"] = exit, ["output"] = exit == 0 ? "done" : "AssertionError" };
+        var entries = new List<JsonObject> { Ran(command, "attempt-1", 1) };
+        var last = Ran("npm test", "attempt-2", 0);
+        if (then == "verified") last[CheckOutcomes.Verification] = true;
+        if (then == "own run") last[CheckOutcomes.OwnRun] = true;
+        if (then == "corrected") entries.Add(Ran(Licences.Replace("== 1", "== 2"), "attempt-1", 0));
+        if (then == "another script") entries.Add(Ran("python3 - <<'PY'\nprint('a line')\nprint('one more')\nprint('the last')\nPY", "attempt-1", 0));
+        entries.Add(last);
+        Assert.Equal(unmet, CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate(entries)));
+    }
+
     // Owner's attempt-362, 25 December 2026: the verifier listed what was not its job, after every suite had passed.
     [Theory]
     [InlineData("Windows/macOS CI, Native AOT publish, manual desktop inspection, and job 80b parts 2/3", "Not run in this Linux Part 1 verification subtask; left for the owner, GitHub Actions CI, and Job 80b Parts 2 and 3.", false)]

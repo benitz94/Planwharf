@@ -204,8 +204,14 @@ public static class CheckOutcomes
             // Two workers mistyped their own "python3 -c …" on a document, wrote it again and passed; the final check then
             // passed too, and the first tries still stopped finished work (owner's attempts 335 and 344, 24 December 2026).
             // A failed test, build or program of the project still does.
-            var typedBefore = group.Last().Index < verified && Text(command["provenance"]) == Observed &&
-                Text(command["outcome"]) is Failed or DidNotRun && CommandProof.OnlyTyped(Text(command["command"]));
+            // The same when Planwharf's own run of the tests passed afterwards, or when the worker corrected its script and it
+            // passed: a check of licence texts, typed with "python3 - <<'PY'", stopped work with 253 tests passed (owner,
+            // 28 December 2026).
+            var typedBefore = Text(command["provenance"]) == Observed &&
+                Text(command["outcome"]) is Failed or DidNotRun && CommandProof.OnlyTyped(Text(command["command"])) &&
+                (group.Last().Index < Math.Max(verified, ownRun) || entries.Skip(group.Last().Index + 1).Any(entry => IsObservedPass(entry) &&
+                    !string.IsNullOrWhiteSpace(Text(entry["attemptId"])) && Text(entry["attemptId"]) == Text(command["attemptId"]) &&
+                    CommandProof.TypedAgain(Text(entry["command"]), Text(command["command"]))));
             // Planwharf ran the project's tests itself afterwards and they passed: how a worker worded its report no longer
             // stops finished work. A check seen to fail, or that the worker says failed or did not run, still does.
             if (group.Last().Index < ownRun && !IsObservedPass(command) && OnlyWords(command))

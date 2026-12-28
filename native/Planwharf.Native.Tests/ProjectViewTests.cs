@@ -288,6 +288,13 @@ public class ProjectViewTests
     }
 
     [Fact]
+    public void A_failed_script_of_many_lines_is_named_by_its_first_line()
+    {
+        var row = new JsonObject { ["checkOutcomes"] = CheckOutcomes.Aggregate([Evidence("python3 - <<'PY'\nimport json\nassert False\nPY", exitCode: 1)]) };
+        Assert.Equal("python3 - <<'PY' …", ProjectViews.ResolveCheckOutcomes(row).UnresolvedDetail);
+    }
+
+    [Fact]
     public void Resolve_check_outcomes_distinguishes_failed_timed_out_reported_only_unknown_zero_runtime_skipped_and_passed()
     {
         var failed = ProjectViews.ResolveCheckOutcomes(new JsonObject { ["checkOutcomes"] = BuildCheckOutcomes("failed") });

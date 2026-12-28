@@ -254,6 +254,33 @@ public class InvocationsTests
         finally { Gone(dir); }
     }
 
+    // Owner, 28 December 2026: a step that ended while Planwharf was closed read as 16.8 hours of work.
+    [Theory]
+    [InlineData(true, 5)]
+    [InlineData(false, 7)]
+    public void A_step_that_ended_while_Planwharf_was_closed_counts_only_until_it_ended(bool exitFile, int minutes)
+    {
+        var dir = Temp("closed");
+        try
+        {
+            var start = DateTimeOffset.Parse("2026-12-27T20:00:00.000Z", CultureInfo.InvariantCulture);
+            var clock = start;
+            var ledger = Invocations.CreateInvocationLedger(dir, () => Iso(clock.ToUnixTimeMilliseconds()));
+            var exit = Path.Combine(dir, "results", "a.exit.json");
+            var log = Path.Combine(dir, "logs", "a.log");
+            Directory.CreateDirectory(Path.GetDirectoryName(exit)!);
+            Directory.CreateDirectory(Path.GetDirectoryName(log)!);
+            var id = Worker(ledger, "a", 5, null, exit);
+            if (exitFile) { File.WriteAllText(exit, "{\"exitCode\":0}"); File.SetLastWriteTimeUtc(exit, start.AddMinutes(5).UtcDateTime); }
+            File.WriteAllText(log, "last line");
+            File.SetLastWriteTimeUtc(log, start.AddMinutes(7).UtcDateTime);
+            clock = start.AddHours(16.8);
+            ledger.Reconcile(null, _ => false);
+            Assert.Equal(minutes * 60000, Num(ById(ledger.View("p"), id)["durationMs"]));
+        }
+        finally { Gone(dir); }
+    }
+
     [Fact]
     public void Reconcile_prefers_the_snapshot_and_reads_optional_usage()
     {

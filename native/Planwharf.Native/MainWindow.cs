@@ -560,8 +560,11 @@ public sealed partial class MainWindow : Window
         var stopped = !done && IsStopped(work);
         var proposal = work.Status == "READY_FOR_APPROVAL";
         var live = Strings.T("Crew at work") + " \u00b7 " + SavingModes.Label(savingMode) + (card.Since.Length > 0 ? " \u00b7 " + card.Since : "");
-        var heading = done ? Strings.T("Work finished") : stopped ? Strings.T("Work stopped") : proposal ? Strings.T("The lead proposes this work") : live;
-        var (icon, tone, soft) = done ? ("check", Palette.Good, Palette.GoodSoft) : stopped ? ("alert", Palette.Warn, Palette.WarnSoft) : proposal ? ("lead", Palette.Lead, Palette.LeadSoft) : ("rocket", Palette.Accent, Palette.AccentSoft);
+        // One state only: the card read "Work finished" in green over "Tests failed" in red (owner, 28 December 2026).
+        var unmet = done && ((work.CheckOutcomes ?? ProjectViews.ResolveCheckOutcomes(work.Row)).State is CheckOutcomes.Failed or CheckOutcomes.TimedOut
+            || WorkDetails.OpenProblems((work.Row?["results"] as JsonArray ?? []).OfType<JsonObject>()).Count > 0);
+        var heading = unmet ? Strings.T("Work done, but a check did not pass") : done ? Strings.T("Work finished") : stopped ? Strings.T("Work stopped") : proposal ? Strings.T("The lead proposes this work") : live;
+        var (icon, tone, soft) = unmet ? ("alert", Palette.Warn, Palette.WarnSoft) : done ? ("check", Palette.Good, Palette.GoodSoft) : stopped ? ("alert", Palette.Warn, Palette.WarnSoft) : proposal ? ("lead", Palette.Lead, Palette.LeadSoft) : ("rocket", Palette.Accent, Palette.AccentSoft);
         var panel = Look.Section(icon, tone, soft, heading);
         // The thread already contributes its spacing to the gap between card edges.
         panel.Margin = new Thickness(0, 0, 0, (panel.IsCard ? Look.SectionGap : Look.PlainSectionGap) - thread.Spacing);
@@ -740,7 +743,7 @@ public sealed partial class MainWindow : Window
             else if (card.Summary.Count > 0) details.Children.Add(List(Strings.T("Summary"), card.Summary));
 
             var changed = card.Repo is { Git: true } r ? Strings.Format("{0} files not yet committed", r.Uncommitted) : card.Repo == null ? Strings.T("Counting changed files\u2026") : Strings.T("Changed files: unknown");
-            details.Children.Add(Line(string.Join("   ·   ", new[] { Strings.Format("{0}/{1} steps done", work.Done, work.Total), card.Took, changed }.Where(part => part.Length > 0)), Palette.Muted, 14));
+            details.Children.Add(Line(string.Join("   ·   ", new[] { Strings.Format("{0}/{1} steps done", work.Done, work.Total), card.Took.Length > 0 ? Strings.Format("{0} from start to end, pauses included", card.Took) : "", changed }.Where(part => part.Length > 0)), Palette.Muted, 14));
 
             var seeFiles = Look.Button(Strings.T("See changed files"), "file", Look.Kind.Small);
             seeFiles.Click += (_, _) => OpenSide("files");
