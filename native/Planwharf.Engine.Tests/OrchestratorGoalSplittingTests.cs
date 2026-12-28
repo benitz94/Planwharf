@@ -1856,6 +1856,52 @@ public sealed class OrchestratorGoalSplittingTests
         finally { release.TrySetResult(); Orchestrator.AutonomySlowMs = before; }
     }
 
+    // 28 and 29 December 2026: the monitor starts both ticks together. The one of the split parts was always at the owner's
+    // project first, and the automatic work skipped its turn every time without a word: Let the crew do it did nothing.
+    [Fact]
+    public async Task Automatic_work_waits_for_the_tick_of_the_split_parts_instead_of_skipping_its_turn()
+    {
+        using var f = new Fixture(canSplit: true);
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var answer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        f.RunCommand = async (_, _, _) =>
+        {
+            asked.TrySetResult();
+            await answer.Task;
+            return new JsonObject { ["exitCode"] = 0, ["stdout"] = "[]", ["stderr"] = "" };
+        };
+        f.Root = f.Open();
+        await SplitByApprovalAsync(f);
+        await BuildPartAsync(f);
+        await f.EnableAutonomyAsync();
+
+        var parts = f.Root.GoalSplitTickAsync();
+        await asked.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        var automatic = f.Root.AutonomyTickAsync();
+        answer.SetResult();
+        await parts;
+        await automatic;
+
+        Assert.StartsWith("next step: ", f.Root.AutonomyDiary.GetValueOrDefault("a:step", "(skipped)"));
+        Assert.Equal("GOAL_PART_BUILT", Text(f.Root.Store["autonomy"]!["a"]!["stopReason"]));
+    }
+
+    [Fact]
+    public async Task Automatic_work_turned_off_while_it_waits_does_not_start()
+    {
+        using var f = new Fixture(canSplit: true);
+        await SplitByApprovalAsync(f);
+        await f.EnableAutonomyAsync();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var other = f.Root.WithProjectGateAsync("a", () => release.Task);
+        var automatic = f.Root.AutonomyTickAsync();
+        f.Root.Store["autonomy"]!["a"] = new JsonObject { ["enabled"] = false };
+        release.SetResult();
+        await other;
+        await automatic;
+        Assert.False(f.Root.AutonomyDiary.ContainsKey("a:step"));
+    }
+
     [Fact]
     public async Task Autonomy_waiting_for_merge_continues_from_its_own_tick()
     {

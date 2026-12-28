@@ -456,6 +456,7 @@ public sealed partial class Orchestrator
     // a restart or a failure between stages resumes the same split and never splits or launches twice.
 
     const int GoalSplitVersion = 1;
+    int _goalSplitTicking;
     readonly ConcurrentDictionary<string, byte> _goalSplitBusy = new(StringComparer.Ordinal);
 
     PlanFile GoalSplitPlanFile() => _options.WorkPlan ?? new PlanFile(null);
@@ -830,11 +831,16 @@ public sealed partial class Orchestrator
 
     public async Task<OrchestratorStateSnapshot> GoalSplitTickAsync(CancellationToken cancellationToken = default)
     {
-        if (!IsShuttingDown)
+        // One at a time: the monitor starts one at every tick, and slow ones queued up in front of the other work.
+        if (!IsShuttingDown && Interlocked.Exchange(ref _goalSplitTicking, 1) == 0)
         {
-            var plan = await _options.ReadPlan!(cancellationToken).ConfigureAwait(false);
-            foreach (var project in plan.Projects ?? [])
-                await GoalSplitContinueProjectAsync(project.Id, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                var plan = await _options.ReadPlan!(cancellationToken).ConfigureAwait(false);
+                foreach (var project in plan.Projects ?? [])
+                    await GoalSplitContinueProjectAsync(project.Id, cancellationToken).ConfigureAwait(false);
+            }
+            finally { Volatile.Write(ref _goalSplitTicking, 0); }
         }
         return await SnapshotAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
     }

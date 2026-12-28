@@ -149,15 +149,32 @@ public sealed partial class Orchestrator
     // ==================== runAutonomyStep ====================
 
     Task AutonomyRunStepAsync(string projectId, JsonObject row, JsonObject snapshotData, CancellationToken cancellationToken)
-        => _goalSizeBusy.ContainsKey(projectId) || _goalSplitBusy.ContainsKey(projectId)
-            || _wholeGoalBusy.ContainsKey(projectId)
-            ? Task.CompletedTask
-            : WithProjectGateAsync(projectId, () => AutonomyRunStepCoreAsync(projectId, row, snapshotData, cancellationToken), cancellationToken);
+    {
+        if (_goalSizeBusy.ContainsKey(projectId) || _wholeGoalBusy.ContainsKey(projectId))
+        {
+            AutonomyTell(projectId, "step", "not now: the size or the whole goal of this project is being decided");
+            return Task.CompletedTask;
+        }
+        // The monitor starts this and the tick of the split parts together. That one was always first at a project with a
+        // finished part, and the step skipped its turn each time: Let the crew do it did nothing (owner, 28 December 2026).
+        // It waits now, and then looks at the project as that tick left it.
+        var waits = _goalSplitBusy.ContainsKey(projectId);
+        return WithProjectGateAsync(projectId, async () =>
+        {
+            if (waits)
+            {
+                snapshotData = AutonomySnapshotJson(await _options.ReadPlan!(cancellationToken).ConfigureAwait(false));
+                if ((snapshotData["projects"] as JsonArray ?? []).OfType<JsonObject>().FirstOrDefault(p => Text(p["id"]) == projectId) is not { } fresh) return;
+                row = fresh;
+            }
+            await AutonomyRunStepCoreAsync(projectId, row, snapshotData, cancellationToken).ConfigureAwait(false);
+        }, cancellationToken);
+    }
 
     async Task AutonomyRunStepCoreAsync(string projectId, JsonObject row, JsonObject snapshotData, CancellationToken cancellationToken)
     {
         var settings = (Store["autonomy"] as JsonObject)?[projectId] as JsonObject;
-        if (settings is null) return;
+        if (settings is null || !Truthy(settings["enabled"])) return;
         _autonomyAt[projectId] = "looking at the split parts";
         var supervisorEntry = (snapshotData["supervisor"]?["projects"] as JsonArray)?.OfType<JsonObject>()
             .FirstOrDefault(e => Text(e["projectId"]) == projectId);
