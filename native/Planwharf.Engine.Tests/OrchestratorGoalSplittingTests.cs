@@ -1792,6 +1792,43 @@ public sealed class OrchestratorGoalSplittingTests
         Assert.Equal(["app/card.cs"], ((JsonArray)subs[0]["scope"]!).Select(Text));
     }
 
+    // Owner's job 80c, 28 December 2026: part 1 ended with its files not committed, so the chain paused. The owner then
+    // committed, pushed and merged it, and part 2 never started.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_part_committed_after_it_finished_goes_on_once_merged(bool restart)
+    {
+        using var f = new Fixture(canSplit: true);
+        await SplitByApprovalAsync(f);
+        var settings = await f.EnableAutonomyAsync();
+        f.Git.Dirty = "?? src/new.cs";
+        for (var i = 0; i < 2; i++)
+        {
+            foreach (var worker in f.Spawned.Where(w => !f.Finished.Contains(f.Spawned.IndexOf(w) + 4001)).ToList()) f.Complete(worker);
+            await f.Root.TickAsync("a");
+        }
+        await f.Root.AutonomyTickAsync();
+        Assert.Equal("GOAL_PART_NOT_BUILT", Text(settings["stopReason"]));
+        await f.Root.GoalSplitTickAsync();
+        Assert.Equal("proposed", Text(f.Split()?["stage"]));
+        Assert.True(f.Split()!["chainPaused"]!.GetValue<bool>());
+
+        f.Git.Dirty = "";
+        f.Git.Head = "ccccccc3333333333333333333333333333333cc";
+        if (restart) { f.Root.Persist(); f.Root = f.Open(); }
+        await f.Root.GoalSplitTickAsync();
+        Assert.Equal("built", Text(f.Split()?["stage"]));
+        Assert.Single(f.Prepared);
+
+        f.Git.PrState = "MERGED";
+        await f.Root.GoalSplitTickAsync();
+        await f.Root.AutonomyTickAsync();
+        await f.Root.TickAsync("a");
+        Assert.Equal(2, f.Prepared.Count);
+        Assert.Equal("RUNNING", f.Status(Text(f.Split()?["replacementMegaTaskId"])));
+    }
+
     [Fact]
     public async Task Autonomy_waiting_for_merge_continues_from_its_own_tick()
     {
