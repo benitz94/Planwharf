@@ -1709,7 +1709,7 @@ public static class Runner
         Process child;
         try
         {
-            child = processRunner != null ? processRunner(psi) : Process.Start(psi)!;
+            child = processRunner != null ? processRunner(psi) : Process.Start(CrewMemory.Limit(psi))!;
         }
         catch (Exception ex)
         {
@@ -2161,7 +2161,7 @@ public static class Runner
         Process child;
         try
         {
-            child = processRunner != null ? processRunner(psi) : Process.Start(psi)!;
+            child = processRunner != null ? processRunner(psi) : Process.Start(CrewMemory.Limit(psi))!;
         }
         catch (Exception ex)
         {

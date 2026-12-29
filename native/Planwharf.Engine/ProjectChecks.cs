@@ -437,6 +437,7 @@ public static class ProjectChecks
         process.EnableRaisingEvents = true;
         try
         {
+            CrewMemory.Limit(process.StartInfo);
             if (!process.Start()) throw Error("spawn failed");
         }
         catch (Exception error) when (error is Win32Exception or IOException or InvalidOperationException)
