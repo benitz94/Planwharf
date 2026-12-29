@@ -47,7 +47,7 @@ public sealed partial class Orchestrator
     }
 
     // autonomyActive: settings.enabled && settings.sessionId === sessionId && store.mode === 'auto'
-    bool AutonomyActive(string projectId)
+    public bool AutonomyActive(string projectId)
     {
         var settings = (Store["autonomy"] as JsonObject)?[projectId] as JsonObject;
         return Truthy(settings?["enabled"]) && Text(settings?["sessionId"]) == _sessionId

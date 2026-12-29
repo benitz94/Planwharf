@@ -433,7 +433,11 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
         var roster = Orchestrator.Roster();
         var lead = Orchestrator.LeadModel();
         var team = new Lazy<IReadOnlyList<JsonObject>>(() => Orchestrator.RosterRows());
-        return PhoneSnapshot(snap, Orchestrator.Store, roster, id => Orchestrator.ProjectLeadLabel(id, lead, () => team.Value));
+        var json = PhoneSnapshot(snap, Orchestrator.Store, roster, id => Orchestrator.ProjectLeadLabel(id, lead, () => team.Value));
+        // A setting left on by an earlier run of the app does nothing: only the orchestrator knows if it is this one's.
+        foreach (var row in (json?["projects"] as JsonArray ?? []).OfType<JsonObject>())
+            if (row["autonomy"] is JsonObject autonomy) autonomy["active"] = Orchestrator.AutonomyActive(Text(row["id"]));
+        return json;
     }
 
     // The snapshot the phone reads. Each sub-task goes as it is stored, as the screens get it, because the phone's
@@ -466,6 +470,9 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
                 {
                     if (storedRow["goalSize"] is JsonObject goalSize && Text(goalSize["verdict"]) == GoalSplitting.TooBig)
                         row["goalSize"] = goalSize.DeepClone();
+                    // The typed record keeps only the path; the phone needs the reason to tell a snag from a stop.
+                    if (storedRow["checkpoint"] is JsonObject checkpoint)
+                        row["checkpoint"] = new JsonObject { ["reason"] = checkpoint["reason"]?.DeepClone() };
                     if (storedRow["goalSplit"] is JsonObject goalSplit)
                         row["goalSplit"] = goalSplit.DeepClone();
                 }

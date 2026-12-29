@@ -1699,7 +1699,8 @@ public sealed class EngineRoutesTests
                 ["split"] = new JsonObject
                 {
                     ["goalSize"] = new JsonObject { ["verdict"] = "too-big", ["goalId"] = "g-1" },
-                    ["goalSplit"] = new JsonObject { ["stage"] = "built", ["chainAlert"] = new JsonObject { ["key"] = "k1", ["text"] = "msg", ["done"] = false } }
+                    ["goalSplit"] = new JsonObject { ["stage"] = "built", ["chainAlert"] = new JsonObject { ["key"] = "k1", ["text"] = "msg", ["done"] = false } },
+                    ["checkpoint"] = new JsonObject { ["id"] = "CP-1", ["reason"] = "blocked worker" }
                 },
                 ["fits"] = new JsonObject
                 {
@@ -1712,6 +1713,7 @@ public sealed class EngineRoutesTests
         var rows = withStore["projects"]!.AsArray().OfType<JsonObject>().ToList();
         Assert.Equal("too-big", rows[0]["goalSize"]!["verdict"]!.GetValue<string>());
         Assert.Equal("msg", rows[0]["goalSplit"]!["chainAlert"]!["text"]!.GetValue<string>());
+        Assert.Equal("blocked worker", rows[0]["checkpoint"]!["reason"]!.GetValue<string>());
         Assert.False(rows[1].ContainsKey("goalSize"));
         Assert.False(rows[1].ContainsKey("goalSplit"));
         Assert.False(rows[2].ContainsKey("goalSize"));

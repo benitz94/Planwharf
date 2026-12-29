@@ -65,6 +65,23 @@ public static class Phone
             return reason switch { "GOAL_REACHED" => "done", "CHECKS_UNMET" => "checks_unmet", _ => null };
         return statusAlert;
     }
+    // Planwharf goes on by itself: autonomy is on and has not given a reason to stop.
+    static bool AutonomyGoesOn(JsonNode? project) => project?["autonomy"] is JsonObject autonomy
+        && B(autonomy.ContainsKey("active") ? autonomy["active"] : autonomy["enabled"])
+        && S(autonomy["stopReason"]) == "" && !B(project["goalSplit"]?["chainPaused"]);
+    // A step failed or stopped, but Planwharf is already working on a way to go on. "Stopped" at that moment frightened
+    // the owner, and the crew then went on by itself (29 December 2026). A pause the owner asked for is a real stop.
+    public static bool FixingSnag(JsonNode? project) => AutonomyGoesOn(project) && (S(project!["status"]) == "failed"
+        || S(project["status"]) == "checkpointed" && Autonomy.WorkEnded(S(project["checkpoint"]?["reason"])));
+    // After a snag: null while Planwharf still tries, otherwise what the owner must know.
+    public static string? SnagEnded(JsonNode? project)
+    {
+        if (FixingSnag(project) || AutonomyGoesOn(project) && S(project!["status"]) is not ("checkpointed" or "failed")) return null;
+        return S(project?["autonomy"]?["stopReason"]) switch
+        {
+            "GOAL_REACHED" => "done", "CHECKS_UNMET" => "checks_unmet", _ => S(project?["status"]) == "failed" ? "failed" : "stopped"
+        };
+    }
     public static JsonObject? RunningStep(JsonNode? project, string? trackedSubTaskId = null)
     {
         var live = Items(project?["dispatch"]).Where(p => S(p["recordedSubTaskStatus"]) == "RUNNING" || B(p["alive"])).ToList();
@@ -114,7 +131,7 @@ public static class Phone
             var name = SanitizeText(S(p["name"] ?? p["id"])); name = name[..Math.Min(name.Length, 24)];
             var status = S(p["status"]);
             if (status == "watching") rows.Add((JsonNode)new JsonArray(InlineButton((it ? "⏹ Ferma " : "⏹ Stop ") + name, "stop:" + id)));
-            else if (status is "checkpointed" or "failed") rows.Add((JsonNode)new JsonArray(InlineButton((it ? "▶️ Riprendi " : "▶️ Resume ") + name, "resume:" + id)));
+            else if (status is "checkpointed" or "failed" && !FixingSnag(p)) rows.Add((JsonNode)new JsonArray(InlineButton((it ? "▶️ Riprendi " : "▶️ Resume ") + name, "resume:" + id)));
         }
         rows.Add((JsonNode)new JsonArray(InlineButton(it ? "🔄 Aggiorna" : "🔄 Refresh", "status")));
         return new() { ["inline_keyboard"] = rows };
@@ -125,7 +142,7 @@ public static class Phone
         var m = R(S(mode).Trim().ToLowerInvariant().Replace('_', '-'), @"\s+", " ");
         return m switch { "safe" or "sicura" or "sicuro" => lang == "it" ? "Sicura" : "Safe", "ultra-safe" or "ultra safe" or "ultrasafe" or "ultra sicura" or "ultra sicuro" => lang == "it" ? "Ultra sicura" : "Ultra safe", _ => lang == "it" ? "Normale" : "Normal" };
     }
-    internal static readonly HashSet<string> AlertTypes = ["done", "verified", "checks_unmet", "failed", "needs_owner", "stopped", "started", "resumed", "blocked", "verify", "handover", "switched", "lead", "restarted", "updated"];
+    internal static readonly HashSet<string> AlertTypes = ["done", "verified", "checks_unmet", "failed", "needs_owner", "stopped", "snag", "started", "resumed", "blocked", "verify", "handover", "switched", "lead", "restarted", "updated"];
     public static string FormatAlertMessage(JsonObject input)
     {
         var lang = PhoneVoice.LanguageOrDefault(S(input["language"])); var it = lang == "it"; var type = S(input["type"]);
@@ -179,6 +196,10 @@ public static class Phone
       "stopped": [
         "⚓ The crew has dropped anchor.",
         "🦜 Say /resume when you want to sail again."
+      ],
+      "snag": [
+        "🔧 A small leak in the hull: the crew is patching it.",
+        "🦜 Nothing to do for now, Captain. I'll tell you if we really stop."
       ],
       "blocked": [
         "🪨 Stuck on the rocks!",
@@ -249,6 +270,10 @@ public static class Phone
       "stopped": [
         "⚓ La ciurma ha gettato l'ancora.",
         "🦜 Scrivi /resume quando vuoi ripartire."
+      ],
+      "snag": [
+        "🔧 Una piccola falla nello scafo: la ciurma ci mette una pezza.",
+        "🦜 Per ora non devi fare niente, Capitano. Se ci fermiamo davvero te lo dico."
       ],
       "blocked": [
         "🪨 Incagliati sugli scogli!",
@@ -330,8 +355,8 @@ public static class Phone
         foreach (var p in all)
         {
             var status = S(p["status"]);
-            var state = status switch { "watching" => "Working", "complete" => "Done", "failed" => "Failed", "checkpointed" => "Stopped", "waiting_on_you" => "Waiting on you", "blocked_no_worker" or "blocked_no_folder" => "Blocked (no usage)", "idle" or "" => "Idle", _ => SanitizeText(status) };
-            var icon = state switch { "Working" => "🟢", "Done" => "✅", "Failed" => "❌", "Stopped" => "⏹", "Waiting on you" => "🔔", "Blocked (no usage)" => "⚠️", "Idle" => "⚪", _ => "•" };
+            var state = FixingSnag(p) ? "Fixing a snag" : status switch { "watching" => "Working", "complete" => "Done", "failed" => "Failed", "checkpointed" => "Stopped", "waiting_on_you" => "Waiting on you", "blocked_no_worker" or "blocked_no_folder" => "Blocked (no usage)", "idle" or "" => "Idle", _ => SanitizeText(status) };
+            var icon = state switch { "Working" => "🟢", "Fixing a snag" => "🔧", "Done" => "✅", "Failed" => "❌", "Stopped" => "⏹", "Waiting on you" => "🔔", "Blocked (no usage)" => "⚠️", "Idle" => "⚪", _ => "•" };
             var details = status == "watching" && p["timeLeft"]?["minutes"] is { } minutes ? it ? $" · circa {EscapeHtml(S(minutes))}m rimasti" : $" · ~{EscapeHtml(S(minutes))}m left" : "";
             var mode = S(p["chatMode"]) == "talk" ? it ? "Chat" : "Talk" : it ? "Piano" : "Plan";
             var item = $"<b>{EscapeHtml(SanitizeText(S(p["name"] ?? p["id"] ?? JsonValue.Create("Project"))))}</b>\n{icon} <b>{(it ? "Stato" : "Status")}:</b> {EscapeHtml(PhoneVoice.StateLabel(lang, state))}{details}\n<b>{(it ? "Modalità" : "Mode")}:</b> {mode}\n<b>{(it ? "Risparmio" : "Saving")}:</b> {Saving(p["savingMode"], lang)}";
@@ -769,6 +794,9 @@ public sealed class PhoneNotifier
     private readonly Dictionary<string, string> _projectStates = new(StringComparer.Ordinal);
     private readonly Dictionary<string, JsonObject?> _stepStates = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _stopReasons = new(StringComparer.Ordinal);
+    // The projects whose snag was told, and since when: the end of it must be told too.
+    private readonly Dictionary<string, long> _snags = new(StringComparer.Ordinal);
+    private const long SnagTooLongMs = 60 * 60 * 1000;
     private readonly Dictionary<string, Dictionary<string, string>> _crewBefore = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (string Key, string Text)> _splitAlerts = new(StringComparer.Ordinal);
     private readonly Func<string, string, string, Task<string?>>? _askCrew;
@@ -927,7 +955,7 @@ public sealed class PhoneNotifier
             {
                 var safeTitle = $"Planwharf: {Phone.SanitizeText(projectName)}";
                 var priority = type == "failed" ? "high" : type == "needs_owner" ? "urgent" : "default";
-                var tags = type == "failed" ? new[] { "warning" } : type == "needs_owner" ? new[] { "bell" } : new[] { "white_check_mark" };
+                var tags = type == "failed" ? new[] { "warning" } : type == "needs_owner" ? new[] { "bell" } : type == "snag" ? new[] { "wrench" } : new[] { "white_check_mark" };
                 var alertObj = new JsonObject
                 {
                     ["type"] = type,
@@ -1069,9 +1097,38 @@ public sealed class PhoneNotifier
             if (prev == null)
             {
                 RememberStep(id, Phone.RunningStep(p));
+                if (Phone.FixingSnag(p)) _snags[id] = _clock();
                 if (!string.IsNullOrEmpty(splitKey))
                     _splitAlerts[id] = (splitKey, splitText);
                 continue; // First observation establishes baseline
+            }
+
+            var statusAlert = Phone.AlertForStatus(prev, curr);
+            var snagTooLong = false;
+            if (_snags.TryGetValue(id, out var snagSince))
+            {
+                if (curr is "watching" or "complete")
+                {
+                    _snags.Remove(id);
+                    if (statusAlert == "started") statusAlert = "resumed";
+                }
+                else if (Phone.SnagEnded(p) is { } ended)
+                {
+                    _snags.Remove(id);
+                    statusAlert = ended;
+                }
+                else if (_clock() - snagSince >= SnagTooLongMs)
+                {
+                    _snags.Remove(id);
+                    snagTooLong = true;
+                    statusAlert = "stopped";
+                }
+                else if (statusAlert is "stopped" or "failed") statusAlert = null;
+            }
+            else if (statusAlert is "stopped" or "failed" && Phone.FixingSnag(p))
+            {
+                _snags[id] = _clock();
+                statusAlert = "snag";
             }
 
             _stepStates.TryGetValue(id, out var prevStep);
@@ -1110,7 +1167,7 @@ public sealed class PhoneNotifier
             }
 
             var leadChanged = crew != null && Phone.B(crew["leadFrom"]);
-            var alertType = Phone.FinalCheckAlert(Phone.AlertForStatus(prev, curr), curr, autonomy, hadReason ? prevReason : stopReason)
+            var alertType = Phone.FinalCheckAlert(statusAlert, curr, autonomy, hadReason ? prevReason : stopReason)
                 ?? (curr == "watching" ? Phone.AlertForStep(prevStep, step) : null)
                 ?? (leadChanged ? "lead" : null);
 
@@ -1138,7 +1195,8 @@ public sealed class PhoneNotifier
             else if (snapshot["decisionsInbox"]?["open"] is JsonArray inboxDecs)
                 firstDec = inboxDecs.FirstOrDefault(d => Phone.S(d?["projectId"]) == id);
 
-            var detail = alertType == "restarted" ? "The same step started again."
+            var detail = snagTooLong ? PhoneVoice.PlainAlert(PhoneVoice.LanguageOrDefault(Phone.S(Phone.LoadPhoneSettings(_storeDir, _random)["language"])), "snag_too_long")
+                : alertType == "restarted" ? "The same step started again."
                 : alertType == "done" && stopReason == "GOAL_REACHED" ? PhoneVoice.PlainAlert(PhoneVoice.LanguageOrDefault(Phone.S(Phone.LoadPhoneSettings(_storeDir, _random)["language"])), "final_check_passed")
                 : (alertType == "needs_owner" && Phone.B(firstDec?["text"]) ? Phone.S(firstDec?["text"]) : "");
 

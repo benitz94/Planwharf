@@ -1017,6 +1017,94 @@ public sealed class PhoneTests
         Assert.Empty(sent);
     }
 
+    // Owner, 29 December 2026: the bot said "Stopped" at each blocked step, and the crew then went on by itself.
+    [Theory]
+    [InlineData("checkpointed", "blocked worker", true, "Snag: fixing it 🔧")]
+    [InlineData("failed", "worker failure", true, "Snag: fixing it 🔧")]
+    [InlineData("checkpointed", "stop", true, "Stopped ⏹")]
+    [InlineData("checkpointed", "blocked worker", false, "Stopped ⏹")]
+    public async Task Stopped_is_said_only_when_Planwharf_gave_up(string status, string checkpoint, bool active, string label)
+    {
+        using var store = new TempStore();
+        Phone.SavePhoneSettings(store.Path, new JsonObject
+        {
+            ["telegram"] = new JsonObject { ["enabled"] = true, ["pairedChatId"] = "owner-chat" }
+        }, newToken: "fake-token");
+        var sent = new List<string>();
+        Task<HttpResponseMessage> FakeHttp(HttpRequestMessage req, CancellationToken ct)
+        {
+            var body = req.Content?.ReadAsStringAsync(ct).GetAwaiter().GetResult() ?? "";
+            if (req.RequestUri!.AbsolutePath.Contains("sendMessage")) sent.Add(JsonNode.Parse(body)!["text"]!.GetValue<string>());
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"ok":true,"result":{}}""", System.Text.Encoding.UTF8, "application/json")
+            });
+        }
+        var project = new JsonObject
+        {
+            ["id"] = "proj-alpha", ["name"] = "Alpha", ["status"] = "watching", ["goal"] = "Build engine",
+            ["autonomy"] = new JsonObject { ["enabled"] = true, ["active"] = active, ["stopReason"] = null }
+        };
+        var now = 1_000_000L;
+        var notifier = Phone.CreatePhoneNotifier(new PhoneNotifierOptions
+        {
+            StoreDir = store.Path, Fetch = FakeHttp, Clock = () => now,
+            GetSnapshot = () => Task.FromResult<JsonObject?>(new JsonObject { ["projects"] = new JsonArray(project.DeepClone()) })
+        });
+        async Task<string[]> Next()
+        {
+            sent.Clear();
+            await notifier.CheckTransitionsAsync();
+            await notifier.CheckTransitionsAsync();
+            return [.. sent];
+        }
+        void Snag()
+        {
+            project["status"] = status;
+            project["checkpoint"] = new JsonObject { ["reason"] = checkpoint };
+            project["autonomy"]!["stopReason"] = null;
+        }
+        Assert.Empty(await Next());
+
+        Snag();
+        Assert.Contains(label, Assert.Single(await Next()));
+        var snag = label.StartsWith("Snag", StringComparison.Ordinal);
+        Assert.Equal(snag, Phone.FormatStatusMessage(new JsonArray(project.DeepClone())).Contains("Fixing a snag"));
+        Assert.Equal(!snag, Phone.StatusKeyboard(new JsonArray(project.DeepClone())).ToJsonString().Contains("resume:proj-alpha"));
+        if (!snag) return;
+
+        // The lead names the rest and the crew goes on.
+        project["status"] = "needs_approval";
+        Assert.Empty(await Next());
+        project["status"] = "watching";
+        Assert.Contains("Resumed ▶️", Assert.Single(await Next()));
+
+        // Planwharf gives up while the status stays the same: now it is a real stop.
+        Snag();
+        Assert.Contains("Snag: fixing it", Assert.Single(await Next()));
+        project["autonomy"]!["stopReason"] = "NO_PROGRESS";
+        Assert.Contains(status == "failed" ? "Failed ❌" : "Stopped ⏹", Assert.Single(await Next()));
+
+        // The lead can also find that the goal was reached all the same.
+        project["status"] = "watching";
+        Assert.Single(await Next());
+        Snag();
+        Assert.Contains("Snag: fixing it", Assert.Single(await Next()));
+        project["autonomy"]!["stopReason"] = "GOAL_REACHED";
+        Assert.Contains("Done ✅", Assert.Single(await Next()));
+
+        // An hour without a new start is told, once.
+        project["status"] = "watching";
+        Assert.Single(await Next());
+        Snag();
+        Assert.Single(await Next());
+        now += 59 * 60 * 1000;
+        Assert.Empty(await Next());
+        now += 60 * 1000;
+        Assert.Contains("has tried for an hour", Assert.Single(await Next()));
+        Assert.Empty(await Next());
+    }
+
     [Fact]
     public async Task Transitions_deduplication_and_lead_change_with_arrow()
     {
