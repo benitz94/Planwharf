@@ -851,6 +851,56 @@ public class PlanFileTests
         return (root, folder);
     }
 
+    // 29 December 2026: a test of Planwharf, run by the crew with its temporary files inside the repository, moved the
+    // owner's folder from the branch of the work to its own.
+    [Fact]
+    public void A_foreign_folder_inside_a_project_never_touches_that_project()
+    {
+        var (root, folder) = WithRemote();
+        try
+        {
+            var file = new PlanFile();
+            var branch = file.Prepare(folder, new("add the rules")).Branch!;
+            Directory.CreateDirectory(Path.Combine(folder, "app"));
+            File.WriteAllText(Path.Combine(folder, "app", "a.txt"), "one");
+            Git(folder, "add", "app");
+            Git(folder, "commit", "-qm", "app");
+            File.WriteAllText(Path.Combine(folder, "mine.txt"), "not saved");
+            var foreign = Path.Combine(folder, "tmp", "job");
+            Directory.CreateDirectory(foreign);
+
+            Assert.False(file.Prepare(foreign, new("Build alpha")).Git);
+            Assert.Equal(("", ""), file.SaveStep(foreign, "x", "x"));
+            Assert.Equal(branch, Git(folder, "branch", "--show-current"));
+            Assert.Equal("", Git(folder, "stash", "list"));
+            Assert.True(File.Exists(Path.Combine(folder, "mine.txt")));
+            // A folder that the project does hold is still part of it.
+            Assert.True(file.IsGit(Path.Combine(folder, "app")));
+            Assert.True(file.IsGit(folder));
+        }
+        finally { Remove(root); }
+    }
+
+    [Fact]
+    public void Stopped_work_goes_back_to_its_branch_only_when_nothing_is_unsaved()
+    {
+        var (root, folder) = WithRemote();
+        try
+        {
+            var file = new PlanFile();
+            var branch = file.Prepare(folder, new("add the rules")).Branch!;
+            Assert.Equal("", file.ReturnToWork(folder));
+            Git(folder, "switch", "-q", "-c", "planwharf/build-alpha", "main");
+            File.WriteAllText(Path.Combine(folder, "mine.txt"), "not saved");
+            Assert.Equal("", file.ReturnToWork(folder));
+            Assert.Equal("planwharf/build-alpha", Git(folder, "branch", "--show-current"));
+            File.Delete(Path.Combine(folder, "mine.txt"));
+            Assert.Equal("planwharf/build-alpha", file.ReturnToWork(folder));
+            Assert.Equal(branch, Git(folder, "branch", "--show-current"));
+        }
+        finally { Remove(root); }
+    }
+
     // Owner, 28 December 2026: seven finished files stayed unsaved for hours.
     [Fact]
     public void A_finished_step_is_saved_on_the_branch_of_the_work_and_nowhere_else()

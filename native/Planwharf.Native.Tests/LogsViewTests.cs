@@ -52,6 +52,11 @@ public class LogsViewTests
         Assert.Equal(10, LogsView.NormalizeRange(10));
         Assert.Equal(30, LogsView.NormalizeRange(30));
         Assert.Equal(60, LogsView.NormalizeRange(60));
+        Assert.Equal(1440, LogsView.NormalizeRange(1440));
+        Assert.Equal("Last 24 hours", LogsView.RangeText(1440));
+        Assert.Equal("Last hour", LogsView.RangeText(60));
+        Assert.Null(LogsView.ShownMessage(500));
+        Assert.Contains("Copy takes all 501", LogsView.ShownMessage(501));
         Assert.Equal(30, LogsView.NormalizeRange(15));
         Assert.Equal(30, LogsView.NormalizeRange(-5));
 

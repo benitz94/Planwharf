@@ -43,7 +43,10 @@ public static class LogsView
     public const int DefaultRangeMinutes = 30;
     public const string DefaultSource = "all";
 
-    public static readonly int[] RangeOptions = [10, 30, 60];
+    /// <summary>The cards drawn at once: more would freeze the window. Copy still takes every entry.</summary>
+    public const int MaxShownEntries = 500;
+
+    public static IReadOnlyList<int> RangeOptions => Logs.RangeOptions;
     public static readonly string[] SourceOptions = ["all", "engine", "worker", "lead"];
 
     static readonly Regex AbsolutePathPattern = new(
@@ -60,19 +63,17 @@ public static class LogsView
         _ => DefaultSource
     };
 
-    public static string RangeChipText(int minutes) => NormalizeRange(minutes) switch
+    public static string RangeText(int minutes) => NormalizeRange(minutes) switch
     {
-        10 => Strings.T("10 min"),
-        60 => Strings.T("60 min"),
-        _ => Strings.T("30 min")
+        60 => Strings.T("Last hour"),
+        > 60 and var longer => Strings.Format("Last {0} hours", longer / 60),
+        var shorter => Strings.Format("Last {0} minutes", shorter)
     };
 
-    public static string RangeAccessibleName(int minutes) => NormalizeRange(minutes) switch
-    {
-        10 => Strings.T("Show logs from the last 10 minutes"),
-        60 => Strings.T("Show logs from the last 60 minutes"),
-        _ => Strings.T("Show logs from the last 30 minutes")
-    };
+    /// <summary>Said when the panel draws fewer entries than Copy takes.</summary>
+    public static string? ShownMessage(int count) => count <= MaxShownEntries
+        ? null
+        : Strings.Format("Only the newest {0} are drawn here. Copy takes all {1}.", MaxShownEntries, count);
 
     public static string SourceLabel(LogSourceKind source) => source switch
     {

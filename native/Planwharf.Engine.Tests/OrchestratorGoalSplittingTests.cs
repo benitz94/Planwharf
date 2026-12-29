@@ -1039,11 +1039,18 @@ public sealed class OrchestratorGoalSplittingTests
         await f.Root.TickAsync("a");
         await f.Root.TickAsync("a");
 
+        // 29 December 2026: a test moved the folder to another branch while the work was stopped. Resume goes back.
+        var workBranch = PlanFile.Parse(f.PlanText()).Branch;
+        Assert.NotEqual("", workBranch);
+        f.Git.Branches.Add("planwharf/build-alpha");
+        f.Git.Current = "planwharf/build-alpha";
+
         // As the app's Resume button: no MegaTask and no checkpoint named. The folder changed since the stop, so the
         // first answer asks to confirm, about the current work; the confirmed one resumes it.
         var asked = await f.Root.ResumeAsync("a");
         Assert.False(asked.Ok);
         Assert.Equal(finish, Text(asked.Details?["megaTaskId"]));
+        Assert.Equal(workBranch, f.Git.Current);
         var resumed = await f.Root.ResumeAsync("a", new JsonObject { ["confirmChanges"] = true });
 
         Assert.True(resumed.Ok, resumed.Reason);

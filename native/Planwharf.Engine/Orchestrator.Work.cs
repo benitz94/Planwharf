@@ -276,6 +276,9 @@ public sealed partial class Orchestrator
                 await GoalSplitContinueProjectAsync(projectId, cancellationToken).ConfigureAwait(false);
                 return new(true, Snapshot: await SnapshotAsync(projectId, cancellationToken).ConfigureAwait(false));
             }
+            if (_options.WorkPlan is { } workPlan && ProjectWorkspace.LinkedWorkspace(item.Folder) is { } workFolder
+                && workPlan.ReturnToWork(workFolder) is { Length: > 0 } moved)
+                Note(projectId, Strings.Format("The folder was on the branch {0}. Planwharf went back to {1}, where this work is.", moved, workPlan.CurrentBranch(workFolder)));
             var result = Bridge.Resume(CoreItemJson(item), CoreTaskJson(job), request ?? new JsonObject());
             if (result["ok"]?.GetValue<bool>() != true)
                 return new(false, Text(result["reason"]), Details: result);

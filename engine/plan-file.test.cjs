@@ -410,3 +410,14 @@ console.log('plan-file second verification tests passed');
   assert.equal(git(work, ['branch', '--show-current']), 'fix/pr-work');
   assert.equal(git(work, ['rev-parse', 'HEAD']), prHead, 'the pull request\'s commit, not a new branch from main');
 }
+
+// A temporary folder inside a project is not that project: its branch and files stay as they are.
+{
+  const { work } = freshRepo('foreign-folder');
+  const foreign = path.join(work, 'tmp', 'job');
+  fs.mkdirSync(foreign, { recursive: true });
+  const before = git(work, ['branch', '--show-current']);
+  assert.equal(planFile.prepare(foreign, { goal: 'Build alpha' }).git, false);
+  assert.equal(git(work, ['branch', '--show-current']), before);
+  assert.equal(git(work, ['stash', 'list']), '');
+}

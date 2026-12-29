@@ -65,7 +65,7 @@ public class LogsScreenshotTests
             SaveAndVerifyPng1920x1080(window, overviewPath);
 
             // Second 1920x1080 screenshot: switch to 60 min (brings in exit-127 failure), select 2 entries, and Copy selected.
-            LogsFixtures.Click(window, LogsFixtures.FindToggle(LogsFixtures.LogsSection(window), "60 min"));
+            LogsFixtures.PickRange(window, 60);
             await LogsFixtures.PumpUntilAsync(window, () => LogsFixtures.HasText(window, "Command exit: 127"));
 
             var checkboxes = window.GetVisualDescendants().OfType<CheckBox>().ToList();
