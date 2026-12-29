@@ -323,7 +323,7 @@ public sealed partial class MainWindow
         var sig = string.Join("|", items.Select(ThreadItemSig))
             + ":" + Strings.CurrentLanguage
             + Pending + $":{draft.Length}:{draft}:{thinking.Length}:{thinking}" + view.NextGoal + view.Action + view.ChatMode + view.SavingMode + Str(row?["folder"])
-            + ":" + (latestAsk == null ? "G:" + SigPart(recordedGoal) : messageGoal is { } mg ? "M:" + SigPart(mg) : "N")
+            + ":" + (latestAsk == null ? "G:" + SigPart(view.Name) + SigPart(recordedGoal) : messageGoal is { } mg ? "M:" + SigPart(mg) : "N")
             + TeamRead + string.Join(",", TeamViews.Missing(snapshot!, view.Id, goalReady))
             + (view.Work is { } w ? w.Title + w.Status + w.NextAction + w.Waiting + w.PlainSummary + w.PlainSummaryFrom + "|" + w.CheckOutcomes + "|" + string.Join(",", w.Steps.Select(s => s.ModelId + s.Status)) + w.Results.Count : "")
             + string.Join(",", team.Models.Select(m => m.Id + m.Build + m.Verify + m.Review + m.QuotaLeft))

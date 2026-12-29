@@ -158,6 +158,14 @@ public sealed class ThreadFoldsTests
             var notReadyCard = FindCard(window, "Weather dashboard")!;
             Assert.NotSame(renamedCard, notReadyCard);
             Assert.Contains("Before the crew can start:", Texts(notReadyCard));
+
+            var renamedProject = started.DeepClone();
+            renamedProject["projects"]![0]!["name"] = "Forecast dashboard";
+            window.Show(renamedProject); Dispatcher.UIThread.RunJobs();
+            var updatedCard = FindCard(window, "Forecast dashboard");
+            Assert.NotNull(updatedCard);
+            Assert.Contains("Second goa", Texts(updatedCard));
+            Assert.Contains("Before the crew can start:", Texts(updatedCard));
         }
         finally { window.Close(); Strings.CurrentLanguage = oldLanguage; }
     }

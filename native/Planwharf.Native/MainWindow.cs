@@ -988,8 +988,23 @@ public sealed partial class MainWindow : Window
         status.VerticalAlignment = VerticalAlignment.Top; status.Margin = new Thickness(8, 2, 0, 0);
         var tile = Look.Tile(roleIcon, roleColor, roleSoft, 34, 18, 10);
         tile.VerticalAlignment = VerticalAlignment.Top; tile.Margin = new Thickness(0, 0, 10, 0);
-        var row = new DockPanel { Children = { status, tile, main } };
-        DockPanel.SetDock(status, Dock.Right); DockPanel.SetDock(tile, Dock.Left);
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), RowDefinitions = new RowDefinitions("Auto,Auto"),
+            Children = { tile, main, status } };
+        Grid.SetColumn(main, 1);
+        Grid.SetColumn(status, 2);
+        if (model is ComboBox selector)
+        {
+            row.SizeChanged += (_, e) =>
+            {
+                var narrow = e.NewSize.Width < 250;
+                Grid.SetRow(main, narrow ? 1 : 0);
+                Grid.SetColumn(main, narrow ? 0 : 1);
+                Grid.SetColumnSpan(main, narrow ? 3 : 1);
+                main.Margin = narrow ? new Thickness(0, 4, 0, 0) : default;
+                selector.MinWidth = narrow ? 0 : 140;
+                tile.IsVisible = e.NewSize.Width >= 130;
+            };
+        }
         return new Border { Background = Palette.Card, BorderBrush = Palette.Line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12), Padding = new Thickness(10), Child = row };
     }
 

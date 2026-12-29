@@ -86,6 +86,42 @@ public class ClearerScreensTests
         Assert.StartsWith("Long instructions for the worker", step.Instruction);
     }
 
+    [AvaloniaTheory]
+    [InlineData("en")]
+    [InlineData("it")]
+    public void Narrow_chat_keeps_the_work_model_selector_inside_the_card_with_logs_open(string language)
+    {
+        var oldLanguage = Strings.CurrentLanguage;
+        Strings.CurrentLanguage = language;
+        var state = SampleState.Working();
+        state["projects"]![0]!["subTasks"]![1]!["status"] = "PENDING";
+        var window = new MainWindow("layout-test") { Width = 900, Height = 900 };
+        window.Show();
+        try
+        {
+            window.Show(state);
+            foreach (var side in new string?[] { null, "logs", null })
+            {
+                window.OpenSide(side);
+                window.UpdateLayout();
+                Dispatcher.UIThread.RunJobs();
+                var menu = Assert.Single(window.GetVisualDescendants().OfType<ComboBox>(),
+                    candidate => candidate.ItemsSource?.OfType<string>().Any(label => label.StartsWith("GPT-6 Astra", StringComparison.Ordinal)) == true);
+                var card = menu.GetVisualAncestors().OfType<Border>().First(border => border.CornerRadius.TopLeft == 12);
+                Assert.True(menu.IsEffectivelyVisible && menu.Bounds.Width > 0);
+                Assert.True(menu.IsEnabled && menu.Focusable);
+                var left = menu.TranslatePoint(default, card)!.Value.X;
+                Assert.InRange(left, 0, card.Bounds.Width - menu.Bounds.Width + 1);
+                var status = Assert.Single(card.GetVisualDescendants().OfType<TextBlock>(),
+                    text => text.Text == Strings.T("waiting"));
+                var menuRect = new Rect(menu.TranslatePoint(default, card)!.Value, menu.Bounds.Size);
+                var statusRect = new Rect(status.TranslatePoint(default, card)!.Value, status.Bounds.Size);
+                Assert.False(menuRect.Deflate(1).Intersects(statusRect));
+            }
+        }
+        finally { window.Close(); Strings.CurrentLanguage = oldLanguage; }
+    }
+
     [AvaloniaFact]
     public void Work_finished_shows_three_lines_first_and_details_closed()
     {
