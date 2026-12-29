@@ -39,8 +39,9 @@ deliver skills to the models it runs.
 
 After the required project documentation reads, at the start of each working
 session, read `.agents/README.md` and inspect `.agents/SKILLS.md`. Run
-`python .agents/check-updates.py` from the project root (use `python3` or
-`py -3` if appropriate for the environment). Report available upstream changes
+`python3 .agents/check-updates.py` from the project root (on Windows: `python`
+or `py -3`). Linux and macOS often have no `python`: where these instructions or
+a goal say `python`, `python3` is the same check. Report available upstream changes
 and local differences briefly. If Python, network access, or GitHub is
 unavailable, report the check as unavailable; never claim the skills are current.
 The check is read-only. Do not install updates or overwrite local adaptations

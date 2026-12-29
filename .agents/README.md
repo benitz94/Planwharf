@@ -9,8 +9,10 @@ and license files alongside this document.
 At the start of a working session, after reading the project documentation, run:
 
 ```sh
-python .agents/check-updates.py
+python3 .agents/check-updates.py
 ```
+
+On Windows use `python` or `py -3` instead of `python3`.
 
 The Python 3.10+ standard-library checker queries the public GitHub API, compares
 the pinned and latest upstream trees for installed skill directories (including

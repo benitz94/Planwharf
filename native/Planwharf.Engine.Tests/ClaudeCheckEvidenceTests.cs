@@ -45,6 +45,50 @@ public class ClaudeCheckEvidenceTests
         Assert.False(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Recompute(checks)));
     }
 
+    // Owner, 29 December 2026: the finished job 80c.3 was sent back twice, because its check was written with "python" and
+    // Ubuntu has only "python3", which had passed.
+    const string Asked = "python .agents/check-updates.py", Passed3 = "python3 .agents/check-updates.py";
+    const string Missing = "Exit code 127\n/bin/bash: line 1: python: command not found";
+
+    static JsonObject Python(string log, string status, params string[] checks)
+    {
+        var result = Result(checks);
+        result["tests"]![0]!["status"] = status;
+        result["tests"]![0]!["evidence"] = status == "PASSED" ? "ok" : "python: command not found";
+        return CheckOutcomes.Recompute(WorkerResult.ClassifyChecks(result, 0, ActivityEvidence.ClaudeCheckEvidence(log, checks)));
+    }
+
+    [Theory]
+    [InlineData("PASSED")]
+    [InlineData("NOT_RUN")]
+    [InlineData("FAILED")]
+    public void Python3_settles_a_check_written_with_python_when_python_is_missing(string status)
+    {
+        var (missing, passed) = (Ran("a", Asked, Missing, error: true), Ran("b", "cd /home/me/p && " + Passed3, "UPDATES AVAILABLE"));
+        foreach (var log in new[] { missing + passed, passed, passed + missing })
+            foreach (var checks in new[] { new[] { Asked }, new[] { Asked, Passed3 } })
+            {
+                var outcome = Python(log, status, checks);
+                Assert.Equal("passed", Outcome(outcome));
+                Assert.False(CheckOutcomes.HasUnmetRequiredChecks(outcome));
+            }
+    }
+
+    [Theory]
+    [InlineData(Passed3, "Exit code 1\nUNKNOWN", null, null)]
+    [InlineData("python3 other.py", "ok", null, null)]
+    [InlineData(Passed3 + " | tail -3", "ok", null, null)]
+    // Here python is there and says that the check fails: another Python does not take that back.
+    [InlineData(Passed3, "ok", Asked, "Exit code 1\nbroken")]
+    public void Python3_settles_nothing_else(string first, string firstOutput, string? second, string? secondOutput)
+    {
+        string Log(string id, string command, string output) => Ran(id, command, output, error: output.StartsWith("Exit code", StringComparison.Ordinal));
+        var one = Log("a", first, firstOutput);
+        var two = second is null ? Ran("b", Asked, Missing, error: true) : Log("b", second, secondOutput!);
+        foreach (var log in new[] { one + two, two + one })
+            Assert.True(CheckOutcomes.HasUnmetRequiredChecks(Python(log, "NOT_RUN", Asked)), log);
+    }
+
     [Fact]
     public void A_failed_exit_outranks_the_workers_pass()
     {

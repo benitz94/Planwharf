@@ -201,6 +201,18 @@ public static class CommandProof
         return last.All(part => Folder(part.Text) is not null || wanted.Contains(part.Text)) ? Relation.IsCheck : Relation.ProvesPass;
     }
 
+    static readonly Regex PythonWord = new(@"(?<=^\s*|(?:&&|\|\||[;|\n])\s*)python(?=\s)", RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// The same command with "python3" for each "python", or null when it runs no "python". Ubuntu has no "python", so a
+    /// finished job whose check was written that way was sent back twice (owner, 29 December 2026).
+    /// </summary>
+    public static string? WithPython3(string? command)
+    {
+        var text = ActivityEvidence.UnwrapShell(command ?? "");
+        return PythonWord.IsMatch(text) ? PythonWord.Replace(text, "python3") : null;
+    }
+
     static readonly Regex RunsTests = new(@"^(?:--test|unittest|pytest|test|test:\S+|jest|vitest|mocha)$", RegexOptions.CultureInvariant);
     // How much dotnet prints, with the level as a word of its own.
     static readonly Regex Wordy = new(@"(?<=^dotnet test\s.*)\s(?:-v|--verbosity)\s+(?:q|quiet|m|minimal|n|normal|d|detailed|diag|diagnostic)(?=\s|$)", RegexOptions.CultureInvariant);

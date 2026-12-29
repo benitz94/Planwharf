@@ -182,7 +182,7 @@ public static class CheckOutcomes
             var settled = Text(effective!["outcome"]) == Failed ? SettlingRun(entries, group.Select(item => item.Index).ToList()) : null;
             // A pass that was only reported is confirmed by the command that really ran, in the same or a later
             // attempt, when the worker wrote it differently (owner's attempt-243, 21 December 2026).
-            if ((settled ?? (Text(effective["outcome"]) == Passed && !IsObservedPass(effective) ? ConfirmingRun(entries, group.Last().Index) : null)) is { } confirmed)
+            if ((settled ?? Python3Run(entries, group.Select(item => item.Index).ToList(), effective) ?? (Text(effective["outcome"]) == Passed && !IsObservedPass(effective) ? ConfirmingRun(entries, group.Last().Index) : null)) is { } confirmed)
             {
                 var text = effective["command"]?.DeepClone();
                 var normalized = effective["normalizedCommand"]?.DeepClone();
@@ -320,6 +320,21 @@ public static class CheckOutcomes
             if (settling is null) return null;
         }
         return settling;
+    }
+
+    // The run with "python3" of a check written with "python", on a computer that has no "python": in the same attempt or
+    // later, and the last one of them passed. A "python" that really ran and did not pass is not answered by another one.
+    static JsonObject? Python3Run(List<JsonObject> entries, List<int> group, JsonObject effective)
+    {
+        if (IsObservedPass(effective) || CommandProof.WithPython3(Text(effective["command"])) is not { } check) return null;
+        if (group.Any(i => Text(entries[i]["provenance"]) == Observed && Text(entries[i]["outcome"]) is not (Passed or DidNotRun))) return null;
+        var attemptId = Text(entries[group[^1]]["attemptId"]);
+        if (string.IsNullOrWhiteSpace(attemptId)) return null;
+        var last = entries.Where((entry, i) => Text(entry["provenance"]) == Observed && Text(entry["outcome"]) != DidNotRun &&
+                !string.IsNullOrWhiteSpace(Text(entry["attemptId"])) && (i > group[^1] || Text(entry["attemptId"]) == attemptId))
+            .Select(entry => (Entry: entry, Relation: CommandProof.Relate(CommandProof.WithPython3(Text(entry["command"])) ?? Text(entry["command"]), check)))
+            .LastOrDefault(item => item.Relation != CommandProof.Relation.Unrelated);
+        return last.Entry is not null && last.Relation != CommandProof.Relation.Unclear && IsObservedPass(last.Entry) ? last.Entry : null;
     }
 
     // The last observed run of the reported check at entries[index], if it passed.
