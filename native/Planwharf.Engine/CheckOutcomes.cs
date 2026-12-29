@@ -222,7 +222,8 @@ public static class CheckOutcomes
             var forOthers = Text(command["outcome"]) == DidNotRun && Text(command["provenance"]) == Reported &&
                 CommandProof.LeftForOthers(Text(command["command"]), Text(command["rawEvidence"]?["evidence"]));
             var notProject = !IsObservedPass(command) && (CommandProof.OnlyLooksInPlanwharf(Text(command["command"])) ||
-                (Text(command["provenance"]) == Observed && CommandProof.FoundNothing(Text(command["command"]), Integer(command["exitCode"]), Text(command["rawEvidence"]?["output"]))));
+                (Text(command["provenance"]) == Observed && (CommandProof.FoundNothing(Text(command["command"]), Integer(command["exitCode"]), Text(command["rawEvidence"]?["output"])) ||
+                    CommandProof.NamedNoCommit(Text(command["command"]), Integer(command["exitCode"]), Text(command["rawEvidence"]?["output"])))));
             command["required"] = !notProject && !onlyShown && !onlyReport && !checkedLater && !typedBefore && !forOthers && group.Any(item => Flag(item.Entry, "required"));
             command["runtime"] = group.Any(item => Flag(item.Entry, "runtime"));
             command["evidenceIndexes"] = new JsonArray(group.Select(item => (JsonNode?)JsonValue.Create(item.Index)).ToArray());
