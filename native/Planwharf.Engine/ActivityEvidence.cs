@@ -269,6 +269,8 @@ public static class ActivityEvidence
         return Settling(order, checks);
     }
 
+    static bool NotFound(JsonObject entry) => entry["exitCode"] is JsonValue value && value.TryGetValue<int>(out var exit) && exit == 127;
+
     // For each check the worker names, the last command that really ran it.
     static JsonObject Settling(List<JsonObject> order, IEnumerable<string> checks)
     {
@@ -287,6 +289,14 @@ public static class ActivityEvidence
         {
             var last = order.Select(entry => (Entry: entry, Relation: CommandProof.Relate(TryString(entry["command"]), check)))
                 .LastOrDefault(item => item.Relation != CommandProof.Relation.Unrelated);
+            // Where "python" is missing, the same command with "python3" is the check.
+            if ((last.Entry is null || NotFound(last.Entry)) && CommandProof.WithPython3(check) is { } python3 &&
+                !order.Any(entry => !NotFound(entry) && CommandProof.Relate(TryString(entry["command"]), check) != CommandProof.Relation.Unrelated))
+            {
+                var other = order.Select(entry => (Entry: entry, Relation: CommandProof.Relate(TryString(entry["command"]), python3)))
+                    .LastOrDefault(item => item.Relation != CommandProof.Relation.Unrelated);
+                if (other.Entry is not null && !NotFound(other.Entry)) last = other;
+            }
             if (last.Entry is null) continue;
             var failed = last.Entry["exitCode"] is JsonValue value && value.GetValue<int>() != 0;
             // A failed chain does not say which of its commands failed: the claim then stays reported.

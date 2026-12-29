@@ -222,6 +222,19 @@ public class CheckOutcomesTests
         Assert.Equal(CheckOutcomes.Failed, outcome["outcome"]!.GetValue<string>());
     }
 
+    [Theory]
+    [InlineData("python tools/check.py", "python3 tools/check.py", 0, false)]
+    [InlineData("cd a && python -m unittest", "cd a && python3 -m unittest", 0, false)]
+    [InlineData("python tools/check.py", "python3 tools/check.py", 1, true)]
+    [InlineData("python tools/check.py", "python3 tools/other.py", 0, true)]
+    [InlineData("npm test", "python3 tools/check.py", 0, true)]
+    public void A_missing_python_is_settled_by_the_same_command_with_python3(string first, string second, int exit, bool unmet)
+    {
+        JsonObject Entry(string command, int code, string output) => new() { ["command"] = command, ["attemptId"] = "attempt-9", ["provenance"] = "observed", ["exitCode"] = code, ["output"] = output };
+        var outcome = CheckOutcomes.Aggregate([Entry(first, 127, "bash: python: command not found"), Entry(second, exit, "")]);
+        Assert.Equal(unmet, CheckOutcomes.HasUnmetRequiredChecks(outcome));
+    }
+
     [Fact]
     public void A_command_with_no_end_line_does_not_take_the_exit_code_of_the_next()
     {
