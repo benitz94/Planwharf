@@ -249,4 +249,103 @@ public sealed class LocalizationTests : IDisposable
         Assert.Equal(translations.Length, translations.Select(t => t.ExpectedItalian).Distinct(StringComparer.Ordinal).Count());
         Assert.Equal("en", Strings.CurrentLanguage);
     }
+
+    [Fact]
+    public void Factory_and_pipeline_labels_localize_with_English_fallback_and_keep_Talk_Plan_distinct()
+    {
+        var saved = Strings.CurrentLanguage;
+        try
+        {
+            var entries = new (string Key, string ExpectedEnglish, string ExpectedItalian)[]
+            {
+                ("Factory navigation: Talk", "Talk", "Parla"),
+                ("Factory navigation: Factory", "Factory", "Fabbrica"),
+                ("Factory", "Factory", "Fabbrica"),
+                ("Put it in the factory", "Put it in the factory", "Mettilo in fabbrica"),
+                ("Loading factory\u2026", "Loading factory\u2026", "Caricamento della fabbrica\u2026"),
+                ("Factory is unavailable.", "Factory is unavailable.", "La fabbrica non è disponibile."),
+                ("Loading pipeline jobs\u2026", "Loading pipeline jobs\u2026", "Caricamento delle attività in pipeline\u2026"),
+                ("Pipeline jobs are unavailable.", "Pipeline jobs are unavailable.", "Le attività in pipeline non sono disponibili."),
+                ("Select an existing project.", "Select an existing project.", "Seleziona un progetto esistente."),
+                ("No pipeline jobs yet.", "No pipeline jobs yet.", "Nessuna attività in pipeline per ora."),
+                ("No pipeline jobs yet for {0}.", "No pipeline jobs yet for {0}.", "Nessuna attività in pipeline per {0}."),
+                ("Request", "Request", "Richiesta"),
+                ("Questions", "Questions", "Domande"),
+                ("Spec and tests", "Spec and tests", "Specifica e test"),
+                ("Build ⇄ Review", "Build ⇄ Review", "Costruzione ⇄ Revisione"),
+                ("Checks", "Checks", "Controlli"),
+                ("Pull request", "Pull request", "Pull request"),
+                ("Merged", "Merged", "Integrata"),
+                ("round {0} of {1}", "round {0} of {1}", "giro {0} di {1}"),
+                ("{0} is reviewing task {1} of {2}", "{0} is reviewing task {1} of {2}", "{0} sta revisionando l’attività {1} di {2}"),
+                ("{0} is building task {1} of {2}", "{0} is building task {1} of {2}", "{0} sta costruendo l’attività {1} di {2}"),
+                ("Needs you: merge failed ({0})", "Needs you: merge failed ({0})", "Serve il tuo intervento: merge non riuscito ({0})"),
+                ("Pull request #{0} open", "Pull request #{0} open", "Pull request #{0} aperta"),
+            };
+
+            foreach (var (key, expectedEnglish, expectedItalian) in entries)
+            {
+                Strings.CurrentLanguage = "en";
+                Assert.Equal(expectedEnglish, Strings.T(key));
+                Assert.Equal(expectedEnglish, Strings.T(key, "en"));
+                Assert.Equal(expectedEnglish, Strings.T(key, "fr"));
+                Assert.Equal(expectedItalian, Strings.T(key, "it"));
+
+                if (key.Contains("{2}", StringComparison.Ordinal))
+                {
+                    Strings.CurrentLanguage = "en";
+                    var enFmt = Strings.Format(key, "Gemini", 2, 4);
+                    Assert.Contains("Gemini", enFmt, StringComparison.Ordinal);
+                    Assert.Contains("2", enFmt, StringComparison.Ordinal);
+                    Assert.Contains("4", enFmt, StringComparison.Ordinal);
+                    Assert.DoesNotContain("{", enFmt, StringComparison.Ordinal);
+
+                    Strings.CurrentLanguage = "it";
+                    var itFmt = Strings.Format(key, "Gemini", 2, 4);
+                    Assert.Contains("Gemini", itFmt, StringComparison.Ordinal);
+                    Assert.Contains("2", itFmt, StringComparison.Ordinal);
+                    Assert.Contains("4", itFmt, StringComparison.Ordinal);
+                    Assert.DoesNotContain("{", itFmt, StringComparison.Ordinal);
+                }
+                else if (key.Contains("{1}", StringComparison.Ordinal))
+                {
+                    Strings.CurrentLanguage = "en";
+                    var enFmt = Strings.Format(key, 1, 3);
+                    Assert.DoesNotContain("{", enFmt, StringComparison.Ordinal);
+
+                    Strings.CurrentLanguage = "it";
+                    var itFmt = Strings.Format(key, 1, 3);
+                    Assert.DoesNotContain("{", itFmt, StringComparison.Ordinal);
+                }
+                else if (key.Contains("{0}", StringComparison.Ordinal))
+                {
+                    Strings.CurrentLanguage = "en";
+                    var enFmt = Strings.Format(key, "alpha");
+                    Assert.Contains("alpha", enFmt, StringComparison.Ordinal);
+                    Assert.DoesNotContain("{", enFmt, StringComparison.Ordinal);
+
+                    Strings.CurrentLanguage = "it";
+                    var itFmt = Strings.Format(key, "alpha");
+                    Assert.Contains("alpha", itFmt, StringComparison.Ordinal);
+                    Assert.DoesNotContain("{", itFmt, StringComparison.Ordinal);
+                }
+            }
+
+            // Execution-policy keys stay distinct from Factory navigation keys.
+            Assert.Equal("Talk", Strings.T("Talk", "en"));
+            Assert.Equal("Talk", Strings.T("Talk", "it"));
+            Assert.Equal("Talk", Strings.T("Talk", "fr"));
+            Assert.Equal("Plan", Strings.T("Plan", "en"));
+            Assert.Equal("Plan", Strings.T("Plan", "it"));
+            Assert.Equal("Plan", Strings.T("Plan", "fr"));
+            Assert.Equal("Parla", Strings.T("Factory navigation: Talk", "it"));
+            Assert.Equal("Fabbrica", Strings.T("Factory navigation: Factory", "it"));
+            Assert.NotEqual(Strings.T("Talk", "it"), Strings.T("Factory navigation: Talk", "it"));
+        }
+        finally
+        {
+            Strings.CurrentLanguage = saved;
+        }
+        Assert.Equal("en", Strings.CurrentLanguage);
+    }
 }

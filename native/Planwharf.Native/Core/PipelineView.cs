@@ -125,51 +125,249 @@ public static class PipelineViews
         return $"{ts.Seconds}s";
     }
 
+    internal static bool IsPathInside(string rootPath, string candidatePath)
+    {
+        if (string.IsNullOrWhiteSpace(rootPath) || string.IsNullOrWhiteSpace(candidatePath))
+        {
+            return false;
+        }
+
+        try
+        {
+            var comparison = OperatingSystem.IsWindows()
+                ? StringComparison.OrdinalIgnoreCase
+                : StringComparison.Ordinal;
+            var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(rootPath));
+            var fullCandidate = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidatePath));
+            if (string.Equals(fullRoot, fullCandidate, comparison))
+            {
+                return false;
+            }
+
+            var rootPrefix = fullRoot.EndsWith(Path.DirectorySeparatorChar)
+                ? fullRoot
+                : fullRoot + Path.DirectorySeparatorChar;
+            return fullCandidate.StartsWith(rootPrefix, comparison);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+    }
+
+    internal static bool TryResolveProjectJobsDir(
+        string? attemptsRoot,
+        string? projectId,
+        out string resolvedAttemptsRoot,
+        out string resolvedJobsDir)
+    {
+        resolvedAttemptsRoot = "";
+        resolvedJobsDir = "";
+
+        if (string.IsNullOrWhiteSpace(attemptsRoot) || string.IsNullOrWhiteSpace(projectId))
+        {
+            return false;
+        }
+
+        var trimmedRoot = attemptsRoot.Trim();
+        if (!Path.IsPathRooted(trimmedRoot) || !AcceptanceGate.SafeId(projectId))
+        {
+            return false;
+        }
+
+        try
+        {
+            var fullAttemptsRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(trimmedRoot));
+            var pipelineDir = Path.GetFullPath(Path.Combine(fullAttemptsRoot, "pipeline"));
+            if (!IsPathInside(fullAttemptsRoot, pipelineDir))
+            {
+                return false;
+            }
+
+            var projectDir = Path.GetFullPath(Path.Combine(pipelineDir, projectId));
+            if (!IsPathInside(pipelineDir, projectDir))
+            {
+                return false;
+            }
+
+            var fullJobsDir = Path.GetFullPath(Path.Combine(projectDir, "jobs"));
+            if (!IsPathInside(projectDir, fullJobsDir))
+            {
+                return false;
+            }
+
+            resolvedAttemptsRoot = fullAttemptsRoot;
+            resolvedJobsDir = fullJobsDir;
+            return true;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+    }
+
+    static bool IsLinkTargetContained(FileSystemInfo info, string containerDir, out string effectivePath)
+    {
+        effectivePath = "";
+        try
+        {
+            var fullCandidate = Path.TrimEndingDirectorySeparator(Path.GetFullPath(info.FullName));
+            if (!IsPathInside(containerDir, fullCandidate))
+            {
+                return false;
+            }
+
+            if (info.LinkTarget is null)
+            {
+                effectivePath = fullCandidate;
+                return true;
+            }
+
+            var target = info.ResolveLinkTarget(returnFinalTarget: true);
+            if (target is null)
+            {
+                return false;
+            }
+
+            var resolvedTarget = Path.TrimEndingDirectorySeparator(Path.GetFullPath(target.FullName));
+            if (!IsPathInside(containerDir, resolvedTarget))
+            {
+                return false;
+            }
+
+            effectivePath = resolvedTarget;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+    }
+
+    static JsonObject? TryLoadContainedJson(string containerDir, params string[] relativeSegments)
+    {
+        if (string.IsNullOrWhiteSpace(containerDir) || relativeSegments.Length == 0)
+        {
+            return null;
+        }
+
+        try
+        {
+            var current = Path.TrimEndingDirectorySeparator(Path.GetFullPath(containerDir));
+            for (var i = 0; i < relativeSegments.Length - 1; i++)
+            {
+                var segment = relativeSegments[i];
+                if (string.IsNullOrWhiteSpace(segment))
+                {
+                    return null;
+                }
+
+                current = Path.GetFullPath(Path.Combine(current, segment));
+                if (!Directory.Exists(current) ||
+                    !IsLinkTargetContained(new DirectoryInfo(current), containerDir, out _))
+                {
+                    return null;
+                }
+            }
+
+            var fileName = relativeSegments[^1];
+            if (string.IsNullOrWhiteSpace(fileName))
+            {
+                return null;
+            }
+
+            var filePath = Path.GetFullPath(Path.Combine(current, fileName));
+            if (!File.Exists(filePath) ||
+                !IsLinkTargetContained(new FileInfo(filePath), containerDir, out var effectiveFilePath))
+            {
+                return null;
+            }
+
+            return TryLoadJson(effectiveFilePath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null;
+        }
+    }
+
     public static PipelineProjectView ReadProjectView(
         string attemptsRoot,
         string projectId,
         PipelineRun.PipelineRunSettings? settings = null)
     {
-        var projectJobsDir = Path.Combine(attemptsRoot, "pipeline", projectId, "jobs");
-        if (!Directory.Exists(projectJobsDir))
+        var safeProjectId = projectId ?? "";
+        if (!TryResolveProjectJobsDir(attemptsRoot, projectId, out var resolvedAttemptsRoot, out var projectJobsDir))
         {
-            return new PipelineProjectView(projectId, [], GetWorkflowExplainer(projectId));
+            return new PipelineProjectView(safeProjectId, [], GetWorkflowExplainer(safeProjectId));
         }
 
-        var schedule = PipelineRun.LoadSchedule(attemptsRoot, projectId);
-        var waitingReasons = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        if (schedule is not null)
+        var validProjectId = projectId!;
+        var pipelineDir = Path.Combine(resolvedAttemptsRoot, "pipeline");
+        if (!Directory.Exists(pipelineDir) ||
+            !IsLinkTargetContained(new DirectoryInfo(pipelineDir), resolvedAttemptsRoot, out var effectivePipelineDir))
         {
-            foreach (var w in schedule.Waiting)
+            return new PipelineProjectView(validProjectId, [], GetWorkflowExplainer(validProjectId));
+        }
+
+        var projectDir = Path.Combine(effectivePipelineDir, validProjectId);
+        if (!Directory.Exists(projectDir) ||
+            !IsLinkTargetContained(new DirectoryInfo(projectDir), effectivePipelineDir, out var effectiveProjectDir))
+        {
+            return new PipelineProjectView(validProjectId, [], GetWorkflowExplainer(validProjectId));
+        }
+
+        var jobsDirCandidate = Path.Combine(effectiveProjectDir, "jobs");
+        if (!Directory.Exists(jobsDirCandidate) ||
+            !IsLinkTargetContained(new DirectoryInfo(jobsDirCandidate), effectiveProjectDir, out var effectiveJobsDir))
+        {
+            return new PipelineProjectView(validProjectId, [], GetWorkflowExplainer(validProjectId));
+        }
+
+        var waitingReasons = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var scheduleFile = Path.Combine(effectiveProjectDir, "schedule.json");
+        if (!File.Exists(scheduleFile) || IsLinkTargetContained(new FileInfo(scheduleFile), effectiveProjectDir, out _))
+        {
+            var schedule = PipelineRun.LoadSchedule(resolvedAttemptsRoot, validProjectId);
+            if (schedule is not null &&
+                (string.IsNullOrWhiteSpace(schedule.ProjectId) ||
+                 string.Equals(schedule.ProjectId, validProjectId, StringComparison.OrdinalIgnoreCase)))
             {
-                if (!string.IsNullOrWhiteSpace(w.JobId) && !string.IsNullOrWhiteSpace(w.Reason))
+                foreach (var w in schedule.Waiting)
                 {
-                    waitingReasons[w.JobId] = w.Reason;
+                    if (!string.IsNullOrWhiteSpace(w.JobId) && !string.IsNullOrWhiteSpace(w.Reason))
+                    {
+                        waitingReasons[w.JobId] = w.Reason;
+                    }
                 }
             }
         }
 
-        var jobDirs = Directory.GetDirectories(projectJobsDir);
+        string[] jobDirs;
+        try
+        {
+            jobDirs = Directory.GetDirectories(effectiveJobsDir)
+                .OrderBy(d => Path.GetFileName(Path.TrimEndingDirectorySeparator(d)), StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new PipelineProjectView(validProjectId, [], GetWorkflowExplainer(validProjectId));
+        }
+
         var rows = new List<PipelineJobRow>();
 
         foreach (var jobDir in jobDirs)
         {
-            var jobId = Path.GetFileName(jobDir);
-            var jobFile = Path.Combine(jobDir, "job.json");
-            if (!File.Exists(jobFile)) continue;
-
-            JsonObject? jobObj;
-            try
+            var jobId = Path.GetFileName(Path.TrimEndingDirectorySeparator(jobDir));
+            if (!PipelineBuild.SafeJobId(jobId) ||
+                !IsPathInside(effectiveJobsDir, jobDir) ||
+                !IsLinkTargetContained(new DirectoryInfo(jobDir), effectiveJobsDir, out var effectiveJobDir))
             {
-                var text = File.ReadAllText(jobFile);
-                jobObj = JsonNode.Parse(text) as JsonObject;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
-            {
-                // Unreadable or partially written JSON does not advance status on screen
                 continue;
             }
 
+            var jobObj = TryLoadContainedJson(effectiveJobDir, "job.json");
             if (jobObj is null) continue;
 
             // Verify project ID matches: another project's rows are not shown
@@ -179,8 +377,10 @@ public static class PipelineViews
                 continue;
             }
 
-            var title = jobObj["summary"]?.ToString() ?? jobId;
-            var status = jobObj["status"]?.ToString() ?? "unknown";
+            var rawTitle = jobObj["summary"]?.ToString();
+            var title = string.IsNullOrWhiteSpace(rawTitle) ? jobId : rawTitle;
+            var rawStatus = jobObj["status"]?.ToString();
+            var status = string.IsNullOrWhiteSpace(rawStatus) ? "unknown" : rawStatus.Trim();
             var awaitingReason = jobObj["awaitingOwnerReason"]?.ToString();
 
             string? schedReason = null;
@@ -196,10 +396,15 @@ public static class PipelineViews
             }
 
             // Needs your decision logic:
-            // awaiting-owner, ready-local, or pull-request (when owner merges by default or not auto-merged)
+            // waiting, waiting-questions, questions, awaiting-approval, awaiting-owner, ready-local,
+            // or pull-request (when owner merges by default or not auto-merged)
             bool needsDecision = false;
             if (string.Equals(status, "awaiting-owner", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(status, "ready-local", StringComparison.OrdinalIgnoreCase))
+                string.Equals(status, "ready-local", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(status, "waiting", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(status, "waiting-questions", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(status, "questions", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(status, "awaiting-approval", StringComparison.OrdinalIgnoreCase))
             {
                 needsDecision = true;
             }
@@ -277,32 +482,24 @@ public static class PipelineViews
             // Stage details: reads each stage file's summary first
             var stageDetails = new List<PipelineJobStageDetail>();
 
-            void TryAddDetail(string fileName, string stageName)
+            void AddStageDetail(string stageName, JsonObject? node)
             {
-                var p = Path.Combine(jobDir, fileName);
-                if (File.Exists(p))
+                var s = node?["summary"]?.ToString();
+                if (!string.IsNullOrWhiteSpace(s))
                 {
-                    try
-                    {
-                        var node = JsonNode.Parse(File.ReadAllText(p)) as JsonObject;
-                        var s = node?["summary"]?.ToString();
-                        if (!string.IsNullOrWhiteSpace(s))
-                        {
-                            stageDetails.Add(new PipelineJobStageDetail(stageName, s));
-                        }
-                    }
-                    catch (Exception) { }
+                    stageDetails.Add(new PipelineJobStageDetail(stageName, s));
                 }
             }
 
-            TryAddDetail("intake.json", "Intake");
-            TryAddDetail(Path.Combine("revisions", "1", "acceptance.json"), "Acceptance");
-            TryAddDetail("routing.json", "Routing");
-            TryAddDetail("pull-request.json", "Pull Request");
-            TryAddDetail("merge.json", "Merge");
+            AddStageDetail("Intake", TryLoadContainedJson(effectiveJobDir, "intake.json"));
+            AddStageDetail("Acceptance", TryLoadContainedJson(effectiveJobDir, "revisions", "1", "acceptance.json"));
+            var routingObj = TryLoadContainedJson(effectiveJobDir, "routing.json");
+            AddStageDetail("Routing", routingObj);
+            AddStageDetail("Pull Request", TryLoadContainedJson(effectiveJobDir, "pull-request.json"));
+            AddStageDetail("Merge", TryLoadContainedJson(effectiveJobDir, "merge.json"));
 
-            var routingObj = TryLoadJson(Path.Combine(jobDir, "routing.json"));
-            var specObj = TryLoadJson(Path.Combine(jobDir, "revisions", "1", "spec.json")) ?? TryLoadJson(Path.Combine(jobDir, "spec.json"));
+            var specObj = TryLoadContainedJson(effectiveJobDir, "revisions", "1", "spec.json")
+                ?? TryLoadContainedJson(effectiveJobDir, "spec.json");
             var strip = BuildStageStrip(status, awaitingReason, schedReason, jobObj, routingObj, specObj);
 
             rows.Add(new PipelineJobRow(
@@ -323,7 +520,7 @@ public static class PipelineViews
                 Strip: strip));
         }
 
-        return new PipelineProjectView(projectId, rows, GetWorkflowExplainer(projectId));
+        return new PipelineProjectView(validProjectId, rows, GetWorkflowExplainer(validProjectId));
     }
 
     public static JsonObject? TryLoadJson(string path)
@@ -428,8 +625,9 @@ public static class PipelineViews
         string? scheduleReason = null,
         JsonObject? jobObj = null)
     {
-        var routingObj = TryLoadJson(Path.Combine(jobDir, "routing.json"));
-        var specObj = TryLoadJson(Path.Combine(jobDir, "revisions", "1", "spec.json")) ?? TryLoadJson(Path.Combine(jobDir, "spec.json"));
+        var routingObj = TryLoadContainedJson(jobDir, "routing.json");
+        var specObj = TryLoadContainedJson(jobDir, "revisions", "1", "spec.json")
+            ?? TryLoadContainedJson(jobDir, "spec.json");
         return BuildStageStrip(status, awaitingOwnerReason, scheduleReason, jobObj, routingObj, specObj);
     }
 
@@ -925,7 +1123,7 @@ public static class PipelineViews
             container.Children.Add(plainText);
         }
 
-        if (strip.NeedsYou)
+        if (strip.NeedsYou && onOpenDecision is not null)
         {
             var promptRow = new StackPanel
             {
@@ -934,10 +1132,7 @@ public static class PipelineViews
                 Margin = new Thickness(0, 4, 0, 0)
             };
             var actionBtn = Look.Button(strip.DecisionPrompt ?? Strings.T("Open decision"), "alert", Look.Kind.Primary);
-            if (onOpenDecision != null)
-            {
-                actionBtn.Click += (_, _) => onOpenDecision();
-            }
+            actionBtn.Click += (_, _) => onOpenDecision();
             promptRow.Children.Add(actionBtn);
             container.Children.Add(promptRow);
         }
@@ -1062,40 +1257,44 @@ public static class PipelineViews
 
         if (job.Strip is not null)
         {
-            cardPanel.Children.Add(RenderStageStrip(job.Strip, () => onOpenDecision?.Invoke(job.JobId)));
+            Action? openDecision = onOpenDecision is null ? null : () => onOpenDecision(job.JobId);
+            cardPanel.Children.Add(RenderStageStrip(job.Strip, openDecision));
         }
 
-        var buttonsRow = new StackPanel
+        if (onAction is not null)
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8,
-            Margin = new Thickness(0, 4, 0, 0)
-        };
+            var buttonsRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
+                Margin = new Thickness(0, 4, 0, 0)
+            };
 
-        if (job.CanMerge)
-        {
-            var btn = Look.Button(Strings.T("Merge"), "git", Look.Kind.Primary);
-            btn.Click += (_, _) => onAction?.Invoke("merge", job.JobId);
-            buttonsRow.Children.Add(btn);
-        }
+            if (job.CanMerge)
+            {
+                var btn = Look.Button(Strings.T("Merge"), "git", Look.Kind.Primary);
+                btn.Click += (_, _) => onAction("merge", job.JobId);
+                buttonsRow.Children.Add(btn);
+            }
 
-        if (job.CanRetryMerge)
-        {
-            var btn = Look.Button(Strings.T("Retry merge"), "refresh", Look.Kind.Danger);
-            btn.Click += (_, _) => onAction?.Invoke("retry-merge", job.JobId);
-            buttonsRow.Children.Add(btn);
-        }
+            if (job.CanRetryMerge)
+            {
+                var btn = Look.Button(Strings.T("Retry merge"), "refresh", Look.Kind.Danger);
+                btn.Click += (_, _) => onAction("retry-merge", job.JobId);
+                buttonsRow.Children.Add(btn);
+            }
 
-        if (job.CanDrop)
-        {
-            var btn = Look.Button(Strings.T("Drop"), "trash", Look.Kind.Quiet);
-            btn.Click += (_, _) => onAction?.Invoke("drop", job.JobId);
-            buttonsRow.Children.Add(btn);
-        }
+            if (job.CanDrop)
+            {
+                var btn = Look.Button(Strings.T("Drop"), "trash", Look.Kind.Quiet);
+                btn.Click += (_, _) => onAction("drop", job.JobId);
+                buttonsRow.Children.Add(btn);
+            }
 
-        if (buttonsRow.Children.Count > 0)
-        {
-            cardPanel.Children.Add(buttonsRow);
+            if (buttonsRow.Children.Count > 0)
+            {
+                cardPanel.Children.Add(buttonsRow);
+            }
         }
 
         return Look.Card(cardPanel, padding: 14);
