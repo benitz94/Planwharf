@@ -1,3 +1,4 @@
+using Avalonia.Automation;
 using System.Text.Json.Nodes;
 using Avalonia;
 using Avalonia.Controls;
@@ -1118,8 +1119,12 @@ public class ClearerScreensTests
             window.Show(state);
             window.UpdateLayout();
 
+            // The Job 80c goal sidebar repeats the status as secondary text; this test covers
+            // the top badge and the project list, so leave the goal sidebar out.
+            var goalSidebar = window.GetVisualDescendants().OfType<Control>()
+                .Single(c => AutomationProperties.GetAutomationId(c) == "GoalSidebar");
             var statusBlocks = window.GetVisualDescendants().OfType<TextBlock>()
-                .Where(tb => tb.Text == expectedStatus)
+                .Where(tb => tb.Text == expectedStatus && !tb.GetVisualAncestors().Contains(goalSidebar))
                 .ToList();
             Assert.True(statusBlocks.Count >= 2, $"Expected top badge and sidebar status '{expectedStatus}', found {statusBlocks.Count}");
             Assert.All(statusBlocks, tb => Assert.Equal(Palette.ColorOf(Palette.Warn), Palette.ColorOf(tb.Foreground!)));

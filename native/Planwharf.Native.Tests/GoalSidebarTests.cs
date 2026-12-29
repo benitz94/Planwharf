@@ -298,7 +298,8 @@ public sealed class GoalSidebarTests : IDisposable
         var before = state.DeepClone();
         var window = Open(state);
         Assert.Equal("retired-model · " + (lang == "en" ? "Build" : "Costruisce"), Text(window, "Member1Label"));
-        Assert.Equal(Palette.ColorOf(Palette.Muted), Palette.ColorOf(Side<Ellipse>(window, "Member1Provider").Fill!));
+        Assert.Equal(Palette.ColorOf(Look.ProviderColour("")), Palette.ColorOf(Side<Ellipse>(window, "Member1Provider").Fill!));
+        Assert.NotEqual(Palette.ColorOf(Look.ProviderColour("claude")), Palette.ColorOf(Side<Ellipse>(window, "Member1Provider").Fill!));
         Assert.DoesNotContain("Claude", AutomationProperties.GetName(Side<TextBlock>(window, "Member1Label")) ?? "");
         Assert.True(JsonNode.DeepEquals(before, state));
 
@@ -667,7 +668,7 @@ public sealed class GoalSidebarTests : IDisposable
         var window = Open(state, width);
         Assert.True(Sidebar(window).IsEffectivelyVisible);
         var chat = Thread(window);
-        var viewport = Assert.Single(chat.GetVisualDescendants().OfType<ScrollContentPresenter>());
+        var viewport = Assert.Single(chat.GetVisualDescendants().OfType<ScrollContentPresenter>(), p => p.TemplatedParent == chat);
         var selectors = chat.GetVisualDescendants().OfType<ComboBox>().ToArray();
         Assert.Equal(2, selectors.Length);
         static Border StepCard(ComboBox menu) => menu.GetVisualAncestors().OfType<Border>()
