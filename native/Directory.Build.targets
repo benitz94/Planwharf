@@ -1,0 +1,7 @@
+<Project>
+  <!-- Avalonia's build package starts a small program at every build that sends usage statistics to its makers. It is not
+       needed to build or run Planwharf, and it crashed on the owner's PC when a check deleted its temporary folder
+       (29 December 2026). This empty target replaces the one of the package, so the program never starts. It works also
+       where AVALONIA_TELEMETRY_OPTOUT is not passed on, as in the crew's isolated checks. -->
+  <Target Name="AvaloniaStats" />
+</Project>
