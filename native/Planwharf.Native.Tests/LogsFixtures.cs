@@ -56,6 +56,12 @@ static class LogsFixtures
             btn.GetVisualDescendants().OfType<TextBlock>().Any(block =>
                 string.Equals(block.Text, exactLabel, StringComparison.Ordinal)));
 
+    public static void PickRange(MainWindow window, int minutes)
+    {
+        LogsSection(window).GetVisualDescendants().OfType<ComboBox>().Single().SelectedIndex = LogsView.RangeOptions.ToList().IndexOf(minutes);
+        window.UpdateLayout();
+    }
+
     public static Button FindLogsButton(MainWindow window, string labelPrefix) =>
         LogsSection(window).GetVisualDescendants().OfType<Button>().First(btn =>
             btn is not ToggleButton &&

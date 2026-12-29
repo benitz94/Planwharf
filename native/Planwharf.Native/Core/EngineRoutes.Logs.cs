@@ -32,13 +32,8 @@ public static partial class EngineRoutes
         if (query.Has("minutes"))
         {
             var rawMinutes = query.Get("minutes") ?? "";
-            minutes = rawMinutes switch
-            {
-                "10" => 10,
-                "30" => 30,
-                "60" => 60,
-                _ => throw new RouteFailure(400, "Invalid logs time range.")
-            };
+            minutes = Logs.RangeOptions.FirstOrDefault(option => option.ToString(System.Globalization.CultureInfo.InvariantCulture) == rawMinutes);
+            if (minutes == 0) throw new RouteFailure(400, "Invalid logs time range.");
         }
 
         LogSourceKind? sourceFilter = null;

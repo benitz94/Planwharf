@@ -95,7 +95,11 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
     static string FirstLine(string text) => text.Split('\n')[0].TrimEnd('\r');
     public static string PlanPath(string folder) => Path.Combine(folder, ".planwharf", "plan.md");
     public static string Read(string folder) { try { return File.ReadAllText(PlanPath(folder)); } catch { return ""; } }
-    public bool IsGit(string folder) => !string.IsNullOrEmpty(folder) && Git(folder, "rev-parse", "--is-inside-work-tree") is { Ok: true, Stdout: var output } && output.Trim() == "true";
+    // A folder inside another project that this project does not hold (a temporary one, for example) is not that project.
+    // Planwharf's own tests, run with their temporary files inside its repository, moved the owner's folder to the branch
+    // of a test while the crew worked there (29 December 2026).
+    public bool IsGit(string folder) => !string.IsNullOrEmpty(folder) && Git(folder, "rev-parse", "--is-inside-work-tree") is { Ok: true, Stdout: var output } && output.Trim() == "true"
+        && (Git(folder, "rev-parse", "--show-prefix").Stdout.Trim().Length == 0 || Git(folder, "rev-parse", "--verify", "--quiet", "HEAD:./").Ok);
     static string DirtyName(string line) { var body = line.Length > 3 ? line[3..] : ""; return body.Split(" -> ").Last().Trim() is { Length: > 0 } name ? name : line.Trim(); }
     public static bool IsNoise(string line)
     {
@@ -700,6 +704,19 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
         var made = Git(folder, args);
         return made.Ok ? new(true) : new(false, Reason: $"Could not create {name}: {FirstLine(made.Stderr.Length > 0 ? made.Stderr : made.Error ?? "git switch failed")}");
     }
+    /// <summary>
+    /// Puts the folder back on the branch of the stopped work, when something moved it to another one and nothing in it is
+    /// unsaved. Returns the branch it was on, or "" when nothing changed.
+    /// </summary>
+    public string ReturnToWork(string folder)
+    {
+        if (!IsGit(folder)) return "";
+        var (here, branch) = (CurrentBranch(folder), Parse(Read(folder)).Branch);
+        if (here.Length == 0 || branch.Length == 0 || here == branch || !CurrentBranchExists(folder, branch)
+            || DirtyLines(folder).Any(line => !IsNoise(line))) return "";
+        return Git(folder, "switch", branch).Ok ? here : "";
+    }
+
     public PlanPrepareResult Prepare(string folder, PlanPrepareOptions options)
     {
         if (!IsGit(folder))

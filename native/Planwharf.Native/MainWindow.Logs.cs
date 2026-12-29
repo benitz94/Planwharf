@@ -225,25 +225,18 @@ public sealed partial class MainWindow
             Strings.T("Logs"),
             Strings.T("Engine, worker, and lead events in the selected window."));
 
-        var ranges = new WrapPanel();
-        foreach (var minutes in LogsView.RangeOptions)
+        var ranges = new ComboBox
         {
-            var picked = minutes;
-            var chip = Look.Chip(
-                LogsView.RangeChipText(picked),
-                null,
-                Palette.Accent,
-                Palette.AccentSoft,
-                state.RangeMinutes == picked);
-            chip.MinHeight = 28;
-            AutomationProperties.SetName(chip, LogsView.RangeAccessibleName(picked));
-            chip.Click += (_, _) =>
-            {
-                chip.IsChecked = true;
-                SetLogsFilter(picked, null);
-            };
-            ranges.Children.Add(chip);
-        }
+            ItemsSource = LogsView.RangeOptions.Select(LogsView.RangeText).ToList(),
+            SelectedIndex = LogsView.RangeOptions.ToList().IndexOf(state.RangeMinutes),
+            MinWidth = 180,
+            MinHeight = 32
+        };
+        AutomationProperties.SetName(ranges, Strings.T("How far back the logs go"));
+        ranges.SelectionChanged += (_, _) =>
+        {
+            if (ranges.SelectedIndex >= 0) SetLogsFilter(LogsView.RangeOptions[ranges.SelectedIndex], null);
+        };
         section.Children.Add(ranges);
 
         var sources = new WrapPanel();
@@ -383,7 +376,7 @@ public sealed partial class MainWindow
             side.Children.Add(noticeSection);
         }
 
-        if (state.TruncatedMessage != null)
+        foreach (var message in new[] { state.TruncatedMessage, LogsView.ShownMessage(state.Entries.Count) }.OfType<string>())
         {
             side.Children.Add(new Border
             {
@@ -392,7 +385,7 @@ public sealed partial class MainWindow
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(10),
                 Padding = new Thickness(12, 8),
-                Child = Line(state.TruncatedMessage, Palette.Muted, 13)
+                Child = Line(message, Palette.Muted, 13)
             });
         }
 
@@ -413,7 +406,7 @@ public sealed partial class MainWindow
         if (state.Error != null || state.Loading || state.Entries.Count == 0) return;
 
         var list = new StackPanel { Spacing = 8 };
-        foreach (var row in state.Entries)
+        foreach (var row in state.Entries.TakeLast(LogsView.MaxShownEntries))
             list.Children.Add(LogEntryCard(row, state, rowBoxes, copyButton, selectAllButton, clearButton, feedbackText));
         side.Children.Add(list);
     }

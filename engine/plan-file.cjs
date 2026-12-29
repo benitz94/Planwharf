@@ -27,7 +27,9 @@ function git(folder, args, timeout = 20000) {
 function isGit(folder) {
   if (!folder || typeof folder !== 'string') return false;
   const result = git(folder, ['rev-parse', '--is-inside-work-tree']);
-  return result.ok && result.stdout.trim() === 'true';
+  if (!result.ok || result.stdout.trim() !== 'true') return false;
+  // A folder inside another project that this project does not hold (a temporary one, for example) is not that project.
+  return !git(folder, ['rev-parse', '--show-prefix']).stdout.trim() || git(folder, ['rev-parse', '--verify', '--quiet', 'HEAD:./']).ok;
 }
 
 function dirtyLines(folder, allUntracked = false) {

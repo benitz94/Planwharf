@@ -14,7 +14,10 @@ public static class Logs
     static readonly string[] DiaryFormats = ["yyyy-MM-dd HH:mm:ss.fff", "yyyy-MM-dd HH:mm:ss"];
     static readonly Regex ExplicitOffsetSuffix = new(@"(?:[Zz]|[+-]\d{2}(?::?\d{2})?)$", RegexOptions.CultureInvariant);
 
-    public static bool IsValidRangeMinutes(int minutes) => minutes is 10 or 30 or 60;
+    /// <summary>The time ranges the owner can choose, up to 24 hours.</summary>
+    public static readonly IReadOnlyList<int> RangeOptions = [10, 30, 60, 180, 360, 720, 1440];
+
+    public static bool IsValidRangeMinutes(int minutes) => RangeOptions.Contains(minutes);
 
     /// <summary>
     /// Parses a structured ISO-8601 source timestamp only when an explicit UTC 'Z' or numeric offset
@@ -157,9 +160,10 @@ public static class Logs
         int malformedCount = 0,
         IEnumerable<string>? missingSources = null,
         IEnumerable<string>? warnings = null,
-        int maxEntries = LogsLimits.MaxEntriesReturned,
-        int maxResponseBytes = LogsLimits.MaxResponseBytes)
+        int? maxEntries = null,
+        int? maxResponseBytes = null)
     {
+        var longRange = query.RangeMinutes > 60;
         var nowUtc = query.NowUtc.ToUniversalTime();
         var sourceLabel = query.SourceFilter.HasValue ? LogWireNames.ToWire(query.SourceFilter.Value) : "all";
         var cleanMissing = (missingSources ?? []).Select(LogRedaction.Redact).Where(s => s.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
@@ -241,7 +245,7 @@ public static class Logs
         matched.Sort(CompareChronological);
 
         var totalMatched = matched.Count;
-        var effectiveMaxEntries = Math.Max(0, maxEntries);
+        var effectiveMaxEntries = Math.Max(0, maxEntries ?? (longRange ? LogsLimits.MaxEntriesLongRange : LogsLimits.MaxEntriesReturned));
         var truncated = false;
         IReadOnlyList<LogEntry> bounded = matched;
 
@@ -276,7 +280,7 @@ public static class Logs
             MissingSources: cleanMissing,
             Warnings: cleanWarnings);
 
-        return EnforceResponseByteCap(result, Math.Max(0, maxResponseBytes));
+        return EnforceResponseByteCap(result, Math.Max(0, maxResponseBytes ?? (longRange ? LogsLimits.MaxResponseBytesLongRange : LogsLimits.MaxResponseBytes)));
     }
 
     /// <summary>

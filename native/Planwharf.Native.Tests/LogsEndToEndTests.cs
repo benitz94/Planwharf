@@ -126,12 +126,12 @@ public class LogsEndToEndTests
                 Assert.DoesNotContain(secret, rendered30, StringComparison.Ordinal);
 
             // Switch to 60 min -> 38m-old exit-127 failure appears
-            LogsFixtures.Click(window, LogsFixtures.FindToggle(LogsFixtures.LogsSection(window), "60 min"));
+            LogsFixtures.PickRange(window, 60);
             await LogsFixtures.PumpUntilAsync(window, () => LogsFixtures.HasText(window, "Command exit: 127"));
             Assert.True(LogsFixtures.HasText(window, "OldSuite"));
 
             // Switch to 10 min -> wait for load completion, then verify 24m engine diary & 18m failure drop out while 6m/2m/4m remain
-            LogsFixtures.Click(window, LogsFixtures.FindToggle(LogsFixtures.LogsSection(window), "10 min"));
+            LogsFixtures.PickRange(window, 10);
             await LogsFixtures.PumpUntilAsync(window, () => !LogsFixtures.HasText(window, "Loading logs\u2026") && !LogsFixtures.HasText(window, "ForecastTests"));
             Assert.True(LogsFixtures.HasText(window, "LiveReceipt"));
             Assert.True(LogsFixtures.HasText(window, "git diff --stat HEAD~1"));

@@ -234,6 +234,15 @@ public sealed class LogsTests
         Assert.Equal(10, cappedEntries.TotalMatched);
         Assert.Equal(["e-7", "e-8", "e-9", "e-10"], cappedEntries.Entries.Select(e => e.Id));
 
+        // A long range keeps what an hour's limit would cut (owner, 29 December 2026: up to 24 hours).
+        var day = Enumerable.Range(1, 1200)
+            .Select(i => MakeEntry($"d-{i}", tsUtc: BaseNowUtc.AddMinutes(-1200 + i), sequence: i))
+            .ToList();
+        var wholeDay = Logs.Query(new LogsQuery("planwharf", 1440, null, BaseNowUtc), day);
+        Assert.Null(wholeDay.Error);
+        Assert.False(wholeDay.Truncated);
+        Assert.Equal(1200, wholeDay.Entries.Count);
+
         // MaxResponseBytes trims oldest entries until JSON payload fits.
         var byteCapped = Logs.Query(
             new LogsQuery("planwharf", 10, null, BaseNowUtc),

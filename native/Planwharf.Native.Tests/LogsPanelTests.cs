@@ -175,16 +175,14 @@ public class LogsPanelTests
             await PumpUntilAsync(window, () => conn.LogQueries.Count == 1);
             Assert.Contains("minutes=30&source=all", conn.LogQueries[0], StringComparison.Ordinal);
 
-            var active30 = FindToggle(LogsSection(window), "30 min");
-            Click(window, active30);
-            Assert.True(active30.IsChecked == true);
+            LogsFixtures.PickRange(window, 30);
             Assert.Single(conn.LogQueries);
 
-            Click(window, FindToggle(LogsSection(window), "10 min"));
+            LogsFixtures.PickRange(window, 10);
             await PumpUntilAsync(window, () => conn.LogQueries.Count == 2);
             Assert.Contains("minutes=10&source=all", conn.LogQueries[1], StringComparison.Ordinal);
 
-            Click(window, FindToggle(LogsSection(window), "60 min"));
+            LogsFixtures.PickRange(window, 60);
             await PumpUntilAsync(window, () => conn.LogQueries.Count == 3);
             Assert.Contains("minutes=60&source=all", conn.LogQueries[2], StringComparison.Ordinal);
 
@@ -203,6 +201,10 @@ public class LogsPanelTests
             Click(window, FindToggle(LogsSection(window), "All"));
             await PumpUntilAsync(window, () => conn.LogQueries.Count == 7);
             Assert.Contains("minutes=60&source=all", conn.LogQueries[6], StringComparison.Ordinal);
+
+            LogsFixtures.PickRange(window, 1440);
+            await PumpUntilAsync(window, () => conn.LogQueries.Count == 8);
+            Assert.Contains("minutes=1440&source=all", conn.LogQueries[7], StringComparison.Ordinal);
         }
         finally { window.Close(); }
     }
@@ -349,7 +351,7 @@ public class LogsPanelTests
             var staleWeather = conn.TakeNextPending();
 
             // Switch to 10 min before weather 30m resolves, then switch project to "notes".
-            Click(window, FindToggle(LogsSection(window), "10 min"));
+            LogsFixtures.PickRange(window, 10);
             await PumpUntilAsync(window, () => conn.PendingLogsCount == 1);
             var staleRange = conn.TakeNextPending();
             Assert.True(staleWeather.Token.IsCancellationRequested);
@@ -467,7 +469,12 @@ public class LogsPanelTests
                 card.GetVisualDescendants().OfType<TextBlock>().Any(tb => tb.Text == "Logs"));
 
             var chips = logsSection.GetVisualDescendants().OfType<ToggleButton>().ToList();
-            Assert.Equal(7, chips.Count); // 3 ranges + 4 sources
+            Assert.Equal(4, chips.Count); // the sources
+            var range = Assert.Single(logsSection.GetVisualDescendants().OfType<ComboBox>());
+            Assert.Equal(7, range.ItemCount);
+            Assert.True(range.Focusable);
+            Assert.False(string.IsNullOrWhiteSpace(AutomationProperties.GetName(range)));
+            Assert.True(range.Bounds.Height >= 24);
             Assert.All(chips, chip =>
             {
                 Assert.True(chip.Focusable);

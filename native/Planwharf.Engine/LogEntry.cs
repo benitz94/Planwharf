@@ -13,6 +13,9 @@ public static class LogsLimits
     public const int MaxOutputChars = 2_048;
     public const int MaxEntriesReturned = 500;
     public const int MaxResponseBytes = 512 * 1024;
+    /// <summary>Ranges longer than an hour hold more, or their first hours would never be there.</summary>
+    public const int MaxEntriesLongRange = 5_000;
+    public const int MaxResponseBytesLongRange = 4 * 1024 * 1024;
 }
 
 /// <summary>Origin category of a normalized log entry.</summary>
