@@ -477,6 +477,8 @@ delivers the read-only right-hand goal sidebar: the goal, condition outcomes, as
 roles with provider dots, and current progress. See the [80c validation record](80c-validation.md)
 and the four EN/IT captures at 1920×1080 and 900×1080 in
 [`docs/images/job80c/`](../../../docs/images/job80c/).
+The merged sidebar implementation is distinct from 80c.3, which records screenshots and
+validation evidence only.
 
 ## Current status after 80c
 

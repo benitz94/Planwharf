@@ -61,7 +61,9 @@ Each colour has the same meaning on every screen:
   assigned team roles and provider dots, and current progress, merged as
   [#425](https://github.com/benitz94/Planwharf/pull/425) (`fa42f37`); see the
   [80c validation record](../../../native/porting/jobs/80c-validation.md) and
-  [EN/IT captures at 1920×1080 and 900×1080](../../images/job80c/). 80d
+  [EN/IT captures at 1920×1080 and 900×1080](../../images/job80c/). The merged
+  sidebar implementation is distinct from 80c.3, which records screenshots and
+  validation evidence only. 80d
   Talk/Factory navigation and explicit start is next. The section 3 Factory
   assembly line is job 82.
 - When the crew needs a decision, the lead brings it in an orange box with
