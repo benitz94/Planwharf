@@ -470,8 +470,18 @@ The SHA-256 hashes below identify the regenerated PNGs on `origin/main` (`9f11db
 
 ---
 
-## Deferred (unchanged by 80b)
+## Part 80c — Merged delivery
 
-- **80c** — right-hand goal sidebar: deferred.
-- **80d** — Talk/Factory view switch and the "Put it in the factory" start action: deferred.
-- **Job 82** — full assembly-line Factory redesign: deferred.
+Part 3 is merged in [PR #425](https://github.com/benitz94/Planwharf/pull/425) (`fa42f37`). It
+delivers the read-only right-hand goal sidebar: the goal, condition outcomes, assigned team
+roles with provider dots, and current progress. See the [80c validation record](80c-validation.md)
+and the four EN/IT captures at 1920×1080 and 900×1080 in
+[`docs/images/job80c/`](../../../docs/images/job80c/).
+The merged sidebar implementation is distinct from 80c.3, which records screenshots and
+validation evidence only.
+
+## Current status after 80c
+
+- **80c** — done via PR #425 (`fa42f37`): read-only goal sidebar.
+- **80d** — next: Talk/Factory view switch and the explicit "Put it in the factory" start action.
+- **Job 82** — deferred: full assembly-line Factory redesign.

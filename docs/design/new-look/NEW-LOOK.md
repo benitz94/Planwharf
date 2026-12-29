@@ -2,8 +2,8 @@
 
 This folder holds the design the owner chose for Planwharf's new look.
 Build it in pieces, one goal per piece, in the order below. Piece 1 is done,
-and 80a–80b have delivered part of the Chat design; the remaining Chat work is
-80c–80d, followed by the Factory assembly line in section 3 as job 82. The
+and 80a–80c have delivered part of the Chat design; the remaining Chat work is
+80d, followed by the Factory assembly line in section 3 as job 82. The
 requirements below remain design intent for the pieces that are not yet
 delivered.
 
@@ -57,8 +57,15 @@ Each colour has the same meaning on every screen:
   and tests) and [#412](https://github.com/benitz94/Planwharf/pull/412)
   (screenshot tests and synthetic captures under docs/images/job80b/); see the
   [80b validation record](../../../native/porting/jobs/80b-validation.md).
-  80c goal sidebar is next; 80d Talk/Factory navigation and explicit start
-  remain. The section 3 Factory assembly line is job 82.
+  80c is done: it delivered the read-only goal sidebar showing the goal, condition outcomes,
+  assigned team roles and provider dots, and current progress, merged as
+  [#425](https://github.com/benitz94/Planwharf/pull/425) (`fa42f37`); see the
+  [80c validation record](../../../native/porting/jobs/80c-validation.md) and
+  [EN/IT captures at 1920×1080 and 900×1080](../../images/job80c/). The merged
+  sidebar implementation is distinct from 80c.3, which records screenshots and
+  validation evidence only. 80d
+  Talk/Factory navigation and explicit start is next. The section 3 Factory
+  assembly line is job 82.
 - When the crew needs a decision, the lead brings it in an orange box with
   one button per choice. The answer goes back to the lead.
 - A goal sheet sits on the right side. It shows:
