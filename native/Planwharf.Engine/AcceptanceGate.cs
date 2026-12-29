@@ -1304,6 +1304,7 @@ public static class AcceptanceGate
         process.EnableRaisingEvents = true;
         try
         {
+            CrewMemory.Limit(process.StartInfo);
             if (!process.Start())
             {
                 events.Error("spawn failed");
