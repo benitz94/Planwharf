@@ -402,6 +402,16 @@ public static class ActivityEvidence
     static readonly Regex AntigravityExit = new(
         @"^\s*(?:The tool's output was truncated due to being too long\.[^\n]*\n\s*Here is a preview with the middle of the output truncated:\s*)?"
         + @"(?:Duration: [\dhms. ]+\r?\n\s*)?Command exited with code (-?\d+)\.", Js);
+    static readonly Regex OutputTitle = new(@"^\s*(?:Command output:[ \t]*(?:\r?\n|$))?", Js);
+
+    /// <summary>What the command itself printed, without the lines that an Antigravity worker's tool writes before it.</summary>
+    public static string CommandOutput(string? output)
+    {
+        var text = output ?? "";
+        var exit = AntigravityExit.Match(text);
+        return exit.Success ? OutputTitle.Replace(text[exit.Length..], "", 1) : text;
+    }
+
     static readonly Regex StructuredHint = new(@"^\s*[\[{]|""(?:event|step_update|tool_name|tool_info|item|type)""\s*:", Js);
 
     public static string Redact(string? value)

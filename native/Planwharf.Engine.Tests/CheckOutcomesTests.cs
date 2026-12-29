@@ -576,6 +576,33 @@ public class CheckOutcomesTests
         Assert.Equal(CheckOutcomes.Unknown, CheckOutcomes.Aggregate([Ran("rg -l x", 1, "")])["outcome"]!.GetValue<string>());
     }
 
+    // Owner's attempt-498, 29 December 2026: the final check swapped two digits of a commit in a "git diff", every test
+    // had passed, and the part stopped as "Tests failed".
+    [Theory]
+    [InlineData("git diff a3d74f96d5f40e637e6f539cff62990fc538d480 -- native/Planwharf.Engine/Strings.cs", 128, "fatal: bad object a3d74f96d5f40e637e6f539cff62990fc538d480", false)]
+    [InlineData("/bin/bash -lc 'git status --short && git log -3 mian'", 128, "fatal: ambiguous argument 'mian': unknown revision or path not in the working tree.", false)]
+    [InlineData("git diff abc..def", 128, "fatal: Invalid revision range abc..def", false)]
+    // A search that found nothing, as this worker's tool writes it.
+    [InlineData("grep -rn TODO src", 1, "", false)]
+    // Git was asked a question, something else ran too, or git failed for another reason.
+    [InlineData("git diff --check a3d74f9", 128, "fatal: bad object a3d74f9", true)]
+    [InlineData("npm test && git show abc", 128, "fatal: bad object abc", true)]
+    [InlineData("git status", 128, "fatal: not a git repository", true)]
+    [InlineData("node show.js", 128, "fatal: bad object abc", true)]
+    [InlineData("grep -rn TODO missing", 2, "grep: missing: No such file or directory", true)]
+    [InlineData("npm test", 1, "", true)]
+    public void A_mistyped_commit_and_an_empty_search_are_no_failed_tests(string command, int exit, string output, bool unmet)
+    {
+        foreach (var before in new[] { "", $"Command exited with code {exit}.\n\nCommand output:\n", $"Duration: 16s\nCommand exited with code {exit}.\n\nCommand output:\n" })
+        {
+            JsonObject Ran(string text, int code, string said) => new() { ["command"] = text, ["attemptId"] = "attempt-498", ["provenance"] = "observed", ["exitCode"] = code, ["output"] = said };
+            var tests = Ran("dotnet test", 0, "Passed!");
+            Assert.Equal(unmet, CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([tests, Ran(command, exit, before + output)])));
+            // Alone it proves nothing.
+            Assert.True(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([Ran(command, exit, before + output)])));
+        }
+    }
+
     // Owner, 27 December 2026: a mistyped folder of Planwharf and a summary that spoke of a timeout held good work back.
     [Fact]
     public void Looking_in_Planwharfs_own_folder_and_words_about_a_timeout_do_not_hold_verified_work_back()

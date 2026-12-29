@@ -74,8 +74,19 @@ public static class CommandProof
     /// (owner's attempt-392, 27 December 2026). With -q the exit code is what was asked for, so it stays a check.
     /// </summary>
     public static bool FoundNothing(string? command, int? exit, string? output) =>
-        exit == 1 && string.IsNullOrWhiteSpace(output) && Split(ActivityEvidence.UnwrapShell(command ?? "")) is { } parts &&
+        exit == 1 && string.IsNullOrWhiteSpace(ActivityEvidence.CommandOutput(output)) && Split(ActivityEvidence.UnwrapShell(command ?? "")) is { } parts &&
         parts.All(part => part.Before is "" or "&&") && parts.Where(part => Folder(part.Text) is null).ToList() is [var only] && Searches.IsMatch(only.Text);
+
+    static readonly Regex NoSuchCommit = new(@"^fatal: (?:bad object |bad revision |invalid object name |ambiguous argument .*unknown revision|invalid revision range )",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Multiline);
+
+    /// <summary>
+    /// A command that only shows something, given a commit that git does not know: it showed nothing and tested nothing.
+    /// The final check swapped two digits of a commit in a "git diff", and finished work whose tests had all passed read
+    /// as "Tests failed" (owner's attempt-498, 29 December 2026).
+    /// </summary>
+    public static bool NamedNoCommit(string? command, int? exit, string? output) =>
+        exit == 128 && NoSuchCommit.IsMatch(ActivityEvidence.CommandOutput(output)) && OnlyShows(ActivityEvidence.UnwrapShell(command ?? ""));
 
     static readonly Regex Expected = new(@"^\s*expected exit(?: code)?\s*[:=]?\s*(\d{1,3})\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     // A word of the command that names a check ("unittest", "--test", "test:unit"), or a script file named after one.
