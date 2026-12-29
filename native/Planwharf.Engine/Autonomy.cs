@@ -346,7 +346,7 @@ public static class Autonomy
         else parts.Add("- none recorded");
         parts.Add("Inspect the project folder (files, git log, git diff) to see what is already done. Do not edit files.");
         parts.Add("If steps stopped on tests or checks outside their own files, give those failures to one part that may change those files (or to the part that wires the work together), instead of repeating the same parts.");
-        parts.Add("Put in next the complete remaining work, naming what is already done so the crew does not redo it. Planwharf prepares it and you split it into parts again, so a step that was too big becomes several smaller ones. If a blocker needs the owner (an approval, a key, a decision), say so in next.");
+        parts.Add("Put in next the complete remaining work, naming what is already done so the crew does not redo it. Planwharf prepares it and you split it into parts again, so a step that was too big becomes several smaller ones. If the work cannot go on without the owner (a permission, a program to install, a key, a decision), do not plan around it: set next to null and add ownerNeeds to your reply, an array with every such request, each in plain words and with the exact command when there is one to run.");
         parts.Add(LeadInstructions());
         return string.Join("\n", parts);
     }
@@ -626,6 +626,8 @@ public static class Autonomy
             ["assumptions"] = assumptionsArr
         };
         if (summary.Length > 0) result["summary"] = summary;
+        if (!done && OwnerNeeds.Named(parsed["ownerNeeds"]) is { Count: > 0 } needs)
+            result["ownerNeeds"] = new JsonArray(needs.Select(need => (JsonNode?)JsonValue.Create(need)).ToArray());
         return result;
     }
 

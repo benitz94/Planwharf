@@ -565,6 +565,7 @@ public sealed class ExecutionTests
         public Func<int, bool>? Kill { get; set; }
         public bool FailPersist { get; set; }
         public int Launches;
+        public JsonObject? LastRequest;
         public string Clock = "2026-01-01T00:00:00.000Z";
         public Worktrees.GitRunner? Git { get; set; }
         public JsonObject? Next;
@@ -586,7 +587,8 @@ public sealed class ExecutionTests
             LeadId = () => "lead", SessionId = Session, NewId = () => "stable", Plan = Plan,
             IsProcessAlive = pid => { Calls.Add("alive:" + pid); return CheckAlive?.Invoke(pid) ?? Alive; },
             KillWorker = pid => Kill?.Invoke(pid) ?? true,
-            SpawnWorker = _ => { Launches++; return new JsonObject { ["pid"] = 100 + Launches }; },
+            SpawnWorker = request => { Launches++; LastRequest = request; return new JsonObject { ["pid"] = 100 + Launches }; },
+            OwnerAnswers = project => project == "p" ? "ANSWERS OF THE OWNER" : "",
             Persist = () => { Calls.Add("persist"); if (FailPersist) throw new IOException("persist failed"); },
             OnRefusal = (model, reason) => Calls.Add("refusal:" + model + ":" + reason),
             Replacement = (_, excluded) => { Calls.Add("replacement:" + string.Join(",", excluded)); return Next; },
@@ -912,16 +914,29 @@ public sealed class ExecutionTests
     }
 
     [Fact]
-    public void NewDecisionLinePreservesJavaScriptReferenceErrorAndPartialState()
+    public void Every_worker_gets_the_owners_answers_and_is_told_to_ask_for_everything_at_once()
+    {
+        var detail = Text(new CollectionFixture().LastRequest!["job"]!["detail"]);
+        Assert.Contains("ANSWERS OF THE OWNER", detail);
+        Assert.Contains("first find out everything that is missing", detail);
+        Assert.Contains("starts with \"" + OwnerNeeds.Prefix + "\"", detail);
+    }
+
+    [Fact]
+    public void A_question_in_the_summary_reaches_the_owner_and_the_step_is_closed()
     {
         var f = new CollectionFixture(); var result = f.Result();
-        result["summary"] = "Needs your decision: Choose | suggestion: yes | breaks: no";
-        f.Evidence(result);
-        Assert.Equal("item is not defined", Assert.Throws<InvalidOperationException>(() => f.Collect()).Message);
+        result["summary"] = "Needs your decision: Choose | suggestion: yes | breaks: no\nNeeds your decision: Delete the old data? | suggestion: keep it | breaks: yes";
+        f.Evidence(result); f.Collect();
         Assert.Single(f.Bridge.Data.Results); Assert.Equal("COMPLETE", Text(f.Sub["status"]));
-        Assert.Empty(f.Bridge.Data.Decisions); Assert.Equal("active", Text(f.Attempts.GetAttempts()[0]["status"]));
-        Assert.Null(f.Part["validatedResultStatus"]); Assert.Empty(Execution.ReadStepTimes("synthetic", f.Files));
-        f.Bridge.Reconcile(f.Mega); Assert.Single(f.Bridge.Data.Results);
+        Assert.NotEqual("active", Text(f.Attempts.GetAttempts()[0]["status"]));
+        Assert.Equal("COMPLETE", Text(f.Part["validatedResultStatus"])); Assert.Single(Execution.ReadStepTimes("synthetic", f.Files));
+        Assert.Equal(2, f.Bridge.Data.Decisions.Count);
+        Assert.Equal("Choose", Text(f.Bridge.Data.Decisions[0]!["text"])); Assert.Equal("yes", Text(f.Bridge.Data.Decisions[0]!["answer"]));
+        // The one that could lose something waits for the owner.
+        Assert.Equal("Delete the old data?", Text(f.Bridge.Data.Decisions[1]!["text"])); Assert.Equal("keep it", Text(f.Bridge.Data.Decisions[1]!["suggestion"]));
+        Assert.Equal("", Text(f.Bridge.Data.Decisions[1]!["answer"])); Assert.True(f.Bridge.Data.Decisions[1]!["breaks"]!.GetValue<bool>());
+        f.Bridge.Reconcile(f.Mega); Assert.Equal(2, f.Bridge.Data.Decisions.Count);
     }
 
     [Theory]

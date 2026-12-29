@@ -456,12 +456,21 @@ public sealed partial class Orchestrator
     {
         var checkpointReason = Text((row["checkpoint"] as JsonObject)?["reason"]);
         var reason = checkpointReason == "worker failure" ? "a step failed" : "a step stopped blocked or part way";
+        // A missing permission or program is not a lack of progress: no other plan or model helps, only the owner's answer.
+        if (OwnerNeeds.In(results.OfType<JsonObject>()) is { Count: > 0 } needs)
+        {
+            AutonomyAskOwner(projectId, megaTaskId, needs);
+            AutonomyStop(projectId, settings, "NEEDS_OWNER");
+            return;
+        }
         var stalls = (int?)(AutonomyNum(settings["stalls"])) ?? 0;
         if (stalls >= 2)
         {
-            var blocker = results.OfType<JsonObject>().SelectMany(r => (r["blockers"] as JsonArray ?? []).OfType<JsonNode>().Select(b => Text(b)))
-                .FirstOrDefault(b => !string.IsNullOrEmpty(b))
-                ?? Text(results.OfType<JsonObject>().LastOrDefault()?["summary"])
+            // Every blocker, not only the first: the owner saw one request of several (29 December 2026).
+            var blockers = results.OfType<JsonObject>().Where(r => Text(r["status"]) != "COMPLETE")
+                .SelectMany(r => (r["blockers"] as JsonArray ?? []).Select(Text)).Where(b => b.Length > 0).Distinct().ToList();
+            var blocker = blockers.Count > 0 ? string.Join("\n", blockers.Select(b => (blockers.Count > 1 ? "- " : "") + AutonomyClip(b, 2000))) : null;
+            blocker ??= Text(results.OfType<JsonObject>().LastOrDefault()?["summary"])
                 ?? "no result was recorded";
             var decisions = Store["execution"]?["decisions"] as JsonArray;
             if (decisions is not null)
@@ -475,7 +484,7 @@ public sealed partial class Orchestrator
                     ["breaks"] = true,
                     ["at"] = _now(),
                     ["answer"] = "",
-                    ["text"] = $"The crew made no progress twice in a row (no step finished, no file changed, or the same step stopped for the same reason). Last blocker: {AutonomyClip(blocker, 400)} How should it continue?",
+                    ["text"] = $"The crew made no progress twice in a row (no step finished, no file changed, or the same step stopped for the same reason). Last {(blockers.Count > 1 ? "blockers:\n" : "blocker: ")}{blocker}{(blockers.Count > 1 ? "\n" : " ")}How should it continue?",
                     ["suggestion"] = "Continue: split the remaining work into smaller parts and try other models"
                 });
             }
@@ -489,6 +498,18 @@ public sealed partial class Orchestrator
             ["name"] = Text(item["project"]?["name"]), ["goal"] = goal ?? (JsonNode?)null, ["asked"] = AskedFor(item), ["results"] = results, ["reason"] = reason
         }), megaTaskId, cancellationToken).ConfigureAwait(false);
     }
+
+    void AutonomyAskOwner(string projectId, string megaTaskId, IReadOnlyList<string> needs)
+    {
+        if (Store["execution"]?["decisions"] is not JsonArray decisions) return;
+        var decision = OwnerNeeds.Decision(projectId, megaTaskId, needs, _now());
+        if (decisions.OfType<JsonObject>().Any(d => Text(d["id"]) == Text(decision["id"]))) return;
+        decisions.Add((JsonNode)decision);
+        Note(projectId, "The crew needs something only you can give. Planwharf stopped and asks you in Decisions: " + string.Join("; ", needs));
+    }
+
+    string OwnerAnswersFor(string projectId) =>
+        OwnerNeeds.Answers(Store["execution"]?["decisions"] as JsonArray, Store["asks"] as JsonArray, projectId);
 
     // ==================== askLeadDecision (via OrchestratorLeadQuestions) ====================
 
@@ -551,6 +572,9 @@ public sealed partial class Orchestrator
                             ["suggestion"] = Text(effect.Payload["suggestion"])
                         });
                     }
+                    break;
+                case "owner_needs":
+                    AutonomyAskOwner(effect.ProjectId ?? projectId, Text(effect.Payload["megaTaskId"]), OwnerNeeds.Named(effect.Payload["needs"]));
                     break;
                 case "lead_summary":
                     var megaId = Text(effect.Payload["megaTaskId"]);
@@ -918,7 +942,7 @@ public sealed partial class Orchestrator
         }
         var stalled = (Store["execution"]?["decisions"] as JsonArray ?? []).OfType<JsonObject>()
             .FirstOrDefault(d => Text(d["id"]) == decisionId && Text(d["projectId"]) == projectId
-                && Text(d["kind"]) == "no-progress" && !Truthy(d["answer"]));
+                && Text(d["kind"]) is "no-progress" or OwnerNeeds.Kind && !Truthy(d["answer"]));
         var answered = Bridge.AnswerDecision(projectId, decisionId, answer);
         if (stalled is not null && Truthy(answered["ok"])) AutonomyResumeAfterStall(projectId, stalled);
         return answered;
@@ -989,7 +1013,7 @@ public sealed partial class Orchestrator
         var megaGoal = Text((Store["execution"]?["megaTasks"] as JsonArray ?? []).OfType<JsonObject>()
             .FirstOrDefault(m => Text(m["id"]) == Text(decision["megaTaskId"]))?["goal"]);
         var decisionAnswer = Text(decision["answer"]);
-        var taskQuestion = $"Continue the stopped work{(!string.IsNullOrEmpty(megaGoal) ? " (" + megaGoal[..Math.Min(2000, megaGoal.Length)] + ")" : "")}. The owner said: {decisionAnswer}";
+        var taskQuestion = $"Continue the stopped work{(!string.IsNullOrEmpty(megaGoal) ? " (" + megaGoal[..Math.Min(2000, megaGoal.Length)] + ")" : "")}. {(Text(decision["kind"]) == OwnerNeeds.Kind ? "The crew had asked the owner: " + Text(decision["text"]) + "\n" : "")}The owner said: {decisionAnswer}";
         if (_options.PrepareTask is null) { settings["preparing"] = null; Persist(); return; }
         _ = Task.Run(async () =>
         {
@@ -1013,6 +1037,10 @@ public sealed partial class Orchestrator
             var pipelineJobs = (Store["pipelineJobs"] as JsonArray)?.OfType<JsonObject>().ToArray() ?? [];
             return AutonomyDelegatePipelineDecision(Store["execution"] as JsonObject, projectId, decisionId, pipelineJobs, ProjectLeadLabel(projectId, LeadModel()));
         }
+        // The lead cannot install a program or give the owner's permission.
+        if ((Store["execution"]?["decisions"] as JsonArray ?? []).OfType<JsonObject>().Any(d => Text(d["id"]) == decisionId
+            && Text(d["projectId"]) == projectId && Text(d["kind"]) == OwnerNeeds.Kind))
+            return new JsonObject { ["ok"] = false, ["reason"] = Strings.T("Only you can answer this: it asks for a permission, or for something to install or do on this computer.") };
         return Bridge.DelegateDecision(projectId, decisionId, ProjectLeadLabel(projectId, LeadModel()));
     }
 

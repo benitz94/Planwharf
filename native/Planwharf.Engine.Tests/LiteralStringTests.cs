@@ -64,7 +64,6 @@ public sealed class LiteralStringTests
         "Worker did not start.",
         "Worker does not belong to this running MegaTask.",
         "Worker is no longer active on this project.",
-        "item is not defined",
         "Could not stop the worker of \\\"{Execution.Text(sub[",
         "Could not terminate worker process tree(s): {string.Join(",
         "Model {modelIds[i]} cannot take slice {i + 1}.",

@@ -1201,6 +1201,15 @@ public static partial class OrchestratorLeadQuestions
             }
             return Stop("GOAL_REACHED", ok: true, parsed: decision);
         }
+        // Only the owner can unblock it: another plan or another model would stop at the same place.
+        if (OwnerNeeds.Named(Field(decision, "ownerNeeds")) is { Count: > 0 } needs && !string.IsNullOrEmpty(request.EvalMegaTaskId))
+        {
+            EmitEffect(services, effects, "owner_needs", request.ProjectId, new JsonObject
+            {
+                ["megaTaskId"] = request.EvalMegaTaskId, ["needs"] = new JsonArray(needs.Select(need => (JsonNode?)JsonValue.Create(need)).ToArray())
+            });
+            return Stop("NEEDS_OWNER", ok: true, parsed: decision);
+        }
         if (!Truth(Field(decision, "next"))) return new LeadDecisionResult(true, decision, Settings: nextSettings, Effects: effects);
 
         // Finished work the lead sends back again and again is a loop (job 52 on 2026-11-28, job 53 on 2026-11-29: each

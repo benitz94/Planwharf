@@ -109,7 +109,7 @@ public static class ProjectViews
         ["GOAL_REACHED"] = Strings.T("Goal reached"), ["LEAD_UNCONFIRMED"] = Strings.T("Finished: check the result"), ["UNREADABLE_LEAD_DECISION"] = Strings.T("Finished: check the result"),
         ["MEGATASK_LIMIT"] = Strings.T("Stopped: work limit reached"), ["REPEATED_FAILURE"] = Strings.T("Stopped: the same work failed three times"), ["NO_LEAD_AVAILABLE"] = Strings.T("Stopped: no lead available"), ["LEAD_FAILED"] = Strings.T("Stopped: the lead could not answer"),
         ["START_UNAVAILABLE"] = Strings.T("Stopped: could not start"), ["START_FAILED"] = Strings.T("Stopped: could not start"), ["NOTHING_STARTED"] = Strings.T("Stopped: no work started"),
-        ["APPROVAL_REFUSED"] = Strings.T("Stopped: work not approved"), ["AUTONOMY_ERROR"] = Strings.T("Stopped: error"), ["REVIEW_LOOP"] = Strings.T("Stopped: finished work sent back twice"), ["NO_PROGRESS"] = Strings.T("Stopped: no progress twice"), ["TIME_LIMIT"] = Strings.T("Stopped: time limit reached"),
+        ["APPROVAL_REFUSED"] = Strings.T("Stopped: work not approved"), ["AUTONOMY_ERROR"] = Strings.T("Stopped: error"), ["REVIEW_LOOP"] = Strings.T("Stopped: finished work sent back twice"), ["NO_PROGRESS"] = Strings.T("Stopped: no progress twice"), ["NEEDS_OWNER"] = Strings.T("Waiting for your answer"), ["TIME_LIMIT"] = Strings.T("Stopped: time limit reached"),
         ["GOAL_PART_BUILT"] = Strings.T("Part built: waiting for merge"), ["GOAL_PART_PR_CLOSED"] = Strings.T("Stopped: part pull request closed"),
         ["GOAL_SPLIT_PAUSED"] = Strings.T("Stopped: split chain paused"), ["GOAL_PART_FAILED"] = Strings.T("Stopped: split part failed")
     };
@@ -122,6 +122,7 @@ public static class ProjectViews
         ["LEAD_FAILED"] = Strings.T("The crew stopped: the lead could not answer"), ["START_UNAVAILABLE"] = Strings.T("The crew could not start the work."),
         ["START_FAILED"] = Strings.T("The crew could not start the work"), ["NOTHING_STARTED"] = Strings.T("The crew started no work"),
         ["APPROVAL_REFUSED"] = Strings.T("The work could not be approved"), ["AUTONOMY_ERROR"] = Strings.T("The crew stopped on an error"), ["REVIEW_LOOP"] = Strings.T("The lead sent finished work back twice in a row. Answer in Decisions: accept it as it is, or say what is really missing."), ["NO_PROGRESS"] = Strings.T("The crew made no progress twice in a row. Answer in Decisions how it should continue, and it starts again."),
+        ["NEEDS_OWNER"] = Strings.T("The crew needs something only you can give. Answer in Decisions, and it starts again."),
         ["TIME_LIMIT"] = Strings.T("The crew stopped: the time limit was reached."),
         ["GOAL_PART_BUILT"] = Strings.T("The current part is built. Merge its pull request so Planwharf can start the next part."),
         ["GOAL_PART_PR_CLOSED"] = Strings.T("The split part pull request was closed without merging. Review it, then press Resume or Let the crew do it to continue."),
