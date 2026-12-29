@@ -78,6 +78,23 @@ public class WorkAlertsTests
     }
 
     [Fact]
+    public void A_snag_that_Planwharf_is_fixing_does_not_call_the_owner_until_it_gives_up()
+    {
+        JsonObject Snapshot(string status, string? stop = null, string checkpoint = "blocked worker") => new()
+        {
+            ["autonomy"] = new JsonObject { ["one"] = new JsonObject { ["enabled"] = true, ["stopReason"] = stop } },
+            ["projects"] = new JsonArray(new JsonObject
+            {
+                ["id"] = "one", ["megaTask"] = new JsonObject { ["id"] = "m", ["title"] = "Work", ["status"] = status },
+                ["checkpoint"] = new JsonObject { ["reason"] = checkpoint }
+            })
+        };
+        Assert.Empty(WorkAlerts.Decide(Snapshot("RUNNING"), Snapshot("PAUSED"), new()));
+        Assert.Single(WorkAlerts.Decide(Snapshot("PAUSED"), Snapshot("PAUSED", "NO_PROGRESS"), new()));
+        Assert.Single(WorkAlerts.Decide(Snapshot("RUNNING"), Snapshot("PAUSED", checkpoint: "stop"), new()));
+    }
+
+    [Fact]
     public void Startup_and_step_completion_do_not_alert()
     {
         Assert.Empty(WorkAlerts.Decide(null, SampleState.Finished(), new()));

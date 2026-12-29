@@ -28,6 +28,9 @@ public static class Autonomy
     static readonly string[] SIZES = ["light", "normal", "heavy"];
     static readonly string[] WORK_ENDED = ["worker failure", "blocked worker"];
 
+    /// <summary>The checkpoint of a step that failed or stopped: the lead takes it from there. Any other one is a pause.</summary>
+    public static bool WorkEnded(string? checkpointReason) => checkpointReason is not null && WORK_ENDED.Contains(checkpointReason);
+
     public static JsonObject CreateSettings(string sessionId, string at) => new()
     {
         ["enabled"] = true,

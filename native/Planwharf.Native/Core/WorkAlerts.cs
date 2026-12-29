@@ -62,6 +62,9 @@ public static class WorkAlerts
         if (stop.Length > 0) return "needs you";
         var status = S(row["megaTask"]?["status"]).ToUpperInvariant();
         if (status == "COMPLETE") return !checks.IsLegacy && !checks.HasUnmet ? "done" : "needs you";
+        // Planwharf is already looking for a way to go on: it needs the owner only if it gives up (29 December 2026).
+        if (status is "FAILED" or "PAUSED" && B(snapshot["autonomy"]?[S(row["id"])]?["enabled"])
+            && !B(row["goalSplit"]?["chainPaused"]) && Autonomy.WorkEnded(S(row["checkpoint"]?["reason"]))) return "";
         if (status is "FAILED" or "BLOCKED" or "PAUSED" or "READY_FOR_APPROVAL") return "needs you";
         return "";
     }
