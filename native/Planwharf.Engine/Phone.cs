@@ -1130,6 +1130,9 @@ public sealed class PhoneNotifier
                 _snags[id] = _clock();
                 statusAlert = "snag";
             }
+            // Planwharf gave up with a question for the owner: the question says more than "Stopped".
+            if (statusAlert is "stopped" or "failed" && !snagTooLong && Phone.S(p["autonomy"]?["stopReason"]).Length > 0
+                && p["openDecisions"] is JsonArray { Count: > 0 }) statusAlert = "needs_owner";
 
             _stepStates.TryGetValue(id, out var prevStep);
             var step = Phone.RunningStep(p, Phone.S(prevStep?["subTaskId"]));

@@ -1085,6 +1085,18 @@ public sealed class PhoneTests
         project["autonomy"]!["stopReason"] = "NO_PROGRESS";
         Assert.Contains(status == "failed" ? "Failed ❌" : "Stopped ⏹", Assert.Single(await Next()));
 
+        // With a question for the owner, the question is what the phone shows.
+        project["status"] = "watching";
+        Assert.Single(await Next());
+        Snag();
+        Assert.Contains("Snag: fixing it", Assert.Single(await Next()));
+        project["openDecisions"] = new JsonArray(new JsonObject { ["id"] = "d1", ["text"] = "Install cmake and answer." });
+        project["autonomy"]!["stopReason"] = "NEEDS_OWNER";
+        var question = Assert.Single(await Next());
+        Assert.Contains("Install cmake and answer.", question);
+        Assert.DoesNotContain("Stopped", question);
+        project.Remove("openDecisions");
+
         // The lead can also find that the goal was reached all the same.
         project["status"] = "watching";
         Assert.Single(await Next());
