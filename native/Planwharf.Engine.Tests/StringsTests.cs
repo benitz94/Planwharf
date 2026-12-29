@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Linq;
 using System.Reflection;
 using Planwharf.Engine;
 using Xunit;
@@ -22,7 +23,8 @@ public sealed class StringsTests
     {
         var english = English();
         Assert.NotEmpty(english);
-        Assert.All(english, pair => Assert.Equal(pair.Key, pair.Value));
+        // Scoped sidebar keys have their English labels asserted by GoalSidebarStringsTests.
+        Assert.All(english.Where(pair => !pair.Key.StartsWith("Goal sidebar: ", StringComparison.Ordinal)), pair => Assert.Equal(pair.Key, pair.Value));
         Assert.Equal("en", Strings.CurrentLanguage);
         Assert.Equal("Language", Strings.T("Language"));
         Assert.Equal("unknown.key", Strings.T("unknown.key"));
@@ -64,7 +66,8 @@ public sealed class StringsTests
             Assert.Contains(key, English().Keys);
             Assert.NotEqual(key, translated);
             Assert.Equal(translated, Strings.T(key, "it"));
-            Assert.Equal(key, Strings.T(key, "en"));
+            // Scoped sidebar keys have their English label asserted by GoalSidebarStringsTests.
+            Assert.Equal(English()[key], Strings.T(key, "en"));
         }
         Assert.Equal("User-authored goal", Strings.T("User-authored goal", "it"));
         Assert.Equal("en", Strings.CurrentLanguage);
@@ -153,5 +156,54 @@ public sealed class StringsTests
         var italianTexts = checkOutcomeKeys.Select(key => italian[key]).ToArray();
         Assert.Equal(italianTexts.Length, italianTexts.Distinct(StringComparer.Ordinal).Count());
     }
+}
 
+[Collection("Localization")]
+public sealed class GoalSidebarStringsTests
+{
+    [Theory]
+    [InlineData("Goal", "Goal", "Obiettivo")]
+    [InlineData("Goal sidebar: Team", "Team", "Squadra")]
+    [InlineData("Goal sidebar: Progress", "Progress", "A che punto")]
+    [InlineData("Goal sidebar: Build", "Build", "Costruisce")]
+    [InlineData("Goal sidebar: Verify", "Verify", "Controlla")]
+    [InlineData("Goal sidebar: Review", "Review", "Revisione")]
+    [InlineData("Goal sidebar: Research", "Research", "Ricerca")]
+    [InlineData("Goal sidebar: Done", "Done", "Fatto")]
+    [InlineData("Goal sidebar: Completed", "Completed", "Completato")]
+    [InlineData("Goal sidebar: Work stopped", "Work stopped", "Lavoro interrotto")]
+    [InlineData("Work cancelled", "Work cancelled", "Lavoro annullato")]
+    [InlineData("Waiting for approval", "Waiting for approval", "In attesa di approvazione")]
+    [InlineData("Current stage", "Current stage", "Fase attuale")]
+    [InlineData("Passed", "Passed", "Superato")]
+    [InlineData("Failed", "Failed", "Non superato")]
+    [InlineData("Unknown", "Unknown", "Sconosciuto")]
+    [InlineData("In progress", "In progress", "In corso")]
+    [InlineData("Not started", "Not started", "Non iniziato")]
+    [InlineData("No goal recorded", "No goal recorded", "Nessun obiettivo registrato")]
+    [InlineData("No conditions recorded", "No conditions recorded", "Nessuna condizione registrata")]
+    [InlineData("No team assigned", "No team assigned", "Nessuna squadra assegnata")]
+    [InlineData("Reading this project\u0027s team\u2026", "Reading this project\u0027s team\u2026", "Lettura della squadra del progetto\u2026")]
+    public void Sidebar_labels_have_the_expected_English_and_Italian_text(string key, string english, string italian)
+    {
+        Assert.Equal(english, Strings.T(key, "en"));
+        Assert.Equal(italian, Strings.T(key, "it"));
+        if (key != english) Assert.Equal(english, Strings.T(english, "it"));
+    }
+
+    [Theory]
+    [InlineData("en", "dotnet test: Failed", "Build: In progress", "Model X · Lead")]
+    [InlineData("it", "dotnet test: Non superato", "Costruisce: In corso", "Model X · Lead")]
+    public void Accessible_sidebar_labels_keep_recorded_text(string language, string condition, string stage, string member)
+    {
+        var saved = Strings.CurrentLanguage;
+        try
+        {
+            Strings.CurrentLanguage = language;
+            Assert.Equal(condition, Strings.Format("{0}: {1}", "dotnet test", Strings.T("Failed")));
+            Assert.Equal(stage, Strings.Format("{0}: {1}", Strings.T("Goal sidebar: Build"), Strings.T("In progress")));
+            Assert.Equal(member, Strings.Format("{0} · {1}", "Model X", Strings.T("Lead")));
+        }
+        finally { Strings.CurrentLanguage = saved; }
+    }
 }

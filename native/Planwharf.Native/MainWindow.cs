@@ -1,6 +1,7 @@
 using Planwharf.Engine;
 using System.Text.Json.Nodes;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
@@ -13,7 +14,7 @@ using Planwharf.Native.Core;
 namespace Planwharf.Native;
 
 // The main window: projects on the left, the chat with the lead and the crew's work in the middle,
-// and Team or Settings on the right when opened.
+// and the goal sheet or an open tool on the right.
 public sealed partial class MainWindow : Window
 {
     readonly ListBox projectList = new() { Background = Brushes.Transparent, Padding = new Thickness(0) };
@@ -119,7 +120,7 @@ public sealed partial class MainWindow : Window
         new DispatcherTimer(TimeSpan.FromSeconds(20), DispatcherPriority.Background, (_, _) => ShowNow()).Start();
 
         badge = new Border { Background = Palette.Surface2, CornerRadius = new CornerRadius(99), Padding = new Thickness(8, 1), Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Child = badgeText };
-        var tools = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var tools = new WrapPanel { LineSpacing = 6, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
         foreach (var (mode, button) in sideButtons)
         {
             tools.Children.Add(button);
@@ -136,20 +137,39 @@ public sealed partial class MainWindow : Window
                 (Application.Current?.ApplicationLifetime as Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime)?.Shutdown();
         };
         tools.Children.Add(quit);
-        // The title gives way to the tabs: it ends in … when the side panel is open, as in the chat page.
+        // The header spans the conversation and right panel. Give the tools a wrapping row when space is tight.
         title.TextTrimming = TextTrimming.CharacterEllipsis;
         DockPanel.SetDock(badge, Dock.Right);
         var named = new DockPanel { HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 12, 0), Children = { badge, title } };
-        var headerRow = new DockPanel { Children = { tools, named } };
-        DockPanel.SetDock(tools, Dock.Right);
+        var headerRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), RowDefinitions = new RowDefinitions("Auto,Auto"), Children = { named, tools } };
+        Grid.SetColumn(tools, 1);
         title.FontSize = 18;
         var header = new Border { BorderBrush = Palette.Line, BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(20, 12), Child = headerRow };
+        header.SizeChanged += (_, e) =>
+        {
+            var narrow = e.NewSize.Width < 1000;
+            Grid.SetColumn(tools, narrow ? 0 : 1);
+            Grid.SetRow(tools, narrow ? 1 : 0);
+            Grid.SetColumnSpan(tools, narrow ? 2 : 1);
+            tools.Margin = narrow ? new Thickness(0, 6, 0, 0) : default;
+        };
 
         dropButton.Margin = new Thickness(8, 0, 0, 0); dropButton.IsVisible = false;
         ToolTip.SetTip(dropButton, Strings.T("Close the stopped work, so the crew can start a new goal. Files in the project folder stay as they are."));
         dropButton.Click += async (_, _) => await DropWorkAsync();
-        var actions = new DockPanel { Margin = new Thickness(0, 0, 0, 8), Children = { actionButton, dropButton, hint } };
-        DockPanel.SetDock(actionButton, Dock.Left); DockPanel.SetDock(dropButton, Dock.Left);
+        var workButtons = new WrapPanel { LineSpacing = 4, Children = { actionButton, dropButton } };
+        var actions = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), RowDefinitions = new RowDefinitions("Auto,Auto"),
+            Margin = new Thickness(0, 0, 0, 8), Children = { workButtons, hint } };
+        Grid.SetColumn(hint, 1);
+        actions.SizeChanged += (_, e) =>
+        {
+            var narrow = e.NewSize.Width < 440;
+            Grid.SetColumnSpan(workButtons, narrow ? 2 : 1);
+            Grid.SetColumn(hint, narrow ? 0 : 1);
+            Grid.SetRow(hint, narrow ? 1 : 0);
+            Grid.SetColumnSpan(hint, narrow ? 2 : 1);
+            hint.Margin = narrow ? new Thickness(0, 4, 0, 0) : new Thickness(10, 0, 0, 0);
+        };
         send.Margin = new Thickness(8, 0, 0, 0); send.VerticalAlignment = VerticalAlignment.Stretch; send.VerticalContentAlignment = VerticalAlignment.Center;
         input.CornerRadius = new CornerRadius(14);
         var composer = new DockPanel { Children = { send, input } };
@@ -161,8 +181,8 @@ public sealed partial class MainWindow : Window
             var id = projectId;
             await DoAsync(() => api.SetChatModeAsync(id, mode), Strings.T("Saved."));
         });
-        var middle = new DockPanel { Children = { header, footer, new Panel { Children = { threadScroll, toBottom } } } };
-        DockPanel.SetDock(header, Dock.Top); DockPanel.SetDock(footer, Dock.Bottom);
+        var middle = new DockPanel { Children = { footer, new Panel { Children = { threadScroll, toBottom } } } };
+        DockPanel.SetDock(footer, Dock.Bottom);
         var close = Look.Button("", "close", Look.Kind.Quiet);
         close.Content = Look.Icon("close", 18); close.Padding = new Thickness(6); close.Foreground = Palette.Text;
         ToolTip.SetTip(close, Strings.T("Close"));
@@ -173,9 +193,20 @@ public sealed partial class MainWindow : Window
         sidePanel = new Border { Width = 380, IsVisible = false, Background = Palette.Panel, BorderBrush = Palette.Line, BorderThickness = new Thickness(1, 0, 0, 0),
             Child = new DockPanel { Children = { sideHead, new ScrollViewer { Content = side, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled } } } };
 
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("260,*,Auto") };
-        grid.Children.Add(left); grid.Children.Add(middle); grid.Children.Add(sidePanel);
-        Grid.SetColumn(middle, 1); Grid.SetColumn(sidePanel, 2);
+        goalSidebarScroll = new ScrollViewer { Content = goalSidebarContent, Focusable = true, IsScrollChainingEnabled = false,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        AutomationProperties.SetAutomationId(goalSidebarScroll, "GoalSidebarScroll");
+        goalSidebar = new Border { Width = 250, IsVisible = false, Background = Palette.Panel, BorderBrush = Palette.Line,
+            BorderThickness = new Thickness(1, 0, 0, 0), Child = goalSidebarScroll };
+        AutomationProperties.SetAutomationId(goalSidebar, "GoalSidebar");
+
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("260,*,Auto"), RowDefinitions = new RowDefinitions("Auto,*") };
+        grid.Children.Add(left); grid.Children.Add(header); grid.Children.Add(middle); grid.Children.Add(goalSidebar); grid.Children.Add(sidePanel);
+        Grid.SetRowSpan(left, 2);
+        Grid.SetColumn(header, 1); Grid.SetColumnSpan(header, 2);
+        Grid.SetRow(middle, 1); Grid.SetColumn(middle, 1);
+        Grid.SetRow(goalSidebar, 1); Grid.SetColumn(goalSidebar, 2);
+        Grid.SetRow(sidePanel, 1); Grid.SetColumn(sidePanel, 2);
         Content = grid;
 
         send.Click += async (_, _) => await SendAsync();
@@ -405,6 +436,7 @@ public sealed partial class MainWindow : Window
         CheckTimedStop();
         var view = ProjectViews.Project(snapshot!, projectId);
         RenderFooter(view);
+        RenderGoalSidebar(view?.Id);
         if (view == null)
         {
             title.Text = Strings.T("Welcome"); badgeText.Text = "";
@@ -932,7 +964,7 @@ public sealed partial class MainWindow : Window
         {
             var choices = TeamViews.ModelsFor(team, step.Role).ToList();
             if (choices.All(m => m.Id != step.ModelId)) choices.Insert(0, new TeamModel(step.ModelId, step.Model.Length > 0 ? step.Model : Strings.T("not assigned"), "", null, true, null, false, false, false, false, false));
-            var menu = new ComboBox { ItemsSource = choices.Select(m => m.Label + (m.QuotaLeft is { } left ? Strings.Format(" \u00B7 {0}% left", left) : "")).ToList(), SelectedIndex = choices.FindIndex(m => m.Id == step.ModelId), MinWidth = 220 };
+            var menu = new ComboBox { ItemsSource = choices.Select(m => m.Label + (m.QuotaLeft is { } left ? Strings.Format(" \u00B7 {0}% left", left) : "")).ToList(), SelectedIndex = choices.FindIndex(m => m.Id == step.ModelId), MinWidth = 140 };
             // While the menu is open the chat is not redrawn, or the menu and the choice would vanish under the pointer.
             menu.DropDownOpened += (_, _) => menuOpen = true;
             menu.DropDownClosed += (_, _) => { menuOpen = false; threadSig = null; };
@@ -941,7 +973,9 @@ public sealed partial class MainWindow : Window
         }
         var (roleColor, roleSoft, roleIcon) = Palette.Role(step.Role);
         var main = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center, Children = {
-            new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { new TextBlock { Text = Strings.T(step.Role), Foreground = roleColor, FontWeight = FontWeight.Bold, VerticalAlignment = VerticalAlignment.Center },
+            // Beside the goal sidebar a narrow window leaves little room: the model moves to its own line
+            // instead of running over the status badge and out of the card.
+            new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, Children = { new TextBlock { Text = Strings.T(step.Role), Foreground = roleColor, FontWeight = FontWeight.Bold, VerticalAlignment = VerticalAlignment.Center },
                 new TextBlock { Text = "·", Foreground = Palette.Muted, VerticalAlignment = VerticalAlignment.Center }, model } } } };
         var lineText = step.PlainLine.Length > 0 ? step.PlainLine : step.Title;
         if (lineText.Length > 0) main.Children.Add(Line(lineText, Palette.Text, 14));
@@ -954,8 +988,23 @@ public sealed partial class MainWindow : Window
         status.VerticalAlignment = VerticalAlignment.Top; status.Margin = new Thickness(8, 2, 0, 0);
         var tile = Look.Tile(roleIcon, roleColor, roleSoft, 34, 18, 10);
         tile.VerticalAlignment = VerticalAlignment.Top; tile.Margin = new Thickness(0, 0, 10, 0);
-        var row = new DockPanel { Children = { status, tile, main } };
-        DockPanel.SetDock(status, Dock.Right); DockPanel.SetDock(tile, Dock.Left);
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), RowDefinitions = new RowDefinitions("Auto,Auto"),
+            Children = { tile, main, status } };
+        Grid.SetColumn(main, 1);
+        Grid.SetColumn(status, 2);
+        if (model is ComboBox selector)
+        {
+            row.SizeChanged += (_, e) =>
+            {
+                var narrow = e.NewSize.Width < 250;
+                Grid.SetRow(main, narrow ? 1 : 0);
+                Grid.SetColumn(main, narrow ? 0 : 1);
+                Grid.SetColumnSpan(main, narrow ? 3 : 1);
+                main.Margin = narrow ? new Thickness(0, 4, 0, 0) : default;
+                selector.MinWidth = narrow ? 0 : 140;
+                tile.IsVisible = e.NewSize.Width >= 130;
+            };
+        }
         return new Border { Background = Palette.Card, BorderBrush = Palette.Line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12), Padding = new Thickness(10), Child = row };
     }
 

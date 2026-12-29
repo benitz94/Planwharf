@@ -1,3 +1,4 @@
+using Avalonia.Automation;
 using System.Text.Json.Nodes;
 using Avalonia;
 using Avalonia.Controls;
@@ -83,6 +84,42 @@ public class ClearerScreensTests
         var step = view.Work.Steps[0];
         Assert.Equal("Opus builds the forecast page.", step.PlainLine);
         Assert.StartsWith("Long instructions for the worker", step.Instruction);
+    }
+
+    [AvaloniaTheory]
+    [InlineData("en")]
+    [InlineData("it")]
+    public void Narrow_chat_keeps_the_work_model_selector_inside_the_card_with_logs_open(string language)
+    {
+        var oldLanguage = Strings.CurrentLanguage;
+        Strings.CurrentLanguage = language;
+        var state = SampleState.Working();
+        state["projects"]![0]!["subTasks"]![1]!["status"] = "PENDING";
+        var window = new MainWindow("layout-test") { Width = 900, Height = 900 };
+        window.Show();
+        try
+        {
+            window.Show(state);
+            foreach (var side in new string?[] { null, "logs", null })
+            {
+                window.OpenSide(side);
+                window.UpdateLayout();
+                Dispatcher.UIThread.RunJobs();
+                var menu = Assert.Single(window.GetVisualDescendants().OfType<ComboBox>(),
+                    candidate => candidate.ItemsSource?.OfType<string>().Any(label => label.StartsWith("GPT-6 Astra", StringComparison.Ordinal)) == true);
+                var card = menu.GetVisualAncestors().OfType<Border>().First(border => border.CornerRadius.TopLeft == 12);
+                Assert.True(menu.IsEffectivelyVisible && menu.Bounds.Width > 0);
+                Assert.True(menu.IsEnabled && menu.Focusable);
+                var left = menu.TranslatePoint(default, card)!.Value.X;
+                Assert.InRange(left, 0, card.Bounds.Width - menu.Bounds.Width + 1);
+                var status = Assert.Single(card.GetVisualDescendants().OfType<TextBlock>(),
+                    text => text.Text == Strings.T("waiting"));
+                var menuRect = new Rect(menu.TranslatePoint(default, card)!.Value, menu.Bounds.Size);
+                var statusRect = new Rect(status.TranslatePoint(default, card)!.Value, status.Bounds.Size);
+                Assert.False(menuRect.Deflate(1).Intersects(statusRect));
+            }
+        }
+        finally { window.Close(); Strings.CurrentLanguage = oldLanguage; }
     }
 
     [AvaloniaFact]
@@ -1118,8 +1155,12 @@ public class ClearerScreensTests
             window.Show(state);
             window.UpdateLayout();
 
+            // The Job 80c goal sidebar repeats the status as secondary text; this test covers
+            // the top badge and the project list, so leave the goal sidebar out.
+            var goalSidebar = window.GetVisualDescendants().OfType<Control>()
+                .Single(c => AutomationProperties.GetAutomationId(c) == "GoalSidebar");
             var statusBlocks = window.GetVisualDescendants().OfType<TextBlock>()
-                .Where(tb => tb.Text == expectedStatus)
+                .Where(tb => tb.Text == expectedStatus && !tb.GetVisualAncestors().Contains(goalSidebar))
                 .ToList();
             Assert.True(statusBlocks.Count >= 2, $"Expected top badge and sidebar status '{expectedStatus}', found {statusBlocks.Count}");
             Assert.All(statusBlocks, tb => Assert.Equal(Palette.ColorOf(Palette.Warn), Palette.ColorOf(tb.Foreground!)));

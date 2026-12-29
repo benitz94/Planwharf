@@ -1105,9 +1105,18 @@ public static class Strings
         "Crew member",
         "expanded",
         "collapsed",
+        // Job 80c: read-only goal sidebar, and the wording it shows.
+        "Goal", "Goal sidebar: Team", "Goal sidebar: Progress", "Goal sidebar: Build",
+        "Goal sidebar: Verify", "Goal sidebar: Review", "Goal sidebar: Research", "Goal sidebar: Done",
+        "Goal sidebar: Completed", "Goal sidebar: Work stopped",
+        "Work cancelled", "Waiting for approval", "Current stage", "Passed", "Failed", "Unknown",
+        "In progress", "Not started", "No goal recorded", "No conditions recorded", "No team assigned",
     };
     // The catalog of keys, for the check that every text on screen is listed here.
-    static readonly Dictionary<string, string> English = Keys.ToDictionary(key => key, key => key, StringComparer.Ordinal);
+    // Scoped sidebar keys keep their own wording in Italian without changing the existing tools.
+    static readonly Dictionary<string, string> English = Keys.ToDictionary(key => key,
+        key => key.StartsWith("Goal sidebar: ", StringComparison.Ordinal) ? key["Goal sidebar: ".Length..] : key,
+        StringComparer.Ordinal);
 
     // Explicit translations for the whole-goal contract; the app's default language remains English.
     static readonly Dictionary<string, string> Italian = new(StringComparer.Ordinal)
@@ -1230,6 +1239,18 @@ public static class Strings
         ["Accept suggestion"] = "Accetta suggerimento",
         ["Lead asks for your decision"] = "Il lead chiede una tua decisione",
         ["Could not save your answer. Try again."] = "Non è stato possibile salvare la risposta. Riprova.",
+        // Job 80c: read-only goal sidebar.
+        ["Goal"] = "Obiettivo", ["Goal sidebar: Team"] = "Squadra", ["Goal sidebar: Progress"] = "A che punto",
+        ["Goal sidebar: Build"] = "Costruisce", ["Goal sidebar: Verify"] = "Controlla",
+        ["Goal sidebar: Review"] = "Revisione", ["Goal sidebar: Research"] = "Ricerca",
+        ["Goal sidebar: Done"] = "Fatto", ["Goal sidebar: Completed"] = "Completato",
+        ["Goal sidebar: Work stopped"] = "Lavoro interrotto", ["Work cancelled"] = "Lavoro annullato",
+        ["Waiting for approval"] = "In attesa di approvazione", ["Current stage"] = "Fase attuale",
+        ["Passed"] = "Superato", ["Failed"] = "Non superato", ["Unknown"] = "Sconosciuto",
+        ["In progress"] = "In corso", ["Not started"] = "Non iniziato",
+        ["No goal recorded"] = "Nessun obiettivo registrato", ["No conditions recorded"] = "Nessuna condizione registrata",
+        ["No team assigned"] = "Nessuna squadra assegnata",
+        ["Reading this project\u0027s team\u2026"] = "Lettura della squadra del progetto\u2026",
     };
 
     static string language = "en";
