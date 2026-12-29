@@ -371,7 +371,8 @@ public sealed partial class Orchestrator
             FreezeSavingMode = (projectId, sub) => StepSavingMode(projectId, sub, true),
             Files = options.Files ?? new ExecutionFiles(),
             Plan = options.WorkPlan,
-            OwnerRequest = AskedFor
+            OwnerRequest = AskedFor,
+            OwnerAnswers = OwnerAnswersFor
         });
         // The state reuses this very bridge; it refuses a bridge over a different store or row.
         _state.AttachExecutionBridge(_bridge);

@@ -122,6 +122,8 @@ public sealed class ExecutionOptions
     public PlanFile? Plan { get; init; }
     // The owner's own words behind the goal (OwnerRequest), for every worker of the job.
     public Func<JsonObject, string>? OwnerRequest { get; init; }
+    // What the owner already answered in this project (OwnerNeeds), for every worker of every work.
+    public Func<string, string>? OwnerAnswers { get; init; }
     public Func<string, bool>? SafeGitWorkspace { get; init; }
 }
 
@@ -892,9 +894,27 @@ public sealed partial class ExecutionBridge
             var text = raw.Split('|')[0].Trim();
             if (raw.Length == 0 || Data.Decisions.OfType<JsonObject>().Any(d => JsonNode.DeepEquals(d["projectId"], mega["projectId"]) &&
                 JsonNode.DeepEquals(d["megaTaskId"], mega["id"]) && Execution.Text(d["text"]) == text)) continue;
-            // The JavaScript collection closure references an unbound `item` in both decision
-            // policy branches. Preserve its error and partial state; fixing it needs owner review.
-            throw new InvalidOperationException("item is not defined");
+            // The JavaScript engine stopped here on an unbound name, so the question never reached the owner and the
+            // step was never closed. Repaired on 29 December 2026.
+            var parts = raw.Split('|').Select(part => part.Trim()).ToList();
+            var suggestion = parts.FirstOrDefault(part => part.StartsWith("suggestion:", StringComparison.OrdinalIgnoreCase)) is { } said
+                ? said["suggestion:".Length..].Trim() : "";
+            var breaks = parts.Any(part => System.Text.RegularExpressions.Regex.IsMatch(part, @"^breaks:\s*yes", System.Text.RegularExpressions.RegexOptions.IgnoreCase));
+            var projectId = Execution.Text(mega["projectId"]);
+            var auto = Options.IsAutoDecide?.Invoke(projectId, null) == true;
+            var asks = breaks && !auto;
+            var decision = new JsonObject { ["id"] = Execution.Text(result["resultId"]) + ":" + Data.Decisions.Count,
+                ["projectId"] = projectId, ["megaTaskId"] = mega["id"]?.DeepClone(), ["text"] = text, ["suggestion"] = suggestion,
+                ["breaks"] = breaks, ["at"] = Options.Now(), ["answer"] = asks ? "" : suggestion.Length > 0 ? suggestion : auto ? "yes" : "accepted",
+                ["answeredBy"] = asks ? null : auto ? $"Decided by {Options.LeadLabel?.Invoke(projectId) ?? "Lead"}" : "system",
+                ["answeredAt"] = asks ? null : Options.Now() };
+            if (auto)
+            {
+                decision["autoReason"] = suggestion.Length > 0 ? $"Followed recommended suggestion: {suggestion}" : "Safe default accepted.";
+                Event(projectId, "DECISION_AUTO_ANSWERED", $"{Execution.Text(decision["answeredBy"])}: {text} -> {Execution.Text(decision["answer"])}",
+                    new JsonObject { ["megaTaskId"] = mega["id"]?.DeepClone(), ["decisionId"] = decision["id"]?.DeepClone(), ["breaks"] = breaks });
+            }
+            Data.Decisions.Add((JsonNode)decision);
         }
     }
 
@@ -1522,7 +1542,7 @@ public sealed partial class ExecutionBridge
 
     // A finished step that stops for evidence no worker can make here sends the work round again (job 54 part 3,
     // 2 December 2026: an hour of work reported BLOCKED only for CI on other systems).
-    const string NotABlocker = "What you cannot do here is not a blocker: CI on other systems (the Windows, macOS and Linux runs on GitHub), a test the owner runs by hand, a push, a pull request or a merge. A main branch that moved on after this work started is not one either: go on from the commit you have, do not merge or rebase, and say it in your summary. Do not stop or report BLOCKED for them. If your work is done and the checks you can run here pass, finish with status COMPLETE and list them in your summary under \"For the owner to check:\".";
+    const string NotABlocker = "What you cannot do here is not a blocker: CI on other systems (the Windows, macOS and Linux runs on GitHub), a test the owner runs by hand, a push, a pull request or a merge. A main branch that moved on after this work started is not one either: go on from the commit you have, do not merge or rebase, and say it in your summary. Do not stop or report BLOCKED for them. If your work is done and the checks you can run here pass, finish with status COMPLETE and list them in your summary under \"For the owner to check:\". If you cannot go on without something only the owner can give (a permission, a program to install, a key, a sign-in, a choice), first find out everything that is missing, not only the first thing. Then finish with status BLOCKED and put each request in blockers as an entry of its own that starts with \"Needs the owner:\", in plain words, with the exact command when there is one to run.";
 
     JsonObject? LocalStepRunning(JsonObject except) => Data.SubTasks.OfType<JsonObject>().FirstOrDefault(other => !ReferenceEquals(other, except)
         && Execution.Text(other["status"]) == "RUNNING" && LocalModels.IsProvider(Execution.Text(other["provider"])));
@@ -1680,6 +1700,8 @@ public sealed partial class ExecutionBridge
             scope += $"\nLast time this part was stopped for changing files outside its scope: {string.Join(", ", violations.Select(Execution.Text))}. Do not touch them: if the work needs them, say so in your result and stop.";
         var asked = research ? "" : Options.OwnerRequest?.Invoke(item) ?? "";
         if (asked.Length > 0) asked = "\n\n" + asked + "\nDo only the SubTask below; the request is there so that what you build is what was asked.";
+        var answers = research ? "" : Options.OwnerAnswers?.Invoke(projectId) ?? "";
+        if (answers.Length > 0) asked += "\n\n" + answers;
         var detail = TakeoverText(sub) + $"{(job.ContainsKey("detail") ? job["detail"]?.ToString() ?? "null" : "undefined")}{asked}\n\nSubTask: {(sub.ContainsKey("detail") ? sub["detail"]?.ToString() ?? "null" : "undefined")}{scope}{(research ? "" : "\n\n" + NotABlocker + SavedSteps(mega))}\n\n" +
             (research ? $"Source project (read only for research): {projectFolder ?? "null"}" : $"Project folder (work here): {folder ?? "null"}") +
             "\n\nDurable handoff:\n" + handoff.ToJsonString(Execution.Json);
