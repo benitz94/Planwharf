@@ -277,6 +277,8 @@ public sealed partial class Orchestrator
                 return new(true, Snapshot: await SnapshotAsync(projectId, cancellationToken).ConfigureAwait(false));
             }
             WorkReturnToBranch(projectId, item.Folder);
+            if (Text(job.Raw?["kind"]) != "research")
+                await ReadPlanSourcesAsync(projectId, AutonomyItemJson(item), Text(request?["megaTaskId"])).ConfigureAwait(false);
             var result = Bridge.Resume(CoreItemJson(item), CoreTaskJson(job), request ?? new JsonObject());
             if (result["ok"]?.GetValue<bool>() != true)
                 return new(false, Text(result["reason"]), Details: result);
@@ -367,6 +369,9 @@ public sealed partial class Orchestrator
             if (!prepared.Ok) return (false, prepared.Reason);
             // Where the files went, or that the remote could not be read: the owner must see it.
             if (!string.IsNullOrEmpty(prepared.Chat)) Note(projectId, prepared.Chat);
+            // On the branch of earlier work the plan's files may be old; on a new branch from main nothing is left to tell.
+            if (_options.WorkPlan is not null)
+                KeepPlanSources(projectId, planFile.ChangedOnMain(folder, goal + "\n" + PlanSourceNames(projectId, AutonomyItemJson(item), null), fetch: false));
             return (true, null);
         }
         catch (Exception error) when (error is InvalidOperationException or ArgumentException or IOException)

@@ -714,6 +714,36 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
         if (Git(folder, "rev-parse", "--verify", "--quiet", "origin/master").Ok) return "origin/master";
         return null;
     }
+    /// <summary>
+    /// The files named in the text that main on GitHub changed since the work's branch left it, and that the branch does
+    /// not already have as they are there. Null when it cannot be known. Only reads: the folder stays as it is.
+    /// </summary>
+    public PlanSources.Found? ChangedOnMain(string folder, string text, bool fetch)
+    {
+        if (!IsGit(folder)) return null;
+        // Offline, what this computer already knows of main still counts.
+        if (fetch) Git(folder, 30000, "fetch", "origin");
+        if (RemoteDefault(folder) is not { } remote) return null;
+        var main = Git(folder, "rev-parse", "--verify", "--quiet", remote + "^{commit}");
+        var start = Git(folder, "merge-base", "HEAD", remote);
+        if (!main.Ok || !start.Ok) return null;
+        var (commit, since) = (main.Stdout.Trim(), start.Stdout.Trim());
+        if (commit == since) return new(commit, []);
+        var changed = Git(folder, "diff", "--name-only", "--no-renames", "-z", since, commit);
+        if (!changed.Ok) return null;
+        var found = new List<PlanSources.Source>();
+        foreach (var path in Autonomy.NamedDocuments(text, changed.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries)))
+        {
+            var blob = Git(folder, "rev-parse", "--verify", "--quiet", commit + ":" + path).Stdout.Trim();
+            if (blob.Length > 0 && Git(folder, "rev-parse", "--verify", "--quiet", "HEAD:" + path).Stdout.Trim() == blob) continue;
+            found.Add(new(path, blob, Git(folder, "diff", "--no-ext-diff", "--no-renames", since, commit, "--", path).Stdout.Trim()));
+        }
+        return new(commit, found);
+    }
+
+    public string? TextAt(string folder, string commit, string path) =>
+        Git(folder, "show", commit + ":" + path) is { Ok: true } shown ? shown.Stdout : null;
+
     PlanPrepareResult SwitchTo(string folder, string name, string? startPoint)
     {
         if (CurrentBranchExists(folder, name))
