@@ -68,6 +68,36 @@ public class OllamaTests
         public void Dispose() => _listener.Close();
     }
 
+    [Fact]
+    public async Task The_computer_shows_what_is_loaded_and_what_does_not_fit()
+    {
+        using var ollama = new FakeOllama { InCard = 60 };
+        Ollama.TestAddress.Value = ollama.Address;
+        try
+        {
+            var use = await ComputerUse.ReadAsync();
+            Assert.Equal([new LoadedModel("qwen3.5:9b", 100, 60)], use.Models);
+            if (OperatingSystem.IsLinux() || OperatingSystem.IsWindows())
+            {
+                Assert.InRange(use.MemoryUsed, 1, use.MemoryTotal);
+                await Task.Delay(300);
+                Assert.InRange((await ComputerUse.ReadAsync()).Processor ?? -1, 0, 100);
+            }
+            ollama.Dispose();
+            Assert.Empty((await ComputerUse.ReadAsync()).Models);
+        }
+        finally { Ollama.TestAddress.Value = null; }
+    }
+
+    [Fact]
+    public void Graphics_cards_and_processor_times_are_read_as_they_are_reported()
+    {
+        Assert.Equal([new GraphicsCard("NVIDIA GeForce RTX 4080", 15100L << 20, 16376L << 20, 97, 64), new GraphicsCard("Old card", 100L << 20, 2048L << 20, -1, -1)],
+            ComputerUse.ReadCards("NVIDIA GeForce RTX 4080, 15100, 16376, 97, 64\r\nOld card, 100, 2048, [N/A], [N/A]\nBroken, [N/A], [N/A], 1, 2\n\n"));
+        Assert.Empty(ComputerUse.ReadCards("NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver."));
+        Assert.Equal((40L, 100L), ComputerUse.ProcessorTimes("cpu  30 0 10 50 10 0 0 0 7 0"));
+    }
+
     static JsonObject Model(string address) => new()
     {
         ["id"] = "ollama:planwharf-qwen3.5:9b", ["providerId"] = "ollama", ["provider"] = "ollama", ["adapter"] = "claude", ["cli"] = "planwharf-qwen3.5:9b", ["label"] = "qwen3.5:9b",

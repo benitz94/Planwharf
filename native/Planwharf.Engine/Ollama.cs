@@ -49,6 +49,21 @@ public static class Ollama
         catch (Exception error) when (!cancellationToken.IsCancellationRequested && error is HttpRequestException or OperationCanceledException or InvalidOperationException) { return false; }
     }
 
+    /// <summary>The models in memory now. None when Ollama is not open.</summary>
+    public static async Task<IReadOnlyList<LoadedModel>> LoadedAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            return ((await CallAsync(HomeAddress, "/api/ps", null, TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false))["models"] as JsonArray ?? []).OfType<JsonObject>()
+                .Select(row => new LoadedModel(S(row["name"]).StartsWith(OwnName, StringComparison.Ordinal) ? S(row["name"])[OwnName.Length..] : S(row["name"]), N(row["size"]), N(row["size_vram"]))).ToList();
+        }
+        catch (Exception error) when (error is HttpRequestException or OperationCanceledException or InvalidOperationException)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return [];
+        }
+    }
+
     static async Task<List<JsonObject>> InstalledAsync(string address, CancellationToken cancellationToken) =>
         ((await CallAsync(address, "/api/tags", null, Quick, cancellationToken).ConfigureAwait(false))["models"] as JsonArray ?? []).OfType<JsonObject>().ToList();
 
