@@ -1358,6 +1358,7 @@ public static class Runner
                 : "",
             info["extraPrompt"]?.ToString() ?? "",
             chatModeText,
+            info["allowActions"] is JsonValue chat && !chat.GetValue<bool>() ? "" : PlainLines.ChatStyle,
             "Read the work plan at .planwharf/plan.md when the briefing includes it. Never suggest again a goal that is in its Done section. After a stop, continue from the first step that is not ticked.",
             "To change the models of proposed or stopped work (for example a step blocked because its model is out of quota or lost its role), return a JSON object {\"answer\":\"...\",\"actions\":[{\"type\":\"reassign_crew\",\"projectId\":\"exact project id\",\"assignments\":{\"exact remaining SubTask id\":\"exact roster model id\"},\"why\":\"short reason\"}]}. Use only enabled models that have that role in the briefing and quota left. Planwharf checks the change, applies it and resumes stopped work; a step that is working is stopped and restarts with the new model. It reports the outcome under your answer, so never claim the crew changed before that.",
             "Do not invent workers that are not in the briefing.",

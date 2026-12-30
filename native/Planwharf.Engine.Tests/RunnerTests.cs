@@ -299,6 +299,11 @@ public sealed class RunnerTests
         Assert.Contains("Do not recite STATUS", spoken);
         Assert.Contains("Saving mode is Safe: do not choose a flagship model", spoken);
         Assert.Contains("You have full local tool access, network access", spoken);
+        // The chat has a way of writing. A planning question of Planwharf itself wants its own format only.
+        Assert.Contains(PlainLines.ChatStyle, spoken);
+        var planning = info.DeepClone().AsObject();
+        planning["allowActions"] = false;
+        Assert.DoesNotContain(PlainLines.ChatStyle, Runner.AskPrompt(planning));
 
         // Without alwaysApprove
         var restrictedInfo = info.DeepClone().AsObject();
