@@ -632,10 +632,7 @@ public sealed partial class ExecutionBridge
         // Checks saved while the exits of an Antigravity or Codex worker were missed are read once more from its log.
         var context = TechnicalContext(mega, sub, result);
         JsonObject? technical = null;
-        if (result["checkOutcomes"] is JsonObject saved && !(result["checksReadAgain"] is JsonValue read && read.TryGetValue<int>(out var reader) && reader >= CheckReader) && CheckOutcomes.HasUnmetRequiredChecks(saved)
-            && Execution.Text(context["adapter"] ?? context["provider"]) is "antigravity" or "codex"
-            // A worker that was stopped or did not start stays so: its log does not tell.
-            && !(saved["entries"] as JsonArray ?? []).OfType<JsonObject>().Any(entry => Execution.Text(entry["command"]) == "(worker process)"))
+        if (LogStillToRead(result, context))
         {
             technical = CommandEvidence(Execution.Text(result["logPath"]), context, result);
             if (technical is not null) result["checksReadAgain"] = CheckReader;
@@ -661,12 +658,18 @@ public sealed partial class ExecutionBridge
         if (results.Count == 0 && !hasHistorical && !mega.ContainsKey("checkOutcomes") && status is not ("COMPLETE" or "FAILED"))
             return;
 
+        // The same checks were put together again four times or more in every turn, a second apart, while nothing in them
+        // had changed (owner, 30 December 2026). Only what already came out unchanged once is left as it is.
+        var state = ChecksState(mega, subs, results);
+        if (_checksSettled.TryGetValue(mega, out var settled) && settled.AsSpan().SequenceEqual(state)) return;
+        var changed = false;
         foreach (var r in results)
         {
             var sub = subs.FirstOrDefault(s => JsonNode.DeepEquals(s["id"], r["subTaskId"]));
             var recomputed = RecomputeResultCheckOutcomes(r, mega, sub);
-            if (!JsonNode.DeepEquals(r["checkOutcomes"], recomputed))
-                r["checkOutcomes"] = recomputed;
+            if (JsonNode.DeepEquals(r["checkOutcomes"], recomputed)) continue;
+            r["checkOutcomes"] = recomputed;
+            changed = true;
         }
 
         var collectedAttemptIds = results.Select(r => Execution.Text(r["attemptId"])).Where(id => id.Length > 0).ToHashSet(StringComparer.Ordinal);
@@ -713,8 +716,36 @@ public sealed partial class ExecutionBridge
             ? CheckOutcomes.Recompute(storedMega)
             : CheckOutcomes.Aggregate(allEntries);
         if (!JsonNode.DeepEquals(mega["checkOutcomes"], megaChecks))
+        {
             mega["checkOutcomes"] = megaChecks;
+            changed = true;
+        }
+        // A result whose log is still to be read again is looked at every time.
+        if (changed || results.Any(r => LogStillToRead(r, TechnicalContext(mega, subs.FirstOrDefault(s => JsonNode.DeepEquals(s["id"], r["subTaskId"])), r)))) _checksSettled.Remove(mega);
+        else _checksSettled.AddOrUpdate(mega, state);
     }
+
+    readonly System.Runtime.CompilerServices.ConditionalWeakTable<JsonObject, byte[]> _checksSettled = [];
+
+    // Everything the checks of a piece of work are put together from, and what came out.
+    static byte[] ChecksState(JsonObject mega, IReadOnlyList<JsonObject> subs, IReadOnlyList<JsonObject> results)
+    {
+        var buffer = new System.Buffers.ArrayBufferWriter<byte>(1 << 16);
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartArray();
+            mega.WriteTo(writer);
+            foreach (var row in subs.Concat(results)) row.WriteTo(writer);
+            writer.WriteEndArray();
+        }
+        return System.Security.Cryptography.SHA256.HashData(buffer.WrittenSpan);
+    }
+
+    static bool LogStillToRead(JsonObject result, JsonObject context) => result["checkOutcomes"] is JsonObject saved
+        && !(result["checksReadAgain"] is JsonValue read && read.TryGetValue<int>(out var reader) && reader >= CheckReader)
+        && CheckOutcomes.HasUnmetRequiredChecks(saved) && Execution.Text(context["adapter"] ?? context["provider"]) is "antigravity" or "codex"
+        // A worker that was stopped or did not start stays so: its log does not tell.
+        && !(saved["entries"] as JsonArray ?? []).OfType<JsonObject>().Any(entry => Execution.Text(entry["command"]) == "(worker process)");
 
     JsonObject? ValidatedResult(JsonObject mega, JsonObject sub, JsonObject part)
     {

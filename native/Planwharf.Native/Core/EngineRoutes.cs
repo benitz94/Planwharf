@@ -201,8 +201,20 @@ public static partial class EngineRoutes
         var reply = SnapshotReply(snapshot, services, team);
         // Which part of a slow answer took the time.
         if (clock.ElapsedMilliseconds > 3000)
-            Planwharf.Engine.Diary.Log($"slow {(readOnly ? "reading" : "tick")}: accounts {ready} ms, state {taken - ready} ms, answer {clock.ElapsedMilliseconds - taken} ms, {(reply.Body?.Length ?? 0) / 1024} KB");
+            Planwharf.Engine.Diary.Log($"slow {(readOnly ? "reading" : "tick")}: accounts {ready} ms, state {taken - ready} ms, answer {clock.ElapsedMilliseconds - taken} ms, {(reply.Body?.Length ?? 0) / 1024} KB{LargestParts(reply.Body)}");
         return reply;
+    }
+
+    // What a slow answer is made of, so the diary shows what to leave out of it.
+    internal static string LargestParts(string? body)
+    {
+        try
+        {
+            using var parsed = JsonDocument.Parse(body ?? "{}");
+            return " (largest: " + string.Join(", ", parsed.RootElement.EnumerateObject().Select(part => (part.Name, Size: part.Value.GetRawText().Length))
+                .OrderByDescending(part => part.Size).Take(4).Select(part => $"{part.Name} {part.Size / 1024} KB")) + ")";
+        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException) { return ""; }
     }
 
     static async Task<EngineReply> Ask(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken ct)

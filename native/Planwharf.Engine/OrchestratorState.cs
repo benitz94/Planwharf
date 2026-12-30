@@ -1,5 +1,6 @@
 // Port of engine/orchestrator.js state management.
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -1121,16 +1122,17 @@ public sealed class OrchestratorState
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
 
         var temporary = _stateFile + "." + Guid.NewGuid().ToString() + ".tmp";
-        var json = SerializeStore() + "\n";
+        var bytes = SerializeStore();
+        // One turn saves several times, and mostly nothing changed since the last: 9 MB written again each time
+        // (owner, 30 December 2026). A file that something else touched is written.
+        var content = System.Security.Cryptography.SHA256.HashData(bytes.Span);
+        if (_saved is { } saved && saved.Content.AsSpan().SequenceEqual(content) && StampOf(_stateFile) == saved.Stamp) return;
         try
         {
             using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            using (var writer = new StreamWriter(stream, new UTF8Encoding(false)))
-            {
-                writer.Write(json);
-                writer.Flush();
-            }
+                stream.Write(bytes.Span);
             AtomicRename.RenameWithRetry(temporary, _stateFile, rename: _rename);
+            _saved = (content, StampOf(_stateFile));
         }
         catch
         {
@@ -1141,11 +1143,19 @@ public sealed class OrchestratorState
         }
     }
 
+    private (byte[] Content, (DateTime At, long Length) Stamp)? _saved;
+
+    private static (DateTime At, long Length) StampOf(string path)
+    {
+        var file = new FileInfo(path);
+        return file.Exists ? (file.LastWriteTimeUtc, file.Length) : default;
+    }
+
     // Writes the store in its slot order. A null placeholder for an UndefinedUntilSetKeys key is
     // skipped, exactly as JSON.stringify skips undefined; every other null is written as null.
-    private string SerializeStore()
+    private ReadOnlyMemory<byte> SerializeStore()
     {
-        using var buffer = new MemoryStream();
+        var buffer = new System.Buffers.ArrayBufferWriter<byte>(1 << 16);
         using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Encoder = JsonSerializationOptions.Encoder }))
         {
             writer.WriteStartObject();
@@ -1159,7 +1169,8 @@ public sealed class OrchestratorState
             }
             writer.WriteEndObject();
         }
-        return Encoding.UTF8.GetString(buffer.ToArray());
+        buffer.Write("\n"u8);
+        return buffer.WrittenMemory;
     }
 
     public JsonObject EntryRow(string projectId)
