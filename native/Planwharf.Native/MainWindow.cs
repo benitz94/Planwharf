@@ -907,7 +907,7 @@ public sealed partial class MainWindow : Window
             foreach (var step in work.Steps) panel.Children.Add(StepRow(step, team, editable: step.Status != "done"));
             if (proposal && work.OpenDecisions.Count > 0)
                 panel.Children.Add(Line(Strings.T("Answer these before you approve, so the crew knows what to do."), Palette.Muted, 14));
-            if (proposal) panel.Children.Add(Line(card.AutoApprove ? Strings.T("The crew approves this by itself.") : Strings.T("Press Approve and start below, or tell the lead what to change."), Palette.Muted, 14));
+            if (proposal && !(work.Id.Length > 0 && Str(work.Row?["goalSplit"]?["heldMegaTaskId"]) == work.Id)) panel.Children.Add(Line(card.AutoApprove ? Strings.T("The crew approves this by itself.") : Strings.T("Press Approve and start below, or tell the lead what to change."), Palette.Muted, 14));
             if (!stopped && !proposal && card.Activity.Text.Length > 0)
                 panel.Children.Add(Kept("activity:" + work.Id, open: true, fold: Fold(Strings.Format("What {0} is doing", card.Activity.Who), new SelectableTextBlock { Text = card.Activity.Text, TextWrapping = TextWrapping.Wrap, FontSize = 14, Foreground = Palette.Muted })));
             if (stopped && card.Usage.Count > 0)
@@ -2025,6 +2025,13 @@ public sealed partial class MainWindow : Window
                 case CrewAction.Approve when view.MegaTaskId != null:
                     if (await EnsureOkAsync() && !closed && projectId == requestedProject)
                         await engine.ApproveAsync(requestedProject, view.MegaTaskId);
+                    break;
+                case CrewAction.StartAgain:
+                    if (!await new ConfirmDialog(Strings.T("The lead plans the goal anew and decides again how to split it. The work already saved stays on its branch on this computer. Start the goal again?"),
+                            Strings.T("Start the goal again")).ShowDialog<bool>(this)
+                        || !await EnsureOkAsync() || closed || projectId != requestedProject) break;
+                    await engine.StartGoalAgainAsync(requestedProject);
+                    Tell(requestedProject, Strings.T("The goal was started again. The lead\u2019s new plan comes for your approval."), Palette.Accent);
                     break;
                 case CrewAction.Resume:
                     if (!await EnsureOkAsync() || closed || projectId != requestedProject) break;

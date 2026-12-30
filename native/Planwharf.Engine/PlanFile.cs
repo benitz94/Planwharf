@@ -372,9 +372,10 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
     // Runtime calls built only after Build AND independent Verify succeed, supplying the
     // actual completion commit. This API records that evidence; it does not infer success
     // or mark the parent complete. Only building -> built -> merged is accepted.
-    // Same-state retries are no-ops; built cannot be downgraded or given another commit.
+    // Same-state retries are no-ops; built cannot be downgraded, and gets another commit only with
+    // again: more work was done on a finished part before its merge.
     // Unknown fields, other parts, steps, Done and line endings remain byte-identical.
-    public bool UpdatePartStatus(string folder, string parentGoal, string partId, string status, string commit = "")
+    public bool UpdatePartStatus(string folder, string parentGoal, string partId, string status, string commit = "", bool again = false)
     {
         lock (PartUpdates)
         {
@@ -394,6 +395,8 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
                         || (commit.Length > 0 && commit != part.Commit)) return false;
                     commit = part.Commit;
                 }
+                if (again && part.Status == "built" && status == "built" && part.Commit != commit)
+                    return ReplaceUnchanged(folder, original, ChangePart(original, partId, status, commit));
                 if (part.Status == status) return part.Commit == commit;
                 if (!((part.Status == "building" && status == "built") || (part.Status == "built" && status == "merged"))) return false;
                 return ReplaceUnchanged(folder, original, ChangePart(original, partId, status, commit));

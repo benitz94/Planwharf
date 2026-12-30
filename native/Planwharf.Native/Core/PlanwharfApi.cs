@@ -83,6 +83,8 @@ public sealed class PlanwharfApi
     // Job 75a: checks the project's tools again; it never starts or approves work.
     public Task<JsonNode?> CheckPrerequisitesAsync(string projectId) => PostAsync("/api/orchestrator/prerequisites/check", new { projectId });
     public Task<JsonNode?> ApproveAsync(string projectId, string megaTaskId) => PostAsync("/api/orchestrator/approve", new { projectId, megaTaskId });
+    public async Task StartGoalAgainAsync(string projectId) =>
+        await PostAsync("/api/orchestrator/start", new { version = await PlanVersionAsync(), projectId, timing = "discretion", again = true });
     public Task<JsonNode?> DoWholeGoalAsync(string projectId, string goalId, string taskId) =>
         PostAsync("/api/orchestrator/goal-split/whole", new { projectId, goalId, taskId });
 

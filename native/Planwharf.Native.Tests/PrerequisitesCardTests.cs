@@ -61,6 +61,51 @@ public sealed class PrerequisitesCardTests
         Assert.Equal(CrewAction.Approve, view.Action);
     }
 
+    // Owner's Nakama, 31 December 2026: Approve was refused every time with "Start the goal again", and no button did it.
+    [AvaloniaFact]
+    public async Task A_proposal_held_by_a_split_goal_offers_a_button_that_starts_the_goal_again()
+    {
+        var state = SampleState.Working();
+        var row = state["projects"]![0]!.AsObject();
+        state["autonomy"]!["weather"]!["enabled"] = false;
+        row["status"] = "needs_approval";
+        row["megaTask"]!["status"] = "READY_FOR_APPROVAL";
+        row["megaTaskId"] = Text(row["megaTask"]!["id"]);
+        row["goalSplit"] = new JsonObject { ["heldMegaTaskId"] = "MT-another" };
+        Assert.Equal(CrewAction.Approve, ProjectViews.Project(state, "weather")!.Action);
+        row["goalSplit"]!["heldMegaTaskId"] = Text(row["megaTaskId"]);
+        Assert.Equal(CrewAction.StartAgain, ProjectViews.Project(state, "weather")!.Action);
+
+        var connection = new CaptureConnection { Responder = (_, path, _) => Task.FromResult(new EngineReply(200, path == "/api/plan" ? """{"version":"v7"}""" : state.ToJsonString())) };
+        var window = new Planwharf.Native.MainWindow("test") { Width = 1920, Height = 1080 };
+        try
+        {
+            window.Show();
+            window.Connect(new PlanwharfApi(connection));
+            window.Show(state);
+            window.UpdateLayout();
+            var button = window.GetVisualDescendants().OfType<Button>().Single(b => b.IsVisible
+                && b.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text == "Start the goal again"));
+            Assert.DoesNotContain(window.GetVisualDescendants().OfType<TextBlock>(), text => text.Text?.Contains("Press Approve and start", StringComparison.Ordinal) == true);
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (DateTime.UtcNow < deadline && !button.IsEnabled) { await Task.Delay(20); window.UpdateLayout(); }
+            button.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            while (DateTime.UtcNow < deadline && !connection.Calls.ToArray().Any(call => call.Path == "/api/orchestrator/start"))
+            {
+                if (window.OwnedWindows.OfType<Planwharf.Native.ConfirmDialog>().FirstOrDefault() is { } ask)
+                    ask.GetVisualDescendants().OfType<Button>().Last().RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                await Task.Delay(20);
+            }
+            var call = Assert.Single(connection.Calls.ToArray(), call => call.Path == "/api/orchestrator/start");
+            var body = JsonNode.Parse(call.Body!)!;
+            Assert.Equal("weather", Text(body["projectId"]));
+            Assert.Equal("v7", Text(body["version"]));
+            Assert.True(body["again"]!.GetValue<bool>());
+            Assert.DoesNotContain(connection.Calls.ToArray(), call => call.Path == "/api/orchestrator/approve");
+        }
+        finally { window.Close(); }
+    }
+
     [Fact]
     public void Unknown_check_is_a_block_of_its_own_and_not_called_missing()
     {

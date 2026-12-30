@@ -1021,6 +1021,112 @@ public sealed class OrchestratorGoalSplittingTests
         Assert.Equal(finish, Text(f.Split()?["replacementMegaTaskId"]));
     }
 
+    // Owner's Nakama, 31 December 2026: part 1 finished, the lead proposed to check the saved work, and Approve answered
+    // only "This goal was already split", so the other parts never started.
+    [Theory]
+    [InlineData("built", false)]
+    [InlineData("built", true)]
+    [InlineData("not committed", true)]
+    [InlineData("not committed", false)]
+    public async Task The_lead_can_check_a_finished_part_and_the_next_part_starts_after_its_merge(string first, bool newCommit)
+    {
+        using var f = new Fixture(canSplit: true);
+        await SplitByApprovalAsync(f);
+        var part = f.SavedParts().Parts[0];
+        if (first == "built") await BuildPartAsync(f);
+        else
+        {
+            f.Git.Dirty = "?? src/new.cs";
+            await FinishWorkersAsync(f);
+            Assert.Equal("proposed", Text(f.Split()?["stage"]));
+            f.Git.Dirty = "";
+            f.Git.Head = "bbbbbbb2222222222222222222222222222222bb";
+        }
+        var check = await ProposeNextAsync(f, "job-check");
+
+        var started = await f.Root.ApproveAsync("a", check);
+
+        Assert.True(started.Ok, started.Reason);
+        Assert.Equal("RUNNING", f.Status(check));
+        Assert.Equal(part.Branch, f.Git.Current);
+        Assert.Equal(part.Id, Text(f.Split()?["partId"]));
+        Assert.Single(f.Lead.SizeCalls);
+        Assert.Single(f.Prepared);
+
+        if (newCommit) f.Git.Head = "ccccccc3333333333333333333333333333333cc";
+        await FinishWorkersAsync(f);
+        Assert.Equal("built", Text(f.Split()?["stage"]));
+        Assert.Equal(newCommit ? "ccccccc" : "bbbbbbb", f.SavedParts().Parts[0].Commit);
+
+        f.Git.PrState = "MERGED";
+        await f.Root.GoalSplitTickAsync();
+        Assert.Equal("merged", f.SavedParts().Parts[0].Status);
+        Assert.Equal("RUNNING", f.Status(Text(f.Split()?["replacementMegaTaskId"])));
+        Assert.Equal(f.SavedParts().Parts[1].Id, Text(f.Split()?["partId"]));
+        Assert.Single(f.Lead.SizeCalls);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_proposal_nobody_approved_does_not_hold_the_next_part_once_the_part_is_merged(bool restart)
+    {
+        using var f = new Fixture(canSplit: true);
+        await SplitByApprovalAsync(f);
+        await BuildPartAsync(f);
+        var check = await ProposeNextAsync(f, "job-check");
+        await f.Root.GoalSplitTickAsync();
+        Assert.Equal("READY_FOR_APPROVAL", f.Status(check));
+        if (restart) { f.Root.Persist(); f.Root = f.Open(); }
+
+        f.Git.PrState = "MERGED";
+        await f.Root.GoalSplitTickAsync();
+
+        Assert.Equal(f.SavedParts().Parts[1].Id, Text(f.Split()?["partId"]));
+        Assert.Equal("RUNNING", f.Status(Text(f.Split()?["replacementMegaTaskId"])));
+        Assert.Equal(1, f.Notes("The proposal"));
+    }
+
+    [Fact]
+    public async Task A_held_proposal_is_marked_and_starting_the_goal_again_judges_it_anew()
+    {
+        using var f = new Fixture(canSplit: true);
+        await SplitByApprovalAsync(f);
+        var next = await ProposeNextAsync(f, "job-next");
+        var held = await f.Root.ApproveAsync("a", next);
+        Assert.False(held.Ok);
+        Assert.Contains("Press Start the goal again", held.Reason);
+        Assert.Equal(next, Text(f.Split()?["heldMegaTaskId"]));
+
+        for (var index = 0; index < f.Spawned.Count; index++) f.Finished.Add(4001 + index);
+        Assert.True((await f.Root.StartAutoTaskAsync("a", new JsonObject { ["timing"] = "discretion", ["grillContext"] = "Again." })).Ok);
+        Assert.Null(f.Split());
+        f.Projects["a"] = ("Build a page", Fixture.Job("job-again"));
+        await f.Root.TickAsync("a");
+        f.Lead.Answer(FitsReply);
+        var again = await f.Root.ApproveAsync("a", Text(f.Root.Bridge.Find("a", "job-again")?["id"]));
+        Assert.True(again.Ok, again.Reason);
+        Assert.Equal(2, f.Lead.SizeCalls.Count);
+    }
+
+    // As the chat does: the lead's proposal is a new running task that replaces the one before it.
+    static async Task<string> ProposeNextAsync(Fixture f, string id)
+    {
+        f.Projects["a"] = ("Build a page", Fixture.Job(id));
+        f.Root.PrepareForNewTask("a");
+        await f.Root.TickAsync("a");
+        return Text(f.Root.Bridge.Find("a", id)?["id"]);
+    }
+
+    static async Task FinishWorkersAsync(Fixture f)
+    {
+        for (var i = 0; i < 4; i++)
+        {
+            foreach (var worker in f.Spawned.Where(w => !f.Finished.Contains(f.Spawned.IndexOf(w) + 4001)).ToList()) f.Complete(worker);
+            await f.Root.TickAsync("a");
+        }
+    }
+
     [Fact]
     public async Task Resume_with_no_choice_takes_the_current_works_checkpoint_when_older_ones_wait()
     {
