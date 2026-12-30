@@ -69,7 +69,12 @@ public class OwnerNeedsTests
             await root.AutonomyTickAsync();
             await check(root, lead, (JsonObject)root.Store["autonomy"]!["a"]!, prepared.Task);
         }
-        finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
+        finally
+        {
+            // Git keeps its objects read-only, and Windows does not delete a read-only file.
+            foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories)) File.SetAttributes(file, FileAttributes.Normal);
+            try { Directory.Delete(dir, true); } catch (IOException) { }
+        }
     }
 
     static JsonObject Card(Orchestrator root) => Assert.Single(((JsonArray)root.Store["execution"]!["decisions"]!).OfType<JsonObject>());
