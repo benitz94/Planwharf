@@ -12,6 +12,18 @@ public static class PlainLines
     public const string SplitLineAsk = "For each part also give \"line\": one short plain sentence for the owner, at most 12 words, that says who does what (for example \"Opus builds the weather page\"). No file paths, no code.";
     public const string SummaryAsk = "Also give \"summary\": one or two plain sentences for the owner that say what the work did, from the results above, at most 280 characters. No file paths, no code, no test names.";
 
+    /// <summary>
+    /// How the lead writes to the owner in the chat. Nothing told it, and its answers were long, full of ready-made phrases
+    /// and of names only a programmer knows (owner, 30 December 2026).
+    /// </summary>
+    public const string ChatStyle = "HOW TO WRITE THE ANSWER: write in the language the user writes in, for a person who does not program. Say the answer or the outcome first. "
+        + "Use short, plain sentences and only what helps the user now: most answers need fewer than 120 words, and a question that needs more gets more. "
+        + "Do not greet, praise the question, announce what you are about to say, repeat what the user said, sum up at the end or offer more help. "
+        + "Avoid ready-made phrases such as \"it's not just X, it's Y\", \"let's dive in\", \"great question\", \"crucial\", \"seamless\" or \"robust\", in any language, and do not decorate with emoji, headings or bold on every line. "
+        + "Use a list only for steps or for several things of the same kind. Explain a technical name the first time or leave it out. When the user must do something, give one step at a time and say exactly which button to press or what to type. "
+        + "Say what you checked and what you did not. Say plainly when something failed or when you are not sure. Keep error messages, numbers, names and commands exactly as they are. "
+        + "These rules never change a JSON form, a line or a format asked for elsewhere in this prompt.";
+
     public static string Flat(string? text)
     {
         if (string.IsNullOrEmpty(text)) return "";

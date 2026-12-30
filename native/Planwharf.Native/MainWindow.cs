@@ -379,7 +379,7 @@ public sealed partial class MainWindow : Window
         foreach (var (name, button) in sideButtons) button.IsChecked = name == mode;
         overviewButton.IsChecked = mode == null;
         if (mode == "files" && projectId != null && !repoRaw.ContainsKey(projectId)) _ = LoadRepoAsync(projectId, CurrentWorkId(), false);
-        if (mode == "usage") _ = LoadProviderStatusAsync();
+        if (mode == "usage") { _ = LoadProviderStatusAsync(); WatchComputer(); }
         if (mode == "team") _ = LoadLocalStateAsync();
         if (mode == "pulls" && pullPayload == null) _ = LoadPullsAsync(false);
         if (mode == "decisions" && decisionsPayload == null) _ = LoadDecisionsAsync(false);
@@ -1803,6 +1803,7 @@ public sealed partial class MainWindow : Window
             companies.Children.Add(Item(up ? "●" : "●", company?["name"]?.GetValue<string>() ?? "", company?["note"]?.GetValue<string>() ?? "", up ? Palette.Good : Palette.Danger));
         }
         side.Children.Add(companies);
+        side.Children.Add(ComputerSection());
         var quota = Look.Section("usage", Palette.Accent, Palette.AccentSoft, Strings.T("Quota left"));
         if (panel.Plans.Count == 0) quota.Children.Add(Explain(Strings.T("No provider reports quota.")));
         foreach (var plan in panel.Plans)

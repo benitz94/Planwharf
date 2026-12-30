@@ -103,7 +103,7 @@ When a step finishes, Planwharf saves its files as a commit on the work's branch
 
 **Text size and columns.** **Settings → Look → Text size** makes everything smaller or larger; Ctrl with + or − does the same and Ctrl with 0 goes back. Drag the edge of the project list or of the right column to change its width, and double-click the edge to put it back. Planwharf keeps both.
 
-**Usage** shows the quota left for each company and window, with reset times, the status of each company, and the calls, time and tokens of the lead and the crew. A provider that does not report a value shows "not reported", never a guess.
+**Usage** shows how full the memory, the processor and an NVIDIA graphics card of this computer are, and the local models that Ollama holds in memory; it is read every three seconds while the panel is open, and nothing of it leaves the computer. It also shows the quota left for each company and window, with reset times, the status of each company, and the calls, time and tokens of the lead and the crew. A provider that does not report a value shows "not reported", never a guess.
 
 ## Move a project to another computer
 
