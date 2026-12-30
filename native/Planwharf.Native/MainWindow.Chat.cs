@@ -299,7 +299,7 @@ public sealed partial class MainWindow
         catch (Exception error)
         {
             if (projectId == id && string.IsNullOrEmpty(input.Text)) { input.Text = text; input.CaretIndex = text.Length; }
-            ShowActionError(error.Message);
+            ShowActionError(id, error.Message);
         }
         finally { pendingByProject.Remove(id); threadSig = listSig = null; await RefreshAsync(readOnly: false); }
     }
