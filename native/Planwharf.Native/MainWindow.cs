@@ -147,13 +147,26 @@ public sealed partial class MainWindow : Window
                 (Application.Current?.ApplicationLifetime as Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime)?.Shutdown();
         };
         tools.Children.Add(quit);
-        // The header spans the conversation and right panel; each group wraps when space is tight.
+        // The header spans the conversation and right panel. Give the tools a wrapping row when space is tight.
         title.TextTrimming = TextTrimming.CharacterEllipsis;
         DockPanel.SetDock(badge, Dock.Right);
-        var named = new DockPanel { HorizontalAlignment = HorizontalAlignment.Left, Children = { badge, title } };
-        var headerRow = new WrapPanel { ItemSpacing = 12, LineSpacing = 6, Children = { named, factoryNavSwitch, tools } };
+        var named = new DockPanel { HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 12, 0), Children = { badge, title } };
+        // The title trims, the Talk · Factory switch keeps its size, and the tools move to a second row when narrow,
+        // so the header stays two rows at most and the thread keeps its height.
+        factoryNavSwitch.Margin = new Thickness(0, 0, 12, 0); factoryNavSwitch.VerticalAlignment = VerticalAlignment.Center;
+        var headerRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), RowDefinitions = new RowDefinitions("Auto,Auto"), Children = { named, factoryNavSwitch, tools } };
+        Grid.SetColumn(factoryNavSwitch, 1);
+        Grid.SetColumn(tools, 2);
         title.FontSize = 18;
         var header = new Border { BorderBrush = Palette.Line, BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(20, 12), Child = headerRow };
+        header.SizeChanged += (_, e) =>
+        {
+            var narrow = e.NewSize.Width < 1000;
+            Grid.SetColumn(tools, narrow ? 0 : 2);
+            Grid.SetRow(tools, narrow ? 1 : 0);
+            Grid.SetColumnSpan(tools, narrow ? 3 : 1);
+            tools.Margin = narrow ? new Thickness(0, 6, 0, 0) : default;
+        };
 
         dropButton.Margin = new Thickness(8, 0, 0, 0); dropButton.IsVisible = false;
         ToolTip.SetTip(dropButton, Strings.T("Close the stopped work, so the crew can start a new goal. Files in the project folder stay as they are."));

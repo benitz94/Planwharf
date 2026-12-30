@@ -48,6 +48,8 @@ public sealed partial class MainWindow
         factoryNavFactory.Focusable = true;
         AutomationProperties.SetAutomationId(factoryNavSwitch, "FactoryNavSwitch");
         AutomationProperties.SetName(factoryNavSwitch, Strings.T("Factory"));
+        // Compact tabs: no taller than the title line, so the header keeps its height and the thread its room.
+        foreach (var tab in new[] { factoryNavTalk, factoryNavFactory }) { tab.Padding = new Thickness(10, 2); tab.FontSize = 13; }
         factoryNavSwitch.Children.Add(factoryNavTalk);
         factoryNavSwitch.Children.Add(factoryNavFactory);
         factoryNavTalk.Click += (_, _) => OpenTalk();

@@ -512,4 +512,5 @@ validation evidence only.
 - **80d** — parts 1–2 merged via PR #431 (`382a5cd`) and PR #434 (`5e04880`),
   part 3 on `planwharf/build-job-80d-part-3-from-refreshed-orig` pending PR
   review and merge; the Factory assembly line in section 3 is job 82.
-- **Job 82** — deferred: full assembly-line Factory redesign.
+- **Job 82** — next: full assembly-line Factory redesign (risk-chosen review
+  stages and the right-hand grill column stay deferred until then).
