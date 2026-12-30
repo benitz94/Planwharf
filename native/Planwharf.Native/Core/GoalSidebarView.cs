@@ -43,6 +43,8 @@ public sealed record GoalSidebarView(
     IReadOnlyList<GoalTeamMemberView> Team,
     IReadOnlyList<GoalProgressStageView> Progress)
 {
+    // The goal in the owner's words, or empty.
+    public string PlainGoal { get; init; } = "";
     public string WorkId { get; init; } = "";
     public string WorkTitle { get; init; } = "";
     public GoalConditionOutcome CheckSummaryOutcome { get; init; } = GoalConditionOutcome.Unknown;
@@ -111,6 +113,7 @@ public static class GoalSidebarViews
             team,
             progress)
         {
+            PlainGoal = hasGoal ? ProjectViews.PlainGoal(root["asks"], selectedId, goal) : "",
             WorkId = workId,
             WorkTitle = workTitle,
             CheckSummaryOutcome = checkSummaryOutcome,

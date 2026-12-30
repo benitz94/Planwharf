@@ -577,6 +577,38 @@ public sealed class GoalSidebarTests : IDisposable
         }
     }
 
+    // Owner, 30 December 2026: "long and useless" was the crew's text of the goal, with its files and commits.
+    [AvaloniaTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void The_goal_is_shown_in_plain_words_and_the_crews_text_on_request(bool said)
+    {
+        const string goal = "Build job 80d part 2 (`g-615dd82b4c24-p2`) from refreshed `origin/main` (`f3d12c8`): add the localized, accessible button in `native/Planwharf.Native/MainWindow.cs`, `native/Planwharf.Native/MainWindow.Chat.cs` and their tests.";
+        var state = Snapshot();
+        Row(state)["goal"] = goal;
+        JsonObject Ask(string project, string answer) => new() { ["projectId"] = project, ["question"] = "Go on", ["answer"] = answer, ["at"] = "2026-12-30T10:00:00Z" };
+        state["asks"] = new JsonArray(
+            Ask("weather", "In plain words: Another goal\nSuggested next goal: Something else"),
+            Ask("notes", "In plain words: Another project\nSuggested next goal: " + goal),
+            Ask("weather", "Here is the plan.\n\n" + (said ? "**In plain words:** We are adding a button that starts the work.\n" : "") + "Suggested next goal: " + goal));
+        var window = Open(state);
+        var shown = Side<TextBlock>(window, "Goal");
+        Assert.Equal(said ? "We are adding a button that starts the work." : goal, shown.Text);
+        if (!said) Assert.True(shown.TextLayout.TextLines.Count <= 3);
+        bool Whole() => Sidebar(window).GetVisualDescendants().OfType<TextBlock>().Any(text => text != shown && text.Text == goal && text.IsEffectivelyVisible);
+        Assert.False(Whole());
+        var open = Sidebar(window).GetVisualDescendants().OfType<Button>().Single(button => button.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text == "Full goal"));
+        open.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Settle(window);
+        Assert.True(Whole());
+        // It stays open when the sidebar is drawn again.
+        Row(state)["checkOutcomes"] = Checks(1);
+        window.Show(state.DeepClone());
+        Settle(window);
+        shown = Side<TextBlock>(window, "Goal");
+        Assert.True(Whole());
+    }
+
     // Owner, 30 December 2026: once a panel was open, nothing said how to see the goal sidebar again.
     [AvaloniaTheory]
     [InlineData("en", "Overview", 900)]

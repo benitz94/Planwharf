@@ -1313,7 +1313,7 @@ public static class Runner
         }
         else
         {
-            chatModeText = "When the user talks about work to build, change or do next, help shape the plan, then end with one line that starts exactly with \"Suggested next goal:\" followed by the agreed goal in one or two sentences. Say in it what to build and the names the user gave, never only \"the requested program\". After finished work, say briefly what it did when it helps. The user starts the goal with the Let the crew do it button; never claim it has started, and never say you created a task.";
+            chatModeText = "When the user talks about work to build, change or do next, help shape the plan, then end with one line that starts exactly with \"Suggested next goal:\" followed by the agreed goal in one or two sentences. Say in it what to build and the names the user gave, never only \"the requested program\". Just before that line, write one line that starts exactly with \"In plain words:\" and says in at most 15 words, in the language the user writes in, what will change for the user, such as \"We are adding a button that starts the work\": no file names, code, job numbers, branches or commits. After finished work, say briefly what it did when it helps. The user starts the goal with the Let the crew do it button; never claim it has started, and never say you created a task.";
         }
 
         // Briefing and history serialization

@@ -101,6 +101,7 @@ public static class ProjectViews
             DecisionChoices(decision));
     }
     static readonly Regex Suggested = new(@"^\s*\**Suggested next goal:\**\s*(.+)$", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+    static readonly Regex Plain = new(@"^\s*\**In plain words:\**\s*(.+)$", RegexOptions.Multiline | RegexOptions.IgnoreCase);
     static readonly Regex Addition = new(@"^\s*\**Addition to this work:\**\s*(.+)$", RegexOptions.Multiline | RegexOptions.IgnoreCase);
     const string VerifyPrefix = "Verify the work independently";
 
@@ -356,6 +357,13 @@ public static class ProjectViews
             .Where(line => line.Length > 0).Distinct().ToList();
 
     public static string? SuggestedGoal(string? answer) => answer != null && Suggested.Match(answer) is { Success: true } match ? match.Groups[1].Value.Trim() : null;
+
+    // The goal is written for the crew, with files and commits. The lead says it once more for the owner, in the answer
+    // that suggested it (owner, 30 December 2026). Empty when it did not.
+    public static string PlainGoal(JsonNode? asks, string projectId, string goal) =>
+        (asks as JsonArray ?? []).OfType<JsonObject>().Where(ask => S(ask["projectId"]) == projectId && SuggestedGoal(S(ask["answer"])) == goal)
+            .Select(ask => Plain.Match(S(ask["answer"]))).Where(match => match.Success)
+            .Select(match => match.Groups[1].Value.Trim().Trim('*', '"').Trim()).FirstOrDefault(text => text.Length > 0) ?? "";
     public static string? AdditionText(string? answer)
     {
         if (answer == null || Addition.Match(answer) is not { Success: true } match) return null;

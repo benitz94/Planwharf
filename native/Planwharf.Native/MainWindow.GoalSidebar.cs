@@ -20,6 +20,7 @@ public sealed partial class MainWindow
     IBrush? goalSidebarTextBrush;
     bool goalSidebarTeamRead;
     Button? goalSidebarStart;
+    const int LongGoal = 140;
 
     void RenderGoalSidebar(ProjectView? project)
     {
@@ -51,11 +52,18 @@ public sealed partial class MainWindow
         var goal = Strings.T("Goal");
         AutomationProperties.SetName(goalSidebarScroll, goal);
         goalSidebarContent.Children.Add(GoalSidebarHeading("GoalSidebarGoalHeading", goal));
-        var goalText = GoalSidebarText(view.HasGoal ? view.Goal : Strings.T("No goal recorded"),
+        var plain = view.PlainGoal.Length > 0;
+        var goalText = GoalSidebarText(plain ? view.PlainGoal : view.HasGoal ? view.Goal : Strings.T("No goal recorded"),
             view.HasGoal ? Palette.Text : Palette.Muted, 15);
         if (view.HasGoal) goalText.FontWeight = FontWeight.Bold;
         AutomationProperties.SetAutomationId(goalText, "GoalSidebarGoal");
         goalSidebarContent.Children.Add(goalText);
+        // The crew's own text is long and full of names of files: without a plain one its start is shown, and all of it on request.
+        if (plain || view.Goal.Length > LongGoal)
+        {
+            if (!plain) { goalText.MaxLines = 3; goalText.TextTrimming = TextTrimming.WordEllipsis; }
+            goalSidebarContent.Children.Add(Kept("goal:" + view.ProjectId, Fold(Strings.T("Full goal"), GoalSidebarText(view.Goal, Palette.Text))));
+        }
 
         if (view.Conditions.Count == 0)
             goalSidebarContent.Children.Add(GoalSidebarText(Strings.T("No conditions recorded"), Palette.Muted));
@@ -144,7 +152,7 @@ public sealed partial class MainWindow
     {
         if (previous == null || current == null) return previous == current;
         // The projection returns new lists every time. Compare their contents before changing visuals.
-        return previous.ProjectId == current.ProjectId && previous.Goal == current.Goal && previous.HasGoal == current.HasGoal
+        return previous.ProjectId == current.ProjectId && previous.Goal == current.Goal && previous.PlainGoal == current.PlainGoal && previous.HasGoal == current.HasGoal
             && previous.WorkState == current.WorkState
             && previous.Conditions.Select(condition => (condition.Label, condition.Outcome))
                 .SequenceEqual(current.Conditions.Select(condition => (condition.Label, condition.Outcome)))
