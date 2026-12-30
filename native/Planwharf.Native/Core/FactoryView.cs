@@ -38,7 +38,8 @@ public sealed record FactoryProjectState(
     string Message,
     string? AttemptsDir = null,
     PipelineExplainerView? Explainer = null,
-    string? ErrorDetail = null);
+    string? ErrorDetail = null,
+    PipelineProjectView? PipelineView = null);
 
 public static class FactoryViews
 {
@@ -81,7 +82,8 @@ public static class FactoryViews
                 Status: FactoryLoadStatus.Empty,
                 Jobs: jobs,
                 Message: emptyMessage,
-                Explainer: view.Explainer);
+                Explainer: view.Explainer,
+                PipelineView: view);
         }
 
         return new FactoryProjectState(
@@ -89,7 +91,8 @@ public static class FactoryViews
             Status: FactoryLoadStatus.Ready,
             Jobs: jobs,
             Message: "",
-            Explainer: view.Explainer);
+            Explainer: view.Explainer,
+            PipelineView: view);
     }
 
     public static string? ReadAttemptsDir(JsonNode? appPayload)
