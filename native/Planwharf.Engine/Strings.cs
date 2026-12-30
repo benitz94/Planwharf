@@ -1111,6 +1111,7 @@ public static class Strings
         // Job 80c: read-only goal sidebar, and the wording it shows.
         "Goal", "Goal sidebar: Team", "Goal sidebar: Progress", "Goal sidebar: Build",
         "Goal sidebar: Verify", "Goal sidebar: Review", "Goal sidebar: Research", "Goal sidebar: Done",
+        "Overview", "Goal, team and progress",
         "Goal sidebar: Completed", "Goal sidebar: Work stopped",
         "Work cancelled", "Waiting for approval", "Current stage", "Passed", "Failed", "Unknown",
         "In progress", "Not started", "No goal recorded", "No conditions recorded", "No team assigned",
@@ -1266,6 +1267,7 @@ public static class Strings
         ["Passed"] = "Superato", ["Failed"] = "Non superato", ["Unknown"] = "Sconosciuto",
         ["In progress"] = "In corso", ["Not started"] = "Non iniziato",
         ["No goal recorded"] = "Nessun obiettivo registrato", ["No conditions recorded"] = "Nessuna condizione registrata",
+        ["Overview"] = "Riepilogo", ["Goal, team and progress"] = "Obiettivo, squadra e avanzamento",
         ["No team assigned"] = "Nessuna squadra assegnata",
         ["Reading this project\u0027s team\u2026"] = "Lettura della squadra del progetto\u2026",
         // Job 80d: Factory navigation, Factory/pipeline states, and existing PipelineView labels.

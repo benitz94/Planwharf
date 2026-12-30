@@ -46,6 +46,8 @@ public sealed partial class MainWindow : Window
     // The panels on the right, as in the chat page.
     static (string Mode, string Label, string Icon)[] Panels => [("team", Strings.T("Team"), "team"), ("progress", Strings.T("Progress"), "progress"), ("usage", Strings.T("Usage"), "usage"), ("files", Strings.T("Files"), "file"), ("decisions", Strings.T("Decisions"), "check"), ("logs", Strings.T("Logs"), "clock"), ("settings", Strings.T("Settings"), "settings")];
     readonly Dictionary<string, ToggleButton> sideButtons = Panels.ToDictionary(panel => panel.Mode, panel => { var tab = Look.Tab(panel.Label, panel.Icon); tab.Margin = new Thickness(6, 0, 0, 0); return tab; });
+    // The goal sidebar is under the panels: once one was open, nothing said how to see it again (owner, 30 December 2026).
+    readonly ToggleButton overviewButton = Look.Tab(Strings.T("Overview"), "review");
     readonly Dictionary<string, (JsonNode? Json, string? Error)> repoRaw = new();
     readonly StackPanel side = new() { Spacing = 10, Margin = new Thickness(16) };
     readonly Dictionary<string, string> sideTitles = Panels.ToDictionary(panel => panel.Mode, panel => panel.Mode == "files" ? Strings.T("Changed files") : panel.Label);
@@ -121,6 +123,10 @@ public sealed partial class MainWindow : Window
 
         badge = new Border { Background = Palette.Surface2, CornerRadius = new CornerRadius(99), Padding = new Thickness(8, 1), Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Child = badgeText };
         var tools = new WrapPanel { LineSpacing = 6, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+        overviewButton.IsVisible = false; overviewButton.IsChecked = true;
+        overviewButton.Click += (_, _) => OpenSide(null);
+        ToolTip.SetTip(overviewButton, Strings.T("Goal, team and progress"));
+        tools.Children.Add(overviewButton);
         foreach (var (mode, button) in sideButtons)
         {
             tools.Children.Add(button);
@@ -338,6 +344,7 @@ public sealed partial class MainWindow : Window
         sidePanel.Width = mode == "logs" ? 440 : 380;
         sideTitle.Text = mode != null && sideTitles.TryGetValue(mode, out var named) ? named : "";
         foreach (var (name, button) in sideButtons) button.IsChecked = name == mode;
+        overviewButton.IsChecked = mode == null;
         if (mode == "files" && projectId != null && !repoRaw.ContainsKey(projectId)) _ = LoadRepoAsync(projectId, CurrentWorkId(), false);
         if (mode == "usage") _ = LoadProviderStatusAsync();
         if (mode == "team") _ = LoadLocalStateAsync();

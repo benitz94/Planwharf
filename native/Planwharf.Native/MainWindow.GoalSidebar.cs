@@ -28,6 +28,7 @@ public sealed partial class MainWindow
             view = view with { Team = view.Team.Where(GoalSidebarShowsMember).ToArray() };
 
         goalSidebar.IsVisible = view != null && sideMode == null;
+        overviewButton.IsVisible = view != null;
         var previous = displayedGoalSidebar;
         if (goalSidebarLanguage == Strings.CurrentLanguage && goalSidebarTeamRead == teamRead
             && ReferenceEquals(goalSidebarTextBrush, Palette.Text) && SameGoalSidebar(previous, view)) return;

@@ -577,6 +577,42 @@ public sealed class GoalSidebarTests : IDisposable
         }
     }
 
+    // Owner, 30 December 2026: once a panel was open, nothing said how to see the goal sidebar again.
+    [AvaloniaTheory]
+    [InlineData("en", "Overview", 900)]
+    [InlineData("it", "Riepilogo", 1920)]
+    public void Overview_brings_the_goal_sidebar_back_from_any_panel(string lang, string label, int width)
+    {
+        Strings.CurrentLanguage = lang;
+        var state = Snapshot();
+        var window = Open(state, width);
+        ToggleButton Overview() => window.GetVisualDescendants().OfType<ToggleButton>().Single(button =>
+            button.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text == label));
+        void Click() { Overview().IsChecked = !Overview().IsChecked; Overview().RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent)); Settle(window); }
+        Assert.True(Overview().IsChecked);
+        InBounds(Overview(), window);
+        foreach (var mode in new[] { "team", "logs", "settings" })
+        {
+            window.OpenSide(mode);
+            Settle(window);
+            Assert.False(Overview().IsChecked);
+            Click();
+            Assert.True(Overview().IsChecked);
+            Assert.True(Sidebar(window).IsEffectivelyVisible);
+        }
+        // It shows the overview and never hides it.
+        Click();
+        Assert.True(Overview().IsChecked);
+        Assert.True(Sidebar(window).IsEffectivelyVisible);
+        // With no project there is nothing to show.
+        var empty = state.DeepClone();
+        empty["projects"] = new JsonArray();
+        window.Show(empty);
+        Settle(window);
+        Assert.DoesNotContain(window.GetVisualDescendants().OfType<ToggleButton>(), button => button.IsEffectivelyVisible
+            && button.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text == label));
+    }
+
     sealed class RecordingEngine(JsonNode snapshot) : IEngineConnection
     {
         public JsonNode Snapshot = snapshot;
