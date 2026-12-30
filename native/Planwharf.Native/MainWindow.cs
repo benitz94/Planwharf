@@ -59,6 +59,8 @@ public sealed partial class MainWindow : Window
     string? projectId, threadSig, splitSig, listSig, sideSig, sideMode, projectsRoot;
     bool busy, menuOpen, refreshing, closed;
     long snapshotRequestGeneration;
+    readonly Dictionary<string, long> startsAwaitingRead = new();
+    readonly List<string> savingChatPolicy = [];
     JsonArray providerStatus = new();
     readonly Dictionary<string, RepoView> repos = new();
     readonly HashSet<string> repoLoading = new();
@@ -179,7 +181,14 @@ public sealed partial class MainWindow : Window
         {
             if (api == null || projectId == null) return;
             var id = projectId;
-            await DoAsync(() => api.SetChatModeAsync(id, mode), Strings.T("Saved."));
+            savingChatPolicy.Add(id);
+            Render();
+            try { await DoAsync(() => api.SetChatModeAsync(id, mode), Strings.T("Saved."), afterCurrent: true); }
+            finally
+            {
+                savingChatPolicy.Remove(id);
+                if (!closed) Render();
+            }
         });
         var middle = new DockPanel { Children = { footer, new Panel { Children = { threadScroll, toBottom } } } };
         DockPanel.SetDock(footer, Dock.Bottom);
@@ -218,7 +227,10 @@ public sealed partial class MainWindow : Window
             e.Handled = true;
             await SendAsync();
         }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
-        actionButton.Click += async (_, _) => await ActAsync();
+        actionButton.Click += async (_, _) =>
+        {
+            if (displayedFooterProject is { } view) await ActAsync(view.Id, view.Action);
+        };
         title.Text = Strings.T("Starting Planwharf\u2026"); hint.Text = Strings.T("Starting the local Planwharf server.");
         actionButton.IsEnabled = send.IsEnabled = false;
     }
@@ -389,6 +401,12 @@ public sealed partial class MainWindow : Window
             // the team of the project just left.
             if (edits == teamEdits && (asked == null || asked == projectId))
             {
+                // Do not clear the start lock merely because a newer read arrived: a stale idle
+                // snapshot is still a valid duplicate-start hazard. Clear it only once the engine
+                // reports a non-start action for that project.
+                foreach (var id in startsAwaitingRead.Keys.Where(id => startsAwaitingRead[id] < generation
+                    && ProjectViews.Project(state, id)?.Action is not CrewAction.LetTheCrewDoIt).ToArray())
+                    startsAwaitingRead.Remove(id);
                 Show(state);
                 ConfirmCompletedDecisions(state, generation);
             }
@@ -436,7 +454,7 @@ public sealed partial class MainWindow : Window
         CheckTimedStop();
         var view = ProjectViews.Project(snapshot!, projectId);
         RenderFooter(view);
-        RenderGoalSidebar(view?.Id);
+        RenderGoalSidebar(view);
         if (view == null)
         {
             title.Text = Strings.T("Welcome"); badgeText.Text = "";
@@ -1859,42 +1877,93 @@ public sealed partial class MainWindow : Window
         await DoAsync(() => api.DropWorkAsync(projectId), Strings.T("Stopped work dropped. You can start a new goal."));
     }
 
-    async Task ActAsync()
+    // Both start buttons use the same path. Bind the click to the rendered project and action
+    // before any await so a stale click cannot fall through to a different crew action.
+    async Task<bool> ActAsync(string requestedProject, CrewAction requestedAction)
     {
-        if (api == null || snapshot == null || projectId == null || ProjectViews.Project(snapshot, projectId) is not { } view) return;
+        if (closed || busy || api is not { } engine || snapshot == null || projectId != requestedProject
+            || requestedAction == CrewAction.None || ProjectViews.Project(snapshot, requestedProject) is not { } view
+            || view.Action != requestedAction) return false;
+        var starting = requestedAction == CrewAction.LetTheCrewDoIt;
+        if (starting && !StartEligibility(view).Available) return false;
         busy = true; actionError = null; Render();
         try
         {
             switch (view.Action)
             {
                 case CrewAction.LetTheCrewDoIt:
-                    if (view.NextGoal != null)
-                    {
-                        // The plan agreed in the chat becomes the goal, after the user sees it.
-                        if (!await new ConfirmDialog(Strings.Format("The crew will work on: {0}", view.NextGoal), Strings.T("Start")).ShowDialog<bool>(this)) break;
-                        await api.SaveGoalAsync(projectId, view.NextGoal);
-                    }
-                    if (!await EnsureOkAsync()) break;
-                    if (snapshot["mode"]?.GetValue<string>() != "auto") await api.SetModeAsync("auto");
-                    await api.SetAutonomyAsync(projectId, true);
-                    break;
+                    return await StartCrewAsync(engine, view);
                 case CrewAction.StopTheCrew:
-                    await api.SetAutonomyAsync(projectId, false);
-                    try { await api.StopAsync(projectId); } catch { /* nothing running */ }
+                    await engine.SetAutonomyAsync(requestedProject, false);
+                    try { await engine.StopAsync(requestedProject); } catch { /* nothing running */ }
                     break;
-                case CrewAction.Approve when view.MegaTaskId != null: if (await EnsureOkAsync()) await api.ApproveAsync(projectId, view.MegaTaskId); break;
+                case CrewAction.Approve when view.MegaTaskId != null:
+                    if (await EnsureOkAsync() && !closed && projectId == requestedProject)
+                        await engine.ApproveAsync(requestedProject, view.MegaTaskId);
+                    break;
                 case CrewAction.Resume:
-                    if (!await EnsureOkAsync()) break;
+                    if (!await EnsureOkAsync() || closed || projectId != requestedProject) break;
                     // Files that changed since the work stopped (usually the crew's own commits) need the owner's OK.
-                    var asked = await api.ResumeOrAskAsync(projectId, false);
-                    if (asked?["requiresConfirmation"]?.GetValue<bool>() == true
-                        && await new ConfirmDialog(ResumeQuestion(asked), Strings.T("Resume")).ShowDialog<bool>(this))
-                        await api.ResumeOrAskAsync(projectId, true);
+                    var asked = await engine.ResumeOrAskAsync(requestedProject, false);
+                    if (!closed && projectId == requestedProject && asked?["requiresConfirmation"]?.GetValue<bool>() == true
+                        && await new ConfirmDialog(ResumeQuestion(asked), Strings.T("Resume")).ShowDialog<bool>(this)
+                        && !closed && projectId == requestedProject)
+                        await engine.ResumeOrAskAsync(requestedProject, true);
                     break;
-                case CrewAction.StopWork: await api.StopAsync(projectId); break;
+                case CrewAction.StopWork: await engine.StopAsync(requestedProject); break;
             }
         }
-        catch (Exception error) { ShowActionError(error.Message); }
-        finally { busy = false; threadSig = null; await RefreshAsync(readOnly: false); }
+        catch (Exception error)
+        {
+            if (!closed && projectId == requestedProject) ShowActionError(error.Message);
+        }
+        finally
+        {
+            threadSig = null;
+            try
+            {
+                if (!closed) await RefreshAsync(readOnly: false, queueAfterCurrent: starting);
+            }
+            finally
+            {
+                busy = false;
+                if (!closed) Render();
+            }
+        }
+        return false;
+    }
+
+    async Task<bool> StartCrewAsync(PlanwharfApi engine, ProjectView agreed)
+    {
+        var savedGoal = Str(RowOf(agreed.Id)?["goal"]).Trim();
+        var suggestionSaved = false;
+        bool StillEligible()
+        {
+            if (closed || api != engine || projectId != agreed.Id || snapshot == null
+                || ProjectViews.Project(snapshot, agreed.Id) is not { } current || !StartEligibility(current).Available)
+                return false;
+            var goal = Str(RowOf(agreed.Id)?["goal"]).Trim();
+            return current.NextGoal == agreed.NextGoal && goal == savedGoal
+                || suggestionSaved && current.NextGoal == null && goal == agreed.NextGoal;
+        }
+
+        if (agreed.NextGoal is { } suggestion)
+        {
+            // The plan agreed in the chat becomes the goal, after the user sees it.
+            if (!await new ConfirmDialog(Strings.Format("The crew will work on: {0}", suggestion), Strings.T("Start")).ShowDialog<bool>(this)
+                || !StillEligible()) return false;
+            await engine.SaveGoalAsync(agreed.Id, suggestion);
+            suggestionSaved = true;
+        }
+        if (!StillEligible() || !await EnsureOkAsync(stillEligible: StillEligible) || !StillEligible()) return false;
+        if (Str(snapshot?["mode"]) != "auto") await engine.SetModeAsync("auto");
+        if (!StillEligible()) return false;
+        var result = await engine.SetAutonomyAsync(agreed.Id, true);
+        if (result?["ok"]?.GetValue<bool>() == false)
+            throw new InvalidOperationException(result["reason"]?.GetValue<string>() ?? Strings.T("Nothing started."));
+        // A failed refresh leaves the previous idle snapshot on screen. Hold the button through
+        // that read and let the next snapshot decide whether a new start is available.
+        startsAwaitingRead[agreed.Id] = snapshotRequestGeneration + 1;
+        return true;
     }
 }

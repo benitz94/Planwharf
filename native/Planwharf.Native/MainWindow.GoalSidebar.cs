@@ -19,9 +19,11 @@ public sealed partial class MainWindow
     string? goalSidebarLanguage;
     IBrush? goalSidebarTextBrush;
     bool goalSidebarTeamRead;
+    Button? goalSidebarStart;
 
-    void RenderGoalSidebar(string? selectedProjectId)
+    void RenderGoalSidebar(ProjectView? project)
     {
+        var selectedProjectId = project?.Id;
         var teamRead = TeamRead;
         var view = GoalSidebarViews.Project(GoalSidebarSnapshot(selectedProjectId, teamRead), selectedProjectId);
         if (view != null)
@@ -30,13 +32,18 @@ public sealed partial class MainWindow
         goalSidebar.IsVisible = view != null && sideMode == null;
         var previous = displayedGoalSidebar;
         if (goalSidebarLanguage == Strings.CurrentLanguage && goalSidebarTeamRead == teamRead
-            && ReferenceEquals(goalSidebarTextBrush, Palette.Text) && SameGoalSidebar(previous, view)) return;
+            && ReferenceEquals(goalSidebarTextBrush, Palette.Text) && SameGoalSidebar(previous, view))
+        {
+            RenderGoalSidebarStart(project);
+            return;
+        }
 
         displayedGoalSidebar = view;
         goalSidebarLanguage = Strings.CurrentLanguage;
         goalSidebarTextBrush = Palette.Text;
         goalSidebarTeamRead = teamRead;
         goalSidebarContent.Children.Clear();
+        goalSidebarStart = null;
         if (view?.ProjectId != previous?.ProjectId) goalSidebarScroll.Offset = default;
         if (view == null) return;
 
@@ -79,6 +86,39 @@ public sealed partial class MainWindow
         }
         foreach (var stage in view.Progress)
             goalSidebarContent.Children.Add(GoalSidebarStage(stage, view.WorkState));
+        RenderGoalSidebarStart(project);
+    }
+
+    void RenderGoalSidebarStart(ProjectView? project)
+    {
+        if (project == null || !StartEligibility(project).Available)
+        {
+            if (goalSidebarStart != null) goalSidebarContent.Children.Remove(goalSidebarStart);
+            goalSidebarStart = null;
+            return;
+        }
+        if (goalSidebarStart == null)
+        {
+            var label = Strings.T("Put it in the factory");
+            var button = Look.Button(label);
+            button.Content = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center };
+            button.HorizontalAlignment = HorizontalAlignment.Stretch;
+            button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            button.MinHeight = 44;
+            button.Margin = new Thickness(0, 6, 0, 0);
+            AutomationProperties.SetAutomationId(button, "GoalSidebarStart");
+            AutomationProperties.SetName(button, label);
+            button.Click += async (_, _) => await StartFromGoalSidebarAsync(button, project.Id);
+            goalSidebarStart = button;
+            goalSidebarContent.Children.Add(button);
+        }
+        goalSidebarStart.IsEnabled = !busy;
+    }
+
+    async Task<bool> StartFromGoalSidebarAsync(Button button, string requestedProject)
+    {
+        if (button != goalSidebarStart || !goalSidebar.IsVisible) return false;
+        return await ActAsync(requestedProject, CrewAction.LetTheCrewDoIt) && projectId == requestedProject && !closed;
     }
 
     JsonNode? GoalSidebarSnapshot(string? selectedProjectId, bool teamRead)
