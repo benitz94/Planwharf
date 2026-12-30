@@ -10,15 +10,17 @@ namespace Planwharf.Engine;
 public static class CrewMemory
 {
     /// <summary>
-    /// How a program of the crew starts on Linux, with the program as $0 and its arguments after it. It and all that it
-    /// starts get a scope of their own with at most half of the memory, where systemd can give one: when they need more,
-    /// Linux ends one of them and nothing else. In any case they are the first to end when memory runs out. Each "exec"
-    /// keeps the process id, the input and the output. The prompt can hold a "$", which systemd must not read as a variable.
+    /// How a program of the crew starts on Linux, with the program as $0, its memory and its number of tasks as $1 and $2,
+    /// and then its arguments. It and all that it starts get a scope of their own, where systemd can give one: when they
+    /// need more, Linux ends one of them and nothing else. In any case they are the first to end when memory runs out. Each
+    /// "exec" keeps the process id, the input and the output. The prompt can hold a "$", which systemd must not read as a
+    /// variable. CrewWatch stops a single command earlier and says why: this is for what grows faster than it looks.
     /// </summary>
     public const string LaunchScript = """
         { echo 500 >/proc/self/oom_score_adj; } 2>/dev/null
+        memory=$1; tasks=$2; shift 2
         for more in '--expand-environment=no -p OOMPolicy=continue' '--expand-environment=no' ''; do
-          own="systemd-run --user --scope --quiet --collect -p MemoryMax=50% -p MemorySwapMax=1G $more"
+          own="systemd-run --user --scope --quiet --collect -p MemoryMax=$memory -p MemorySwapMax=0 -p TasksMax=$tasks $more"
           if $own true </dev/null >/dev/null 2>&1; then exec $own "$0" "$@"; fi
         done
         exec "$0" "$@"
@@ -28,11 +30,22 @@ public static class CrewMemory
     public static ProcessStartInfo Limit(ProcessStartInfo start)
     {
         if (!OperatingSystem.IsLinux() || start.UseShellExecute || start.Arguments.Length > 0 || Find(start.FileName) is not { } program) return start;
+        var limits = CrewLimits.Current;
         string[] given = [.. start.ArgumentList];
         start.FileName = "/bin/sh";
         start.ArgumentList.Clear();
-        foreach (var part in (string[])["-c", LaunchScript.ReplaceLineEndings("\n"), program, .. given]) start.ArgumentList.Add(part);
+        // Tasks are threads too: one program of many threads is not many processes.
+        foreach (var part in (string[])["-c", LaunchScript.ReplaceLineEndings("\n"), program, limits.MemoryPercent == 0 ? "infinity" : Math.Min(95, limits.MemoryPercent + 5) + "%",
+            limits.Processes == 0 ? "infinity" : (limits.Processes * 20).ToString(System.Globalization.CultureInfo.InvariantCulture), .. given]) start.ArgumentList.Add(part);
         return start;
+    }
+
+    /// <summary>Watches a program that was started with Limit, until it ends.</summary>
+    public static CrewWatch Watch(Process process, Action<CrewStop> stopped, bool whole = false)
+    {
+        var limits = CrewLimits.Current;
+        if (OperatingSystem.IsWindows()) CrewJob.Hold(process, limits);
+        return new CrewWatch(process.Id, limits, whole, stopped).Begin();
     }
 
     static string? Find(string name)

@@ -1111,6 +1111,7 @@ public static class Strings
         // Job 80c: read-only goal sidebar, and the wording it shows.
         "Goal", "Goal sidebar: Team", "Goal sidebar: Progress", "Goal sidebar: Build",
         "Goal sidebar: Verify", "Goal sidebar: Review", "Goal sidebar: Research", "Goal sidebar: Done",
+        "Limits for the crew's commands", "A command that goes over a limit is stopped alone, and the chat says which one. The computer and the other work go on. A change applies from the next step.", "Memory, of all the computer has", "Processes at the same time", "Time", "{0} hours", "Without a memory limit one command can block the whole computer.",
         "Overview", "Goal, team and progress", "Full goal",
         "Goal sidebar: Completed", "Goal sidebar: Work stopped",
         "Work cancelled", "Waiting for approval", "Current stage", "Passed", "Failed", "Unknown",

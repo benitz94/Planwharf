@@ -1997,6 +1997,22 @@ public sealed class ExecutionTests
         Assert.False(CheckOutcomes.HasUnmetRequiredChecks(checks));
     }
 
+    // Owner, 30 December 2026: the chat says once which limit stopped a command, also when the step then ended well.
+    [Theory]
+    [InlineData("COMPLETE")]
+    [InlineData("FAILED")]
+    public void A_command_stopped_by_a_limit_is_told_once(string status)
+    {
+        var f = new CollectionFixture();
+        f.Write(Text(f.Part["structuredResultPath"]) + Runner.StoppedCommands, Obj("""{"stops":[{"event":"command-stopped","limit":"memory","said":"it used 15 GB of memory with 66 processes; the limit is 14.5 GB","command":"bash -c python3 test.py"}]}"""));
+        var result = f.Result();
+        result["status"] = status;
+        f.Evidence(result);
+        f.Collect(); f.Collect();
+        var told = Assert.Single(f.Bridge.Data.Timeline.OfType<JsonObject>(), row => Text(row["type"]) == "COMMAND_STOPPED");
+        Assert.Equal("Planwharf stopped one command, and the rest went on: it used 15 GB of memory with 66 processes; the limit is 14.5 GB. Command: bash -c python3 test.py", Text(told["summary"]));
+    }
+
     [Theory]
     [InlineData("COMPLETE", false)]
     [InlineData("RUNNING", true)]

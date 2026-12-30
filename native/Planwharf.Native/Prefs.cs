@@ -26,10 +26,12 @@ static class Prefs
         Accent = "purple";
         Alerts = new();
         Engine = EngineChoice.Node;
+        CrewLimits.Current = CrewLimits.Usual;
         try
         {
             var saved = JsonNode.Parse(System.IO.File.ReadAllText(File));
             Alerts = AlertOptions.Read(saved);
+            if (saved?["crewLimits"] is JsonValue kept && kept.TryGetValue<string>(out var limits)) CrewLimits.Current = CrewLimits.Read(limits);
             if (saved?["theme"]?.GetValue<string>() is "light" or "dark") Theme = saved["theme"]!.GetValue<string>();
             if (saved?["ink"]?.GetValue<string>() is { Length: > 0 } ink) Ink = ink;
             if (saved?["accent"]?.GetValue<string>() is { Length: > 0 } accent) Accent = accent;
@@ -51,8 +53,9 @@ static class Prefs
     // Theme, ink, accent and alerts still apply in memory when the write fails (until the window
     // closes). The engine preference only updates in memory after a successful write, because a
     // failed engine save must not be announced as saved.
-    public static bool Save(string? theme = null, string? ink = null, string? accent = null, AlertOptions? alerts = null, string? engine = null)
+    public static bool Save(string? theme = null, string? ink = null, string? accent = null, AlertOptions? alerts = null, string? engine = null, CrewLimits? limits = null)
     {
+        if (limits != null) CrewLimits.Current = limits;
         if (alerts != null) Alerts = alerts;
         if (theme != null) Theme = theme == "light" ? "light" : "dark";
         if (ink != null) Ink = ink;
@@ -87,6 +90,7 @@ static class Prefs
             json["alertFlash"] = Alerts.Flash;
             json["alertSound"] = Alerts.Sound;
             json["engine"] = nextEngine;
+            json["crewLimits"] = CrewLimits.Current.ToString();
             System.IO.File.WriteAllText(temporary, json.ToJsonString());
             System.IO.File.Move(temporary, File, overwrite: true);
             Engine = nextEngine;
