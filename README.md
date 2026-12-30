@@ -10,6 +10,7 @@ Planwharf is a free app for Linux and Windows. You tell a lead model what you wa
 - **One model builds, another checks.** The checker can come from another company, so mistakes are less likely to slip through.
 - **No Planwharf account, no Planwharf server.** Your project files stay in your folder on your computer.
 - **Your AI providers do see your work.** The tools Planwharf runs (Claude Code, Codex, Grok CLI, Antigravity) or the API you connect send your instructions and the code they read to their provider (Anthropic, OpenAI, xAI, Google), under your own agreement with that provider.
+- **Models on your own computer work too.** With [Ollama](https://ollama.com/) or Magnitude, a local model can join the crew: it has no quota, and what that model reads stays on your computer.
 - **No passwords.** Planwharf uses the sign-ins you already have. For an API it stores only the name of the environment variable that holds the key, never the key.
 - **Your crew decides the cost.** Planwharf does not save tokens or time by itself: what a goal costs depends on the models you choose and on the task.
 - **Nothing is published without you.** The crew works on its own branch in your project folder and never pushes; only you publish the result, with one button, and never to `main`. See [Commits and pushes](#commits-and-pushes).
@@ -22,16 +23,16 @@ In Planwharf every model you have is on the table. You see it, you see how much 
 
 ## Planwharf builds Planwharf
 
-Planwharf is rewriting its own engine, from JavaScript to C#, **with its own crew**. The owner writes one
-line to the lead, *"Read docs/NEXT-WORK.md and continue."*; the lead picks the next job of the plan, one
-model builds it, another model checks it and fixes what fails, and every pull request is
-reviewed before it is merged.
+Planwharf moved its own engine from JavaScript to C# **with its own crew**, and it keeps building itself.
+The owner writes one line to the lead, *"Read docs/NEXT-WORK.md and continue."*; the lead picks the next
+job of the plan, one model builds it, another model checks it and fixes what fails, and every pull request
+is reviewed before it is merged.
 
-| So far | |
+| Where it stands | 30 December 2026 |
 |---|---|
-| Jobs done by Planwharf on itself | **41**, from the first C# modules to the port of phase 3 and its comparison with the JavaScript |
-| C# engine | **46 of 72 modules** ported, 1198 tests, 593 cases compared with the JavaScript result by result |
-| Improvements found by using Planwharf on itself, and fixed | **31** |
+| Engine | The app runs **only on the C# engine**. The JavaScript one stays in the repository as a reference until its last step, when it is removed |
+| Automatic tests | More than **5,700**, run on Linux and Windows before each merge |
+| Now in progress | The new look: the chat with the lead, then the factory view |
 | Companies in the crew so far | Anthropic, OpenAI, Google and xAI |
 
 The full record, job by job, with each crew and what the review changed: [Built with Planwharf](docs/BUILT-WITH-PLANWHARF.md).
@@ -44,13 +45,13 @@ You talk with the lead in a chat; when the plan is right you press **Let the cre
 
 When the work is done, a summary says what happened, who did what and what is left; you can commit and push from there.
 
-![Work finished: a summary in plain English, what each model did, and the buttons to commit or commit and push](docs/images/work-finished.png)
+![Work finished: a summary in plain English, what the checks said and what to do next](docs/images/work-finished.png)
 
 ![Team: the lead, and who can build, verify or review](docs/images/team.png)
 
 ![Usage: quota left for each provider and what each model used](docs/images/usage.png)
 
-![Settings: project folder, tools, approvals and the automatic model switch](docs/images/settings.png)
+![Settings: updates, project folder, look and more](docs/images/settings.png)
 
 <sub>Screenshots of the native app, on a sample project with sample data.</sub>
 
@@ -72,7 +73,7 @@ On the phone, a Telegram bot keeps you posted, in the voice of a ship's crew ([m
 
 ## Download
 
-**Use the native app.** It is the version that is developed from now on, and it **updates itself**: **Settings → Updates → Update now**, no new download. The desktop app (Electron) and the web app are **no longer published**: their last version is v0.2.244. The native app runs on its own C# engine and needs neither.
+**Use the native app.** It is the only version still developed, and it **updates itself**: **Settings → Updates → Update now**, no new download. The desktop app (Electron) and the web app are **no longer published**: their last version is v0.2.244.
 
 | Kind | Windows | Linux | macOS | Needs Node.js | Status |
 |---|---|---|---|---|---|
@@ -84,7 +85,7 @@ With any kind you also need at least one AI coding tool, installed and signed in
 
 ### Native app
 
-A native window instead of a web page, much lighter than the desktop app, with everything the desktop app does: chat with the lead, the crew at work, Team, Progress, Usage, Files, Settings, commit and push. Download the zip for your system from the [latest release](https://github.com/benitz94/Planwharf/releases/latest), extract it and open `Planwharf` (`Planwharf.exe` on Windows). From its first start it is in your app list (Linux) or Start menu (Windows), so you open it like any other app. ARM PCs and Macs have no build.
+A native window instead of a web page, much lighter than the desktop app, with everything in one place: chat with the lead, the crew at work, Team, Progress, Usage, Files, Decisions, Logs, Settings, commit and push. Download the zip for your system from the [latest release](https://github.com/benitz94/Planwharf/releases/latest), extract it and open `Planwharf` (`Planwharf.exe` on Windows). From its first start it is in your app list (Linux) or Start menu (Windows), so you open it like any other app. ARM PCs and Macs have no build.
 
 - **What is native:** the window and the engine. The engine was ported from Node.js to C# ([the plan](native/porting/PLAN.md)) and runs inside the app, so the zip contains no Node.js.
 - To update, press **Settings → Updates → Update now**: the app downloads the new zip, checks it and restarts itself (a copy without that button: download the new zip once).
@@ -156,7 +157,7 @@ All git work runs with the git on your computer, under your own name and GitHub 
 
 1. **Team:** choose the lead, give one model **Build** and another **Verify**.
 2. **+ New project:** give it a name and a folder.
-3. In the chat, tell the lead what you want built, then press **Use as the goal**.
+3. In the chat, tell the lead what you want built. It suggests a goal.
 4. Press **Let the crew do it** and follow the work in the chat.
 
 Updates arrive inside the app: **Settings > Updates**. Your projects and settings are kept.
@@ -167,7 +168,7 @@ Updates arrive inside the app: **Settings > Updates**. Your projects and setting
 - [Benchmark: a small SQL database, four AI tools and Planwharf](docs/benchmarks/2026-11-minidb/README.md)
 - [Benchmark: Planwharf and four AI tools on the same task](docs/benchmarks/2026-11-logbook/README.md)
 - [Two ways of working, and how the crew talks to Planwharf](docs/DESIGN-PIPELINE.md): chat and pipeline, the design in progress
-- [Built with Planwharf](docs/BUILT-WITH-PLANWHARF.md): Planwharf moves its own engine to C# with its own crew, and what it improved on the way
+- [Built with Planwharf](docs/BUILT-WITH-PLANWHARF.md): how Planwharf moved its own engine to C# with its own crew, and what it improved on the way
 - [Technical reference](docs/REFERENCE.md), for advanced users and contributors
 - Past verification reports, reviews and handoff notes: the [`archive/old-material-2026-11`](https://github.com/benitz94/Planwharf/tree/archive/old-material-2026-11) branch
 
