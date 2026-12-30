@@ -402,10 +402,11 @@ public sealed partial class MainWindow : Window
             if (edits == teamEdits && (asked == null || asked == projectId))
             {
                 // Do not clear the start lock merely because a newer read arrived: a stale idle
-                // snapshot is still a valid duplicate-start hazard. Clear it only once the engine
-                // reports a non-start action for that project.
-                foreach (var id in startsAwaitingRead.Keys.Where(id => startsAwaitingRead[id] < generation
-                    && ProjectViews.Project(state, id)?.Action is not CrewAction.LetTheCrewDoIt).ToArray())
+                // snapshot is still a valid duplicate-start hazard. Clear it once a read started
+                // after the start completed reports a non-start action (or that the project is gone).
+                foreach (var id in startsAwaitingRead.Keys.Where(id => startsAwaitingRead[id] <= generation
+                    && (ProjectViews.Project(state, id) is not { } current || current.Id != id
+                        || current.Action is not CrewAction.LetTheCrewDoIt)).ToArray())
                     startsAwaitingRead.Remove(id);
                 Show(state);
                 ConfirmCompletedDecisions(state, generation);
