@@ -19,6 +19,7 @@ public static partial class EngineRoutes
         table["POST /api/settings/browser"] = SettingsBrowserPost;
         table["POST /api/projects"] = CreateProjectRoute;
         table["POST /api/place"] = PlaceRoute;
+        table["POST /api/rename-project"] = RenameRoute;
         table["POST /api/start-over"] = StartOverRoute;
         table["POST /api/remove-project"] = RemoveProjectRoute;
         table["POST /api/notes"] = NotesRoute;
@@ -229,6 +230,26 @@ public static partial class EngineRoutes
             return PlanVersionReply(next);
         }, ct).ConfigureAwait(false);
 
+        return Ok(reply, 201);
+    }
+
+    static async Task<EngineReply> RenameRoute(EngineRequest request, IEngineServices services, QueryMap query, CancellationToken ct)
+    {
+        var input = RequireObject(ReadJson(request));
+        if (!IsString(input["version"], out var version) || !IsString(input["projectId"], out var projectId) || !IsString(input["name"], out var name)
+            || !OnlyKeys(input, "version", "projectId", "name"))
+            throw new RouteFailure(400, "Invalid data.");
+        var reply = await services.InWriteQueueAsync(async () =>
+        {
+            var current = await ReadNotebookAsync(services, ct).ConfigureAwait(false);
+            if (!string.Equals(version, NotebookVersion(current), StringComparison.Ordinal))
+                throw new RouteFailure(409, StalePlanMessage);
+            JsonObject next;
+            try { next = Plan.RenameProject(current, projectId!, name!); }
+            catch (Exception error) when (error is InvalidOperationException or ArgumentException) { throw new RouteFailure(400, error.Message); }
+            await SaveNotebookAsync(services, next, ct).ConfigureAwait(false);
+            return PlanVersionReply(next);
+        }, ct).ConfigureAwait(false);
         return Ok(reply, 201);
     }
 

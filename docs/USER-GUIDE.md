@@ -28,6 +28,8 @@ Workers run only inside the project folder. This is a check on where work starts
 
 Open **Team**. Each project has its own team.
 
+To give a project another name, click it with the right mouse button in the list and choose **Rename project…**. The folder and the GitHub repository keep theirs.
+
 At the top of Team, **Saving** chooses which models this project may use. The choice is saved, shown beside the project name and on the Crew at work card when it is not Normal, and it applies from the next step. Work that is already running keeps its model.
 
 | Mode | Who may work |

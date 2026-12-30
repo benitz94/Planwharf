@@ -116,6 +116,9 @@ public sealed class PlanwharfApi
         await PostAsync("/api/place", new { version = await PlanVersionAsync(), project });
     }
 
+    public async Task RenameProjectAsync(string projectId, string name) =>
+        await PostAsync("/api/rename-project", new { version = await PlanVersionAsync(), projectId, name });
+
     // Takes a model out of this project's team: no role at all, and it no longer takes over as lead.
     public async Task<JsonNode?> BenchAsync(string projectId, string modelId)
     {

@@ -247,6 +247,14 @@ public class PlanTests
         Same(notebook["projects"]![0], restored["projects"]![0]);
         Same(notebook["projects"]![1], restored["projects"]![1]);
 
+        var named = Plan.RenameProject(restored, "imported", "  New name ");
+        Assert.Equal("New name", Text(named["projects"]![2]!["project"]!["name"]));
+        // Nothing else changes: the id, the notes and the other projects.
+        named["projects"]![2]!["project"]!["name"] = "Imported";
+        Same(restored, named);
+        Assert.Throws<InvalidOperationException>(() => Plan.RenameProject(restored, "imported", "  "));
+        Assert.Throws<InvalidOperationException>(() => Plan.RenameProject(restored, "missing", "Name"));
+
         var moved = Plan.SetPlace(restored, new JsonObject { ["id"] = "imported", ["folder"] = @"D:\Shelves" });
         var placed = moved["projects"]![2]!.AsObject();
         Assert.Equal(["schema", "project", "revisions", "tasks"], Keys(placed));

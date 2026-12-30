@@ -117,6 +117,21 @@ public sealed partial class MainWindow : Window
         newProject.HorizontalAlignment = HorizontalAlignment.Stretch; newProject.HorizontalContentAlignment = HorizontalAlignment.Center; newProject.Margin = new Thickness(0, 0, 0, 12);
         newProject.Click += async (_, _) => await NewProjectAsync();
         projectList.SelectionChanged += (_, _) => { if (projectList.SelectedItem is ListBoxItem { Tag: string id } && id != projectId) { KeepTeam(); projectId = id; UseKeptTeam(); threadSig = sideSig = null; pullPayload = null; pullNotice = null; pullOffset = 0; OnLogsProjectChanged(); OnFactoryProjectChanged(); Dispatcher.UIThread.Post(Render); _ = RefreshAsync(readOnly: true, queueAfterCurrent: true); if (sideMode == "pulls") _ = LoadPullsAsync(false); } };
+        // On the list, not on each row: the rows are made again while the crew works, and an open menu would close.
+        var rename = new MenuItem { Header = Strings.T("Rename project…") };
+        rename.Click += async (_, _) => await RenameProjectAsync(menuProject);
+        projectMenu = new ContextMenu { ItemsSource = new[] { rename }, Background = Palette.Surface2, BorderBrush = Palette.Line };
+        projectList.ContextMenu = projectMenu;
+        // The right button asks for the menu; it does not also open the project.
+        projectList.AddHandler(PointerPressedEvent, (_, e) => { if (e.GetCurrentPoint(projectList).Properties.IsRightButtonPressed) e.Handled = true; }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+        projectList.AddHandler(ContextRequestedEvent, (_, e) =>
+        {
+            var row = (e.Source as Visual)?.GetSelfAndVisualAncestors().OfType<ListBoxItem>().FirstOrDefault() ?? (e.TryGetPosition(projectList, out Point _) ? null : projectList.SelectedItem as ListBoxItem);
+            menuProject = row?.Tag as string;
+            // Opened on the list, not on the row under the mouse: a row that is made again would close it.
+            e.Handled = true;
+            if (menuProject != null) projectMenu.Open(projectList);
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         // The open project as in the chat page: a soft green row with round corners.
         foreach (var (key, value) in new (string, IBrush)[] { ("ListBoxItemBackgroundPointerOver", Palette.Surface2), ("ListBoxItemBackgroundPressed", Palette.Surface2),
             ("ListBoxItemBackgroundSelected", Palette.AccentSoft), ("ListBoxItemBackgroundSelectedPointerOver", Palette.AccentSoft), ("ListBoxItemBackgroundSelectedPressed", Palette.AccentSoft),
@@ -1945,6 +1960,17 @@ public sealed partial class MainWindow : Window
         if (step.Status == "working" && !await new ConfirmDialog(Strings.Format("Switch this step to {0}? Its current worker stops and the step starts again with the new model. Files already written stay.", model.Label), Strings.T("Switch")).ShowDialog<bool>(this))
         { threadSig = null; Render(); return; }
         await DoAsync(() => api!.ChangeStepModelAsync(projectId!, step.Id, model.Id), Strings.Format("{0} now uses {1}.", Strings.T(step.Role), model.Label));
+    }
+
+    ContextMenu? projectMenu;
+    string? menuProject;
+
+    async Task RenameProjectAsync(string? id)
+    {
+        if (api == null || snapshot == null || id == null || ProjectViews.Projects(snapshot).FirstOrDefault(project => project.Id == id) is not { } renamed) return;
+        if (await new RenameDialog(renamed.Name).ShowDialog<string?>(this) is not { } name || name == renamed.Name) return;
+        listSig = null;
+        await DoAsync(() => api!.RenameProjectAsync(id, name), Strings.T("Project renamed."));
     }
 
     async Task NewProjectAsync()

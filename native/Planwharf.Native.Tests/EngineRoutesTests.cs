@@ -710,6 +710,22 @@ public sealed class EngineRoutesTests
     }
 
     [Fact]
+    public async Task A_project_gets_another_name_and_keeps_its_id()
+    {
+        using var world = new World();
+        world.WriteNotebook();
+        var version = JsonNode.Parse((await world.Send("GET", "/api/plan")).Body)!["version"]!.GetValue<string>();
+        Assert.Equal(409, (await world.Send("POST", "/api/rename-project", """{"version":"stale","projectId":"alpha","name":"Shop"}""")).StatusCode);
+        Assert.Equal(400, (await world.Send("POST", "/api/rename-project", JsonSerializer.Serialize(new { version, projectId = "alpha", name = " " }))).StatusCode);
+        Assert.Equal(400, (await world.Send("POST", "/api/rename-project", JsonSerializer.Serialize(new { version, projectId = "nobody", name = "Shop" }))).StatusCode);
+        var renamed = await world.Send("POST", "/api/rename-project", JsonSerializer.Serialize(new { version, projectId = "alpha", name = "Shop" }));
+        Assert.Equal(201, renamed.StatusCode);
+        var project = JsonNode.Parse((await world.Send("GET", "/api/plan")).Body)!["plan"]!["projects"]![0]!["project"]!;
+        Assert.Equal("Shop", project["name"]!.GetValue<string>());
+        Assert.Equal("alpha", project["id"]!.GetValue<string>());
+    }
+
+    [Fact]
     public async Task Start_over_and_remove_project_archive_state_and_close_active_attempts()
     {
         using var world = new World { UseDiskPlan = true };
