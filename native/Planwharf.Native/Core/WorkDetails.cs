@@ -108,9 +108,9 @@ public static class WorkDetails
             var before = quotaAtStart.TryGetValue(id, out var start) ? start : null;
             var quota = before != null && now != null ? $"{before}% → {now}%" : now != null ? Strings.Format("now {0}% left", now) : Strings.T("not reported");
             var tokenText = input == null && output == null ? Strings.T("tokens not reported")
-                : string.Join(" · ", new[] { input != null ? Num(input.Value) + Strings.T(" in") : null, output != null ? Num(output.Value) + Strings.T(" out") : null, cached != null ? Num(cached.Value) + Strings.T(" from cache") : null }.Where(part => part != null));
+                : string.Join(", ", new[] { input != null ? Num(input.Value) + Strings.T(" in") : null, output != null ? Num(output.Value) + Strings.T(" out") : null, cached != null ? Num(cached.Value) + Strings.T(" from cache") : null }.Where(part => part != null));
             var label = modelLabel(id) is { Length: > 0 } l ? l : id;
-            return (label, Strings.Format("{0} \u00B7 {1} \u00B7 quota {2}", (ms > 0 ? Duration(ms) : Strings.T("time not reported")), tokenText, quota));
+            return (label, Strings.Format("{0}, {1}, quota {2}", (ms > 0 ? Duration(ms) : Strings.T("time not reported")), tokenText, quota));
         }).ToList();
     }
 

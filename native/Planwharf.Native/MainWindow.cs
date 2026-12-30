@@ -20,7 +20,7 @@ public sealed partial class MainWindow : Window
     readonly ListBox projectList = new() { Background = Brushes.Transparent, Padding = new Thickness(0) };
     readonly TextBlock title = new() { FontSize = 20, FontWeight = FontWeight.Bold, Foreground = Palette.Text, VerticalAlignment = VerticalAlignment.Center };
     Border? badge;
-    readonly TextBlock badgeText = new() { FontSize = 12, Foreground = Palette.Muted };
+    readonly TextBlock badgeText = new() { FontSize = 13, Foreground = Palette.Muted };
     readonly StackPanel thread = new() { Spacing = 14, Margin = new Thickness(20, 20), MaxWidth = 900 };
     readonly ScrollViewer threadScroll;
     readonly Control middle;
@@ -51,13 +51,13 @@ public sealed partial class MainWindow : Window
     readonly TextBlock hint = new() { Foreground = Palette.Muted, FontSize = 14, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
     readonly TextBox input = Look.Field(new TextBox { Watermark = Strings.T("Write to the lead\u2026"), AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 46, MaxHeight = 220, FontSize = 15, VerticalContentAlignment = VerticalAlignment.Center });
     readonly Button send = Look.Button(Strings.T("Send"), "send", Look.Kind.Primary);
-    readonly TextBlock now = new() { FontSize = 12, Foreground = Palette.Muted, Margin = new Thickness(0, 0, 0, 8) };
+    readonly TextBlock now = new() { FontSize = 13, Foreground = Palette.Muted, Margin = new Thickness(0, 0, 0, 8) };
     readonly TextBlock sideTitle = new() { FontSize = 17, FontWeight = FontWeight.Bold, Foreground = Palette.Text, VerticalAlignment = VerticalAlignment.Center };
     // The panels on the right, as in the chat page.
-    static (string Mode, string Label, string Icon)[] Panels => [("team", Strings.T("Team"), "team"), ("progress", Strings.T("Progress"), "progress"), ("usage", Strings.T("Usage"), "usage"), ("files", Strings.T("Files"), "file"), ("decisions", Strings.T("Decisions"), "check"), ("logs", Strings.T("Logs"), "clock"), ("settings", Strings.T("Settings"), "settings")];
-    readonly Dictionary<string, ToggleButton> sideButtons = Panels.ToDictionary(panel => panel.Mode, panel => { var tab = Look.Tab(panel.Label, panel.Icon); tab.Margin = new Thickness(6, 0, 0, 0); return tab; });
+    static (string Mode, string Label)[] Panels => [("team", Strings.T("Team")), ("progress", Strings.T("Progress")), ("usage", Strings.T("Usage")), ("files", Strings.T("Files")), ("decisions", Strings.T("Decisions")), ("logs", Strings.T("Logs")), ("settings", Strings.T("Settings"))];
+    readonly Dictionary<string, ToggleButton> sideButtons = Panels.ToDictionary(panel => panel.Mode, panel => { var tab = Look.Tab(panel.Label); tab.Margin = new Thickness(6, 0, 0, 0); return tab; });
     // The goal sidebar is under the panels: once one was open, nothing said how to see it again (owner, 30 December 2026).
-    readonly ToggleButton overviewButton = Look.Tab(Strings.T("Overview"), "review");
+    readonly ToggleButton overviewButton = Look.Tab(Strings.T("Overview"));
     readonly Dictionary<string, (JsonNode? Json, string? Error)> repoRaw = new();
     readonly StackPanel side = new() { Spacing = 4, Margin = new Thickness(16) };
     readonly Dictionary<string, string> sideTitles = Panels.ToDictionary(panel => panel.Mode, panel => panel.Mode == "files" ? Strings.T("Changed files") : panel.Label);
@@ -96,6 +96,7 @@ public sealed partial class MainWindow : Window
         this.version = version;
         Closed += (_, _) => { closed = true; CancelLogsLoad(); CancelFactoryLoad(); };
         InitFactoryView();
+        FontFamily = Look.Type; Resources["ContentControlThemeFontFamily"] = Look.Type;
         Title = Strings.T("Planwharf"); Width = 1360; Height = 860; MinWidth = 900; MinHeight = 560; Background = Palette.Background;
         // The bar is always there and wide enough to take with the mouse: alone it shrank to a thin line (owner, 23 December 2026).
         threadScroll = new ScrollViewer { Content = thread, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, AllowAutoHide = false };
@@ -111,7 +112,7 @@ public sealed partial class MainWindow : Window
         var brand = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 9, Margin = new Thickness(0, 0, 0, 12), Children = {
             BrandMark(),
             new TextBlock { Text = Strings.T("Planwharf"), FontSize = 18, FontWeight = FontWeight.Bold, Foreground = Palette.Text, VerticalAlignment = VerticalAlignment.Center },
-            new TextBlock { Text = version, FontSize = 12, Foreground = Palette.Muted, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 2, 0, 0) } } };
+            new TextBlock { Text = version, FontSize = 13, Foreground = Palette.Muted, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 2, 0, 0) } } };
         var newProject = Look.Button(Strings.T("New project"), "plus", Look.Kind.Normal);
         newProject.HorizontalAlignment = HorizontalAlignment.Stretch; newProject.HorizontalContentAlignment = HorizontalAlignment.Center; newProject.Margin = new Thickness(0, 0, 0, 12);
         newProject.Click += async (_, _) => await NewProjectAsync();
@@ -134,7 +135,7 @@ public sealed partial class MainWindow : Window
         ShowNow();
         new DispatcherTimer(TimeSpan.FromSeconds(20), DispatcherPriority.Background, (_, _) => ShowNow()).Start();
 
-        badge = new Border { Background = Palette.Surface2, CornerRadius = new CornerRadius(99), Padding = new Thickness(8, 1), Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Child = badgeText };
+        badge = new Border { Background = Palette.Surface2, CornerRadius = new CornerRadius(4), Padding = new Thickness(8, 1), Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Child = badgeText };
         var tools = new WrapPanel { LineSpacing = 6, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
         overviewButton.IsVisible = false; overviewButton.IsChecked = true;
         overviewButton.Click += (_, _) => OpenSide(null);
@@ -146,7 +147,7 @@ public sealed partial class MainWindow : Window
             button.Click += (_, _) => OpenSide(button.IsChecked == true ? mode : null);
         }
         // Quit, as the red tab of the chat page: unfinished work is saved.
-        var quit = Look.Tab(Strings.T("Quit"), "power");
+        var quit = Look.Tab(Strings.T("Quit"));
         quit.Foreground = Palette.Danger; quit.Margin = new Thickness(6, 0, 0, 0);
         quit.Resources["ToggleButtonForegroundPointerOver"] = Palette.Danger; quit.Resources["ToggleButtonForegroundPressed"] = Palette.Danger;
         quit.Click += async (_, _) =>
@@ -171,7 +172,7 @@ public sealed partial class MainWindow : Window
         header.SizeChanged += (_, e) =>
         {
             // Below this the project's name had no room left beside the tabs.
-            var narrow = e.NewSize.Width < 1500;
+            var narrow = e.NewSize.Width < 1320;
             Grid.SetColumn(tools, narrow ? 0 : 2);
             Grid.SetRow(tools, narrow ? 1 : 0);
             Grid.SetColumnSpan(tools, narrow ? 3 : 1);
@@ -195,7 +196,7 @@ public sealed partial class MainWindow : Window
             hint.Margin = narrow ? new Thickness(0, 4, 0, 0) : new Thickness(10, 0, 0, 0);
         };
         send.Margin = new Thickness(8, 0, 0, 0); send.VerticalAlignment = VerticalAlignment.Stretch; send.VerticalContentAlignment = VerticalAlignment.Center;
-        input.CornerRadius = new CornerRadius(14);
+        input.CornerRadius = new CornerRadius(10);
         var composer = new DockPanel { Children = { send, input } };
         DockPanel.SetDock(send, Dock.Right);
         var footer = new Border { Background = Palette.Background, BorderBrush = Palette.Line, BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(20, 8, 20, 14), Child = new StackPanel { MaxWidth = 900, Children = { chatModes, timedRow, actions, composer } } };
@@ -260,7 +261,7 @@ public sealed partial class MainWindow : Window
         actionButton.IsEnabled = send.IsEnabled = false;
     }
 
-    void ShowNow() => now.Text = DateTime.Now.ToString("ddd, MMM d · HH:mm", Strings.Culture);
+    void ShowNow() => now.Text = DateTime.Now.ToString("ddd, MMM d  HH:mm", Strings.Culture);
 
     // The logo's needle, turning while anything is being worked on.
     Canvas? needle;
@@ -556,7 +557,7 @@ public sealed partial class MainWindow : Window
     static bool IsStopped(WorkView work) => work.Status is "FAILED" or "BLOCKED" or "PAUSED" or "STOPPED" or "CHECKPOINTED"
         || work.CanResume && work.Status is not ("COMPLETE" or "RUNNING") && !work.Steps.Any(step => step.Status == "working");
 
-    static Control Note(string text) => new Border { BorderBrush = Palette.Line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), Padding = new Thickness(14, 10),
+    static Control Note(string text) => new Border { BorderBrush = Palette.Line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(Look.SectionRadius), Padding = new Thickness(14, 10),
         Child = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, Foreground = Palette.Muted, FontSize = 14 } };
 
     // A dashed note with a sign in front, as the chat page's hint under the lead's plan.
@@ -596,7 +597,7 @@ public sealed partial class MainWindow : Window
     sealed class FoldBox : StackPanel
     {
         readonly Border body;
-        readonly TextBlock arrow = new() { FontSize = 11, Foreground = Palette.Muted, VerticalAlignment = VerticalAlignment.Center, Width = 12 };
+        readonly TextBlock arrow = new() { FontSize = 13, Foreground = Palette.Muted, VerticalAlignment = VerticalAlignment.Center, Width = 12 };
         bool open;
         public event Action<bool>? Toggled;
 
@@ -633,7 +634,7 @@ public sealed partial class MainWindow : Window
             panel.Children.Add(row);
         }
         panel.Children.Add(Line(Strings.T("Planwharf checks the work itself; this is a reason to look, not proof that something broke."), Palette.Muted, 12));
-        return new Border { BorderBrush = Palette.Warn, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(14), Padding = new Thickness(18, 14), Child = panel };
+        return new Border { BorderBrush = Palette.Warn, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(Look.SectionRadius), Padding = new Thickness(18, 14), Child = panel };
     }
 
     // checking: every step is done but the crew is still on, so the lead is still checking the result and may
@@ -644,7 +645,7 @@ public sealed partial class MainWindow : Window
         var done = work.Status == "COMPLETE";
         var stopped = !done && IsStopped(work);
         var proposal = work.Status == "READY_FOR_APPROVAL";
-        var live = Strings.T("Crew at work") + " \u00b7 " + SavingModes.Label(savingMode) + (card.Since.Length > 0 ? " \u00b7 " + card.Since : "");
+        var live = Strings.T("Crew at work");
         // One state only: the card read "Work finished" in green over "Tests failed" in red (owner, 28 December 2026).
         var seen = work.CheckOutcomes ?? ProjectViews.ResolveCheckOutcomes(work.Row);
         var unmet = done && (seen.HasUnmet || seen.State is CheckOutcomes.Failed or CheckOutcomes.TimedOut or CheckOutcomes.DidNotRun
@@ -653,6 +654,8 @@ public sealed partial class MainWindow : Window
             : seen.State is CheckOutcomes.Passed or CheckOutcomes.Unknown && seen.HasUnmet ? Strings.T("Work done, but a check is not confirmed") : Strings.T("Work done, but a check did not pass") : done ? Strings.T("Work finished") : stopped ? Strings.T("Work stopped") : proposal ? Strings.T("The lead proposes this work") : live;
         var (icon, tone, soft) = unmet ? ("alert", Palette.Warn, Palette.WarnSoft) : done ? ("check", Palette.Good, Palette.GoodSoft) : stopped ? ("alert", Palette.Warn, Palette.WarnSoft) : proposal ? ("lead", Palette.Lead, Palette.LeadSoft) : ("rocket", Palette.Accent, Palette.AccentSoft);
         var panel = Look.Section(icon, tone, soft, heading);
+        // The usual saving mode is not worth a word; another one is.
+        if (heading == live) Look.Aside(panel, string.Join(", ", new[] { savingMode == SavingModes.Normal ? "" : SavingModes.Label(savingMode), card.Since }.Where(part => part.Length > 0)));
         // The thread already contributes its spacing to the gap between card edges.
         panel.Margin = new Thickness(0, 0, 0, (panel.IsCard ? Look.SectionGap : Look.PlainSectionGap) - thread.Spacing);
         if (SplitPanel(projectId, work.GoalSplit) is { } splitPanel) panel.Children.Add(splitPanel);
@@ -851,7 +854,7 @@ public sealed partial class MainWindow : Window
             else if (card.Summary.Count > 0) details.Children.Add(List(Strings.T("Summary"), card.Summary));
 
             var changed = card.Repo is { Git: true } r ? Strings.Format("{0} files not yet committed", r.Uncommitted) : card.Repo == null ? Strings.T("Counting changed files\u2026") : Strings.T("Changed files: unknown");
-            details.Children.Add(Line(string.Join("   ·   ", new[] { Strings.Format("{0}/{1} steps done", work.Done, work.Total), card.Took.Length > 0 ? Strings.Format("{0} from start to end, pauses included", card.Took) : "", changed }.Where(part => part.Length > 0)), Palette.Muted, 14));
+            details.Children.Add(Line(string.Join(", ", new[] { Strings.Format("{0}/{1} steps done", work.Done, work.Total), card.Took.Length > 0 ? Strings.Format("{0} from start to end, pauses included", card.Took) : "", changed }.Where(part => part.Length > 0)), Palette.Muted, 14));
 
             var seeFiles = Look.Button(Strings.T("See changed files"), "file", Look.Kind.Small);
             seeFiles.Click += (_, _) => OpenSide("files");
@@ -869,7 +872,7 @@ public sealed partial class MainWindow : Window
                     var provider = team.Models.FirstOrDefault(m => m.Label == model) is { } found ? (found.ProviderId.Length > 0 ? found.ProviderId : found.Provider) : "";
                     usage.Children.Add(new DockPanel { Children = { Look.Dot(Look.ProviderColour(provider)).With(d => { d.Margin = new Thickness(4, 0, 12, 0); DockPanel.SetDock(d, Dock.Left); }),
                         new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 14, VerticalAlignment = VerticalAlignment.Center, Inlines = new Avalonia.Controls.Documents.InlineCollection {
-                            new Avalonia.Controls.Documents.Run(model) { FontWeight = FontWeight.Bold, FontSize = 15, Foreground = Palette.Text }, new Avalonia.Controls.Documents.Run(" · " + uText) { Foreground = Palette.Muted } } } } });
+                            new Avalonia.Controls.Documents.Run(model) { FontWeight = FontWeight.Bold, FontSize = 15, Foreground = Palette.Text }, new Avalonia.Controls.Documents.Run(", " + uText) { Foreground = Palette.Muted } } } } });
                 }
                 details.Children.Add(usage);
             }
@@ -882,7 +885,7 @@ public sealed partial class MainWindow : Window
             if (card.Summary.Count > 0) panel.Children.Add(List(Strings.T("Summary"), card.Summary));
             if (!proposal)
             {
-                panel.Children.Add(Look.Bar(work.Total == 0 ? 0 : work.Done * 100 / work.Total));
+                panel.Children.Add(Look.Cargo(work.Done, work.Total));
                 panel.Children.Add(Line(Strings.Format("{0} of {1} steps done", work.Done, work.Total), Palette.Muted, 14));
                 if (work.Waiting.Length > 0 && !stopped) panel.Children.Add(Line(work.Waiting, Palette.Warn, 14));
             }
@@ -891,7 +894,7 @@ public sealed partial class MainWindow : Window
                 panel.Children.Add(Line(Strings.T("Answer these before you approve, so the crew knows what to do."), Palette.Muted, 14));
             if (proposal) panel.Children.Add(Line(card.AutoApprove ? Strings.T("The crew approves this by itself.") : Strings.T("Press Approve and start below, or tell the lead what to change."), Palette.Muted, 14));
             if (!stopped && !proposal && card.Activity.Text.Length > 0)
-                panel.Children.Add(Kept("activity:" + work.Id, open: true, fold: Fold(Strings.Format("What {0} is doing", card.Activity.Who), new SelectableTextBlock { Text = card.Activity.Text, TextWrapping = TextWrapping.Wrap, FontFamily = new FontFamily("Consolas, Menlo, monospace"), FontSize = 14, Foreground = Palette.Muted })));
+                panel.Children.Add(Kept("activity:" + work.Id, open: true, fold: Fold(Strings.Format("What {0} is doing", card.Activity.Who), new SelectableTextBlock { Text = card.Activity.Text, TextWrapping = TextWrapping.Wrap, FontSize = 14, Foreground = Palette.Muted })));
             if (stopped && card.Usage.Count > 0)
             {
                 var usage = new StackPanel { Spacing = 6, Margin = new Thickness(0, 4, 0, 0), Children = {
@@ -901,7 +904,7 @@ public sealed partial class MainWindow : Window
                     var provider = team.Models.FirstOrDefault(m => m.Label == model) is { } found ? (found.ProviderId.Length > 0 ? found.ProviderId : found.Provider) : "";
                     usage.Children.Add(new DockPanel { Children = { Look.Dot(Look.ProviderColour(provider)).With(d => { d.Margin = new Thickness(4, 0, 12, 0); DockPanel.SetDock(d, Dock.Left); }),
                         new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 14, VerticalAlignment = VerticalAlignment.Center, Inlines = new Avalonia.Controls.Documents.InlineCollection {
-                            new Avalonia.Controls.Documents.Run(model) { FontWeight = FontWeight.Bold, FontSize = 15, Foreground = Palette.Text }, new Avalonia.Controls.Documents.Run(" · " + text) { Foreground = Palette.Muted } } } } });
+                            new Avalonia.Controls.Documents.Run(model) { FontWeight = FontWeight.Bold, FontSize = 15, Foreground = Palette.Text }, new Avalonia.Controls.Documents.Run(", " + text) { Foreground = Palette.Muted } } } } });
                 }
                 panel.Children.Add(usage);
             }
@@ -930,7 +933,7 @@ public sealed partial class MainWindow : Window
                 "merged" => Strings.T("merged"), "dropped" => Strings.T("dropped"),
                 _ => Strings.T("suggested")
             };
-            splitPanel.Children.Add(Line(Strings.Format("Part {0}: {1} · {2} · branch {3}", index + 1, part.Title, status, part.Branch), Palette.Muted, 14));
+            splitPanel.Children.Add(Line(Strings.Format("Part {0}: {1}, {2}, branch {3}", index + 1, part.Title, status, part.Branch), Palette.Muted, 14));
         }
         if (split.CanDoWhole)
         {
@@ -1040,7 +1043,7 @@ public sealed partial class MainWindow : Window
         {
             var choices = TeamViews.ModelsFor(team, step.Role).ToList();
             if (choices.All(m => m.Id != step.ModelId)) choices.Insert(0, new TeamModel(step.ModelId, step.Model.Length > 0 ? step.Model : Strings.T("not assigned"), "", null, true, null, false, false, false, false, false));
-            var menu = new ComboBox { ItemsSource = choices.Select(m => m.Label + (m.QuotaLeft is { } left ? Strings.Format(" \u00B7 {0}% left", left) : "")).ToList(), SelectedIndex = choices.FindIndex(m => m.Id == step.ModelId), MinWidth = 140 };
+            var menu = new ComboBox { ItemsSource = choices.Select(m => m.Label + (m.QuotaLeft is { } left ? Strings.Format(", {0}% left", left) : "")).ToList(), SelectedIndex = choices.FindIndex(m => m.Id == step.ModelId), MinWidth = 140 };
             // While the menu is open the chat is not redrawn, or the menu and the choice would vanish under the pointer.
             menu.DropDownOpened += (_, _) => menuOpen = true;
             menu.DropDownClosed += (_, _) => { menuOpen = false; threadSig = null; };
@@ -1052,7 +1055,7 @@ public sealed partial class MainWindow : Window
             // Beside the goal sidebar a narrow window leaves little room: the model moves to its own line
             // instead of running over the status badge and out of the card.
             new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, Children = { new TextBlock { Text = Strings.T(step.Role), Foreground = roleColor, FontWeight = FontWeight.Bold, VerticalAlignment = VerticalAlignment.Center },
-                new TextBlock { Text = "·", Foreground = Palette.Muted, VerticalAlignment = VerticalAlignment.Center }, model } } } };
+                model } } } };
         var lineText = step.PlainLine.Length > 0 ? step.PlainLine : step.Title;
         if (lineText.Length > 0) main.Children.Add(Line(lineText, Palette.Text, 14));
         if (step.Instruction.Length > 0 && step.Instruction != lineText)
@@ -1109,7 +1112,7 @@ public sealed partial class MainWindow : Window
                 Clock(run.At) ?? ((Clock(Str(ended?["processEndedAt"])) ?? Clock(Str(ended?["createdAt"]))) is { } end ? Strings.Format("step ended {0}", end) : Strings.T("time not recorded")),
                 run.Exit is { } exit ? Strings.Format("exit code {0}", exit) : "", result
             };
-            box.Children.Add(Line(string.Join(" · ", parts.Where(part => part.Length > 0)), run.Outcome == CheckOutcomes.Passed ? Palette.Muted : Palette.Text, 14));
+            box.Children.Add(Line(string.Join(", ", parts.Where(part => part.Length > 0)), run.Outcome == CheckOutcomes.Passed ? Palette.Muted : Palette.Text, 14));
         }
         var said = string.Join("\n", check.Runs[^1].Output.Split('\n').Select(line => line.TrimEnd()).Where(line => line.Length > 0).TakeLast(8));
         if (said.Length > 0)
@@ -1170,7 +1173,7 @@ public sealed partial class MainWindow : Window
         }
         else
         {
-            btn.Content = Look.Label(text, "check");
+            btn.Content = Look.Label(text, null);
         }
     }
 
@@ -1355,7 +1358,7 @@ public sealed partial class MainWindow : Window
         var card = new StackPanel { Spacing = 4 };
         card.Children.Add(Line("#" + pr.Number + " " + pr.Title, Palette.Text, 14, FontWeight.SemiBold));
         var when = pr.State == "merged" ? Strings.Format("Merged {0}", pr.When) : pr.State == "closed" ? Strings.Format("Closed {0}", pr.When) : Strings.Format("Updated {0}", pr.When);
-        card.Children.Add(Explain(pr.Branch + " · " + Strings.Format("Opened {0}", pr.Opened) + " · " + when + (pr.Duration.Length > 0 ? " · " + pr.Duration : "")));
+        card.Children.Add(Explain(pr.Branch + ", " + Strings.Format("Opened {0}", pr.Opened) + ", " + when + (pr.Duration.Length > 0 ? ", " + pr.Duration : "")));
         if (pr.Checks.Count > 0)
         {
             var checks = new WrapPanel();
@@ -1364,7 +1367,7 @@ public sealed partial class MainWindow : Window
                 // Not run: GitHub cancelled it (no free machine), it is not a fault in the code.
                 var word = check.State == "green" ? Strings.T("Green") : check.State == "red" ? Strings.T("Red") : check.State == "cancelled" ? Strings.T("Not run") : Strings.T("Running");
                 var color = check.State == "green" ? Palette.Good : check.State == "red" ? Palette.Danger : Palette.Warn;
-                checks.Children.Add(Look.Badge(check.Name + " · " + word, color, check.State == "red" ? Palette.DangerSoft : check.State == "green" ? Palette.GoodSoft : Palette.WarnSoft).With(b => b.Margin = new Thickness(0, 0, 4, 4)));
+                checks.Children.Add(Look.Badge(check.Name + ", " + word, color, check.State == "red" ? Palette.DangerSoft : check.State == "green" ? Palette.GoodSoft : Palette.WarnSoft).With(b => b.Margin = new Thickness(0, 0, 4, 4)));
             }
             card.Children.Add(checks);
         }
@@ -1381,7 +1384,7 @@ public sealed partial class MainWindow : Window
                 new Avalonia.Animation.KeyFrame { Cue = new Avalonia.Animation.Cue(0), Setters = { new Avalonia.Styling.Setter(RotateTransform.AngleProperty, 0d) } },
                 new Avalonia.Animation.KeyFrame { Cue = new Avalonia.Animation.Cue(1), Setters = { new Avalonia.Styling.Setter(RotateTransform.AngleProperty, 360d) } } } }.RunAsync(turning);
             card.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Children = { turning,
-                Line(Strings.T("Fixing in the background") + (live is { Model.Length: > 0 } ? " · " + live.Model : "") + (live is { Elapsed.Length: > 0 } ? " · " + live.Elapsed : ""), Palette.Accent, 14, FontWeight.SemiBold) } });
+                Line(Strings.T("Fixing in the background") + (live is { Model.Length: > 0 } ? ", " + live.Model : "") + (live is { Elapsed.Length: > 0 } ? ", " + live.Elapsed : ""), Palette.Accent, 14, FontWeight.SemiBold) } });
             if (live is { Stage.Length: > 0 }) card.Children.Add(Line(Strings.T(live.Stage), Palette.Text, 13));
             if (live is { Activity.Length: > 0 }) card.Children.Add(Explain(Strings.T("Now: ") + live.Activity));
             else if (pr.FixText.Length > 0) card.Children.Add(Explain(pr.FixText));
@@ -1396,8 +1399,8 @@ public sealed partial class MainWindow : Window
             card.Children.Add(Line(Strings.T("The work behind this pull request"), Palette.Text, 14, FontWeight.SemiBold));
             if (pr.Work.Goal.Length > 0) card.Children.Add(Explain(pr.Work.Goal));
             var time = string.Join(" – ", new[] { pr.Work.Started, pr.Work.Finished }.Where(part => part.Length > 0));
-            card.Children.Add(Explain((time.Length > 0 ? time + " · " : "") + (pr.Work.Lead.Length > 0 ? Strings.T("Lead") + ": " + pr.Work.Lead : "")));
-            foreach (var step in pr.Work.Steps) card.Children.Add(Explain(step.Title + (step.Model.Length > 0 ? " · " + step.Model : "")));
+            card.Children.Add(Explain((time.Length > 0 ? time + ", " : "") + (pr.Work.Lead.Length > 0 ? Strings.T("Lead") + ": " + pr.Work.Lead : "")));
+            foreach (var step in pr.Work.Steps) card.Children.Add(Explain(step.Title + (step.Model.Length > 0 ? ", " + step.Model : "")));
         }
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         if (pr.Url.Length > 0)
@@ -1497,6 +1500,8 @@ public sealed partial class MainWindow : Window
             case "logs": LogsSide(); break;
             default: SettingsPanel(folder, view?.Name ?? ""); break;
         }
+        foreach (var section in Avalonia.LogicalTree.LogicalExtensions.GetLogicalDescendants(side).OfType<SectionCard>())
+            section.InPanel(first: section.Parent is Panel { Children: [var top, ..] } && top == section);
     }
 
     void DecisionsSide()
@@ -1583,7 +1588,7 @@ public sealed partial class MainWindow : Window
     {
         var panel = new StackPanel { Spacing = 6 };
 
-        var projectWork = $"{dec.ProjectName} · {dec.WorkTitle}";
+        var projectWork = $"{dec.ProjectName}, {dec.WorkTitle}";
         panel.Children.Add(Line(projectWork, Palette.Muted, 13, FontWeight.SemiBold));
 
         panel.Children.Add(Line(dec.Text, Palette.Text, 15, FontWeight.SemiBold));
@@ -1682,7 +1687,7 @@ public sealed partial class MainWindow : Window
     {
         var panel = new StackPanel { Spacing = 6 };
 
-        var projectWork = Strings.Format("{0} · {1}", dec.ProjectName, dec.WorkTitle);
+        var projectWork = Strings.Format("{0}, {1}", dec.ProjectName, dec.WorkTitle);
         panel.Children.Add(Line(projectWork, Palette.Muted, 13));
 
         panel.Children.Add(Line(dec.Text, Palette.Text, 14, FontWeight.SemiBold));
@@ -1814,10 +1819,11 @@ public sealed partial class MainWindow : Window
             {
                 card.Children.Add(new TextBlock { FontSize = 14, Foreground = Palette.Muted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0), Inlines = new Avalonia.Controls.Documents.InlineCollection {
                     new Avalonia.Controls.Documents.Run(window.Name.Length > 0 ? window.Name + ": " : "") { FontWeight = FontWeight.Bold, Foreground = Palette.Text },
-                    new Avalonia.Controls.Documents.Run(Strings.Format("{0}% left", window.LeftPct) + (window.Resets.Length > 0 ? " · " + window.Resets : "")) } });
+                    new Avalonia.Controls.Documents.Run(Strings.Format("{0}% left", window.LeftPct) + (window.Resets.Length > 0 ? ", " + window.Resets : "")) } });
                 card.Children.Add(Look.Bar(window.LeftPct));
             }
-            quota.Children.Add(new Border { Background = Palette.Card, BorderBrush = Palette.Line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12), Padding = new Thickness(10), Child = card });
+            card.Margin = new Thickness(0, 0, 0, 8);
+            quota.Children.Add(card);
         }
         side.Children.Add(quota);
         foreach (var (heading, icon, color, soft, rows) in new[] { (Strings.T("Lead calls"), "lead", Palette.Lead, Palette.LeadSoft, panel.Lead), (Strings.T("Crew work"), "build", Palette.Build, Palette.BuildSoft, panel.Crew) })
@@ -1844,7 +1850,7 @@ public sealed partial class MainWindow : Window
             }
             side.Children.Add(section);
         }
-        side.Children.Add(Explain(Strings.T("Calls \u00B7 time \u00B7 output tokens. A provider that does not report tokens shows \u0022not reported\u0022, never a guess.")));
+        side.Children.Add(Explain(Strings.T("Calls, time and output tokens. A provider that does not report tokens shows \u0022not reported\u0022, never a guess.")));
     }
 
     void FilesSide(FilesPanel panel, string folder, WorkView? work, RepoView repo)
@@ -1867,7 +1873,7 @@ public sealed partial class MainWindow : Window
         if (panel.Total > panel.Files.Count) section.Children.Add(Explain(Strings.Format("Showing {0} of {1}.", panel.Files.Count, panel.Total)));
         if (projectId != null && GitBox(projectId, work, repo) is { } git) section.Children.Add(git);
         side.Children.Add(section);
-        side.Children.Add(Explain(folder + (panel.CheckedAt.Length > 0 ? Strings.T(" \u00B7 checked ") + panel.CheckedAt : "")));
+        side.Children.Add(Explain(folder + (panel.CheckedAt.Length > 0 ? Strings.T(", checked ") + panel.CheckedAt : "")));
         side.Children.Add(again);
     }
 

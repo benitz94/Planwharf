@@ -56,7 +56,7 @@ public class ChatWorkSectionTests
         Assert.True(card.IsCard);
         Assert.Equal(new Thickness(16), card.Padding);
         Assert.Equal(new Thickness(1), card.BorderThickness);
-        Assert.Equal(new CornerRadius(14), card.CornerRadius);
+        Assert.Equal(new CornerRadius(Look.SectionRadius), card.CornerRadius);
         Assert.Same(Palette.Card, card.Background);
         Assert.Same(Palette.Line, card.BorderBrush);
         var body = Assert.IsType<StackPanel>(card.Child);

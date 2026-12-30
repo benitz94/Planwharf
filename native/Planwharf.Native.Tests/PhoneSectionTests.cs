@@ -78,13 +78,7 @@ public class PhoneSectionTests
         try
         {
             var card = PhoneCard(window);
-            Assert.True(card.IsCard);
-            Assert.Same(Palette.Card, card.Background);
-            Assert.Same(Palette.Line, card.BorderBrush);
-            Assert.Equal(new Thickness(1), card.BorderThickness);
-            Assert.Equal(new Thickness(16), card.Padding);
-            Assert.Equal(new Thickness(0, 0, 0, 16), card.Margin);
-            Assert.Equal(new CornerRadius(Look.SectionRadius), card.CornerRadius);
+            PanelSection.AssertLook(card);
             Assert.Equal(new[] { "Phone", Explanation }, Contents(card).Take(2).ToArray());
             // The title and the explanation are not repeated outside the card.
             var texts = window.GetVisualDescendants().OfType<TextBlock>().Select(block => block.Text).ToList();

@@ -90,7 +90,7 @@ public sealed class PipelineVerificationTests : IDisposable
 
         Assert.Equal("45s", job.ElapsedTimeDisplay);
         Assert.Equal("1,800 tokens", job.TokensDisplay);
-        Assert.Equal("anthropic · claude-3-5-sonnet · 85%", job.QuotaDisplay);
+        Assert.Equal("anthropic, claude-3-5-sonnet, 85%", job.QuotaDisplay);
 
         // 2. Routing with string maxReviewRounds and flat structure
         var flatRouting = new JsonObject
@@ -316,7 +316,7 @@ public sealed class PipelineVerificationTests : IDisposable
             StageDisplay: "pull-request",
             ElapsedTimeDisplay: "1m",
             TokensDisplay: "500",
-            QuotaDisplay: "google · gemini",
+            QuotaDisplay: "google, gemini",
             NeedsYourDecision: true,
             DecisionLabel: "Needs your decision",
             ScheduleReason: null,

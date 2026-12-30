@@ -120,12 +120,12 @@ public sealed partial class MainWindow
             var done = !row.working && !attention && (row.project.StatusKind == "done"
                 || (row.project.StatusKind.Length == 0 && Regex.IsMatch(row.sub, Strings.T("^(Done|Goal reached|Finished)"), RegexOptions.IgnoreCase)));
             var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = {
-                new TextBlock { Text = SavingModes.Beside(row.project.Name, row.project.SavingMode), Foreground = open ? Palette.Accent : Palette.Text, FontSize = 15, FontWeight = open ? FontWeight.SemiBold : FontWeight.Normal, TextTrimming = TextTrimming.CharacterEllipsis },
+                new TextBlock { Text = SavingModes.Beside(row.project.Name, row.project.SavingMode), Foreground = Palette.Text, FontSize = 15, FontWeight = open ? FontWeight.SemiBold : FontWeight.Normal, TextTrimming = TextTrimming.CharacterEllipsis },
                 new TextBlock { Text = row.sub, Foreground = row.working ? Palette.Accent : attention ? Palette.Warn : Palette.Muted, FontSize = 14, TextTrimming = TextTrimming.CharacterEllipsis } } };
             // The folder tile says the state at a glance, as in the chat page.
             // While the crew works, the tile shows the lead's compass turning, as in the chat page.
-            var tile = row.working ? Look.Tile("lead", Palette.Accent, Palette.AccentSoft, 30, 17, 9).With(t => Look.Spin(t.Child is Panel p ? p.Children[0] : t))
-                : Look.Tile("folder", done ? Palette.Good : attention ? Palette.Warn : Palette.Muted, done ? Palette.GoodSoft : attention ? Palette.WarnSoft : Palette.Surface2, 30, 17, 9);
+            var tile = row.working ? Look.Tile("lead", Palette.Accent, Brushes.Transparent, 26, 18, 0).With(t => Look.Spin(t.Child is Panel p ? p.Children[0] : t))
+                : Look.Tile("folder", done ? Palette.Good : attention ? Palette.Warn : Palette.Muted, Brushes.Transparent, 26, 18, 0);
             tile.Margin = new Thickness(0, 0, 8, 0);
             DockPanel.SetDock(tile, Dock.Left);
             var line = new DockPanel { Children = { tile } };
@@ -137,7 +137,7 @@ public sealed partial class MainWindow
                 line.Children.Add(dot);
             }
             line.Children.Add(text);
-            return new ListBoxItem { Tag = row.project.Id, Padding = new Thickness(10, 8), Margin = new Thickness(0, 1), CornerRadius = new CornerRadius(10), Content = line };
+            return new ListBoxItem { Tag = row.project.Id, Padding = new Thickness(10, 8), Margin = new Thickness(0, 1), CornerRadius = new CornerRadius(6), Content = line };
         }).ToList();
         projectList.SelectedIndex = rows.FindIndex(row => row.project.Id == projectId);
     }
@@ -706,7 +706,7 @@ public sealed partial class MainWindow
         var headerLabel = new TextBlock
         {
             Text = headerText,
-            FontSize = 11.5,
+            FontSize = 13.5,
             FontWeight = FontWeight.SemiBold,
             Foreground = Palette.Muted,
             VerticalAlignment = VerticalAlignment.Center,
@@ -730,7 +730,7 @@ public sealed partial class MainWindow
             BorderBrush = Brushes.Transparent,
             CornerRadius = new CornerRadius(6),
             Foreground = Palette.Muted,
-            FontSize = 11.5,
+            FontSize = 13.5,
             Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand),
             VerticalAlignment = VerticalAlignment.Center,
             Tag = group.GroupKey,
@@ -797,7 +797,7 @@ public sealed partial class MainWindow
         var speakerBlock = new TextBlock
         {
             Text = speaker,
-            FontSize = 12.5,
+            FontSize = 13.5,
             FontWeight = FontWeight.SemiBold,
             Foreground = knownProvider ? Palette.Text : Palette.Muted,
             VerticalAlignment = VerticalAlignment.Top,
@@ -810,7 +810,7 @@ public sealed partial class MainWindow
         var summaryBlock = new TextBlock
         {
             Text = summaryText,
-            FontSize = 12.5,
+            FontSize = 13.5,
             Foreground = Palette.Muted,
             TextWrapping = TextWrapping.Wrap,
             VerticalAlignment = VerticalAlignment.Top,
@@ -824,7 +824,7 @@ public sealed partial class MainWindow
             {
                 Text = timeText,
                 Foreground = Palette.Muted,
-                FontSize = 12,
+                FontSize = 13,
                 Margin = new Thickness(8, 1, 0, 0),
                 VerticalAlignment = VerticalAlignment.Top,
             };
@@ -837,7 +837,7 @@ public sealed partial class MainWindow
         return row;
     }
 
-    static SelectableTextBlock Mono(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap, FontFamily = new FontFamily("Consolas, Menlo, monospace"), FontSize = 12, Foreground = Palette.Muted };
+    static SelectableTextBlock Mono(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap, FontFamily = new FontFamily("Consolas, Menlo, monospace"), FontSize = 13, Foreground = Palette.Muted };
 
     static Control Bubble(bool fromUser, string who, string text, bool failed = false)
     {
@@ -847,11 +847,11 @@ public sealed partial class MainWindow
         // answer that failed has a box (owner, 30 December 2026: too many boxes, the chat looked made by a machine).
         var boxed = fromUser || failed;
         var bubble = new Border { Background = fromUser ? Palette.UserBubble : failed ? Palette.DangerSoft : null, Padding = boxed ? new Thickness(14, 10) : default, Child = body, MaxWidth = fromUser ? 640 : 760,
-            CornerRadius = new CornerRadius(12), HorizontalAlignment = fromUser ? HorizontalAlignment.Right : HorizontalAlignment.Left };
+            CornerRadius = new CornerRadius(10), HorizontalAlignment = fromUser ? HorizontalAlignment.Right : HorizontalAlignment.Left };
         if (fromUser) return bubble;
         var end = who.IndexOf(" · ", StringComparison.Ordinal);
         return new StackPanel { Spacing = 6, Children = { new TextBlock { Foreground = Palette.Muted, FontSize = 14, TextWrapping = TextWrapping.Wrap, Inlines = new InlineCollection {
-            new Run(end < 0 ? who : who[..end]) { FontWeight = FontWeight.SemiBold, Foreground = Palette.Text }, new Run(end < 0 ? "" : who[end..]) } }, bubble } };
+            new Run(end < 0 ? who : who[..end]) { FontWeight = FontWeight.SemiBold, Foreground = Palette.Text }, new Run(end < 0 ? "" : "  " + who[(end + 3)..].Replace(" · ", ", ")) } }, bubble } };
     }
 
     // One line or paragraph with **bold** and `code` shown as such.

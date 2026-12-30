@@ -153,8 +153,8 @@ public sealed class PipelineViewTests : IDisposable
         var view = PipelineViews.ReadProjectView(Attempts(), ProjectAlpha);
         var map = view.Jobs.ToDictionary(j => j.JobId);
 
-        Assert.Equal("anthropic · claude-sonnet · unread", map["job-unread"].QuotaDisplay);
-        Assert.Equal("openai · gpt-4 · 65%", map["job-known"].QuotaDisplay);
+        Assert.Equal("anthropic, claude-sonnet, unread", map["job-unread"].QuotaDisplay);
+        Assert.Equal("openai, gpt-4, 65%", map["job-known"].QuotaDisplay);
         Assert.Equal("not reported", map["job-missing"].QuotaDisplay);
     }
 

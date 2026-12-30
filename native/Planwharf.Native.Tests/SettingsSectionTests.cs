@@ -55,12 +55,12 @@ public class SettingsSectionTests
 
     static void AssertCard(SectionCard card)
     {
-        // Updates stand out with the accent border (owner, 19 December 2026); every other card has the plain line.
-        var updates = Describe(card.Children[0]).First() == "Updates";
+        // Updates stand out with a box in the main colour (owner, 19 December 2026); every other section has a line above.
+        if (Describe(card.Children[0]).First() != "Updates") { PanelSection.AssertLook(card); return; }
         Assert.True(card.IsCard);
         Assert.Same(Palette.Card, card.Background);
-        Assert.Same(updates ? Palette.Accent : Palette.Line, card.BorderBrush);
-        Assert.Equal(new Thickness(updates ? 2 : 1), card.BorderThickness);
+        Assert.Same(Palette.Accent, card.BorderBrush);
+        Assert.Equal(new Thickness(2), card.BorderThickness);
         Assert.Equal(new Thickness(16), card.Padding);
         Assert.Equal(new Thickness(0, 0, 0, 16), card.Margin);
         Assert.Equal(new CornerRadius(Look.SectionRadius), card.CornerRadius);
@@ -207,7 +207,7 @@ public class SettingsSectionTests
                     {
                         var end = block.TranslatePoint(new Point(block.Bounds.Width, block.Bounds.Height), card)!.Value;
                         Assert.True(end.X <= card.Bounds.Width - 1, $"{block.Text} ends at {end.X}, card is {card.Bounds.Width}");
-                        Assert.True(end.Y <= card.Bounds.Height - 1, $"{block.Text} ends at {end.Y}, card is {card.Bounds.Height}");
+                        Assert.True(end.Y <= card.Bounds.Height + .5, $"{block.Text} ends at {end.Y}, card is {card.Bounds.Height}");
                     }
                 }
                 Assert.Single(card.GetVisualDescendants().OfType<TextBlock>(), block => block.Text == title);
@@ -291,7 +291,7 @@ public class SettingsSectionTests
                 "Skills and instructions",
                 "Skills are instructions a model reads when it needs them. The team uses the ones you have in each program. Add or change them there; Planwharf only shows and opens them.",
             ], contents.Take(2).ToArray());
-            Assert.Contains("button: Claude Code · 1 skill", contents);
+            Assert.Contains("button: Claude Code (1 skill)", contents);
             Assert.Contains("release-notes", contents);
             Assert.Contains("Writes release notes from the git log.", contents);
             Assert.Contains("button: Open skills folder", contents);

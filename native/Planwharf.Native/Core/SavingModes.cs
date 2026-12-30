@@ -35,6 +35,8 @@ public static class SavingModes
     public static string Beside(string? name, string? mode)
     {
         var label = Label(mode);
-        return string.IsNullOrEmpty(name) ? label : name + " \u00b7 " + label;
+        if (string.IsNullOrEmpty(name)) return label;
+        // Only a mode the owner changed is worth a place beside the name, which was cut to make room for it.
+        return label == Label(Normal) ? name : $"{name} ({label})";
     }
 }

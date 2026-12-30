@@ -21,18 +21,18 @@ public class SavingModeTests
         var item = ProjectViews.Projects(safe).Single(project => project.Id == "weather");
         Assert.Equal("Weather dashboard", item.Name);
         Assert.Equal(SavingModes.Safe, item.SavingMode);
-        Assert.Equal("Weather dashboard · Safe", SavingModes.Beside(item.Name, item.SavingMode));
+        Assert.Equal("Weather dashboard (Safe)", SavingModes.Beside(item.Name, item.SavingMode));
         var view = ProjectViews.Project(safe, "weather")!;
         Assert.Equal("Weather dashboard", view.Name);
         Assert.Equal(SavingModes.Safe, view.SavingMode);
 
         var ultra = ProjectViews.Project(WithMode(SampleState.Working(), "weather", "ultra-safe"), "weather")!;
         Assert.Equal(SavingModes.UltraSafe, ultra.SavingMode);
-        Assert.Equal("Weather dashboard · Ultra safe", SavingModes.Beside(ultra.Name, ultra.SavingMode));
+        Assert.Equal("Weather dashboard (Ultra safe)", SavingModes.Beside(ultra.Name, ultra.SavingMode));
 
         var missing = ProjectViews.Project(SampleState.Finished(), "notes")!;
         Assert.Equal(SavingModes.Normal, missing.SavingMode);
-        Assert.Equal("Recipe notes app · Normal", SavingModes.Beside(missing.Name, missing.SavingMode));
+        Assert.Equal("Recipe notes app", SavingModes.Beside(missing.Name, missing.SavingMode));
         Assert.Equal(SavingModes.Normal, SavingModes.Normalize("pipeline"));
         Assert.Equal(SavingModes.UltraSafe, SavingModes.Normalize("  Ultra Sicura "));
     }

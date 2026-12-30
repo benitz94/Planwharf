@@ -119,7 +119,7 @@ public class ChatViewsTests
     {
         var row = JsonNode.Parse("""{ "dispatch": [ { "alive": false, "modelId": "grok" }, { "alive": true, "modelId": "opus", "startedAt": "2026-11-12T10:00:00Z" } ] }""")!.AsObject();
         var (who, since) = ChatViews.Working(row, Label)!.Value;
-        Assert.Equal("Opus 5.5 is working · 4 min", ChatViews.WorkingText(who, since, DateTimeOffset.Parse("2026-11-12T10:04:00Z")));
+        Assert.Equal("Opus 5.5 is working, 4 min", ChatViews.WorkingText(who, since, DateTimeOffset.Parse("2026-11-12T10:04:00Z")));
         Assert.Null(ChatViews.Working(new JsonObject(), Label));
     }
 

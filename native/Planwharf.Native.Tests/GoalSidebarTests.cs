@@ -173,13 +173,13 @@ public sealed class GoalSidebarTests : IDisposable
         var providerNames = new[] { "Grok", "Claude", "ChatGPT", "" };
         for (var i = 0; i < names.Length; i++)
         {
-            Assert.Equal($"{names[i]} · {roles[i]}", Text(window, $"Member{i}Label"));
+            Assert.Equal($"{names[i]}, {roles[i]}", Text(window, $"Member{i}Label"));
             Assert.Equal(Palette.ColorOf(Look.ProviderColour(providers[i])),
                 Palette.ColorOf(Side<Ellipse>(window, $"Member{i}Provider").Fill!));
             Assert.Equal(AccessibilityView.Raw,
                 AutomationProperties.GetAccessibilityView(Side<Ellipse>(window, $"Member{i}Provider")));
             if (providerNames[i].Length > 0)
-                Assert.Equal($"{names[i]} · {roles[i]} · {providerNames[i]}",
+                Assert.Equal($"{names[i]}, {roles[i]}, {providerNames[i]}",
                     AutomationProperties.GetName(Side<TextBlock>(window, $"Member{i}Label")));
         }
         Assert.Equal(Palette.ColorOf(Look.ProviderColour("")),
@@ -297,7 +297,7 @@ public sealed class GoalSidebarTests : IDisposable
         step["takeover"] = new JsonObject { ["fromModelId"] = "opus" };
         var before = state.DeepClone();
         var window = Open(state);
-        Assert.Equal("retired-model · " + (lang == "en" ? "Build" : "Costruisce"), Text(window, "Member1Label"));
+        Assert.Equal("retired-model, " + (lang == "en" ? "Build" : "Costruisce"), Text(window, "Member1Label"));
         Assert.Equal(Palette.ColorOf(Look.ProviderColour("")), Palette.ColorOf(Side<Ellipse>(window, "Member1Provider").Fill!));
         Assert.NotEqual(Palette.ColorOf(Look.ProviderColour("claude")), Palette.ColorOf(Side<Ellipse>(window, "Member1Provider").Fill!));
         Assert.DoesNotContain("Claude", AutomationProperties.GetName(Side<TextBlock>(window, "Member1Label")) ?? "");
@@ -312,7 +312,7 @@ public sealed class GoalSidebarTests : IDisposable
         var cataloguedBefore = catalogued.DeepClone();
         window.Show(catalogued);
         Settle(window);
-        Assert.Equal("Recovered model · " + Strings.T("Goal sidebar: Build"), Text(window, "Member1Label"));
+        Assert.Equal("Recovered model, " + Strings.T("Goal sidebar: Build"), Text(window, "Member1Label"));
         Assert.Contains("Recorded local lab", AutomationProperties.GetName(Side<TextBlock>(window, "Member1Label")));
         Assert.Equal(Palette.ColorOf(Look.ProviderColour("custom")), Palette.ColorOf(Side<Ellipse>(window, "Member1Provider").Fill!));
         Assert.True(JsonNode.DeepEquals(cataloguedBefore, catalogued));
@@ -333,7 +333,7 @@ public sealed class GoalSidebarTests : IDisposable
         var window = Open(state);
         Assert.Equal("Keep forecasts clear", Text(window, "Goal"));
         Assert.True(SideText(window, lang == "en" ? "Reading this project's team…" : "Lettura della squadra del progetto…"));
-        Assert.False(SideText(window, "Local reviewer · Lead"));
+        Assert.False(SideText(window, "Local reviewer, Lead"));
         Assert.False(SideText(window, Strings.T("No team assigned")));
         Assert.True(JsonNode.DeepEquals(before, state));
 
@@ -347,7 +347,7 @@ public sealed class GoalSidebarTests : IDisposable
         {
             Assert.False(refreshing.IsCompleted);
             Assert.Equal("/api/orchestrator?readOnly=1&team=weather", engine.Calls.Last().Path);
-            Assert.False(SideText(window, "Local reviewer · Lead"));
+            Assert.False(SideText(window, "Local reviewer, Lead"));
             var arrived = state.DeepClone();
             arrived["teamProjectId"] = "weather";
             arrived["orchestratorId"] = "grok";
@@ -357,9 +357,9 @@ public sealed class GoalSidebarTests : IDisposable
             held.SetResult(new EngineReply(200, arrived.ToJsonString()));
             await refreshing;
             Settle(window);
-            Assert.Equal("Grok 4.7 · Lead", Text(window, "Member0Label"));
+            Assert.Equal("Grok 4.7, Lead", Text(window, "Member0Label"));
             Assert.False(SideText(window, Strings.T("Reading this project's team…")));
-            Assert.False(SideText(window, "Local reviewer · Lead"));
+            Assert.False(SideText(window, "Local reviewer, Lead"));
             Assert.True(JsonNode.DeepEquals(arrivedBefore, arrived));
             Assert.All(engine.Calls, call => Assert.Equal("GET", call.Method));
         }
@@ -415,7 +415,7 @@ public sealed class GoalSidebarTests : IDisposable
         Row(changed)["subTasks"]![0]!["assignedModelId"] = "local";
         window.Show(changed.DeepClone());
         Assert.DoesNotContain(Sidebar(window).GetVisualDescendants().OfType<TextBlock>(), text => text.Text?.Contains("Opus 5.5", StringComparison.Ordinal) == true);
-        Assert.Equal("Local reviewer · " + Strings.T("Goal sidebar: Build") + ", " + Strings.T("Goal sidebar: Review"), Text(window, "Member1Label"));
+        Assert.Equal("Local reviewer, " + Strings.T("Goal sidebar: Build") + ", " + Strings.T("Goal sidebar: Review"), Text(window, "Member1Label"));
         Preserved();
         Strings.CurrentLanguage = lang == "en" ? "it" : "en";
         window.Show(changed.DeepClone());
@@ -471,7 +471,7 @@ public sealed class GoalSidebarTests : IDisposable
             Settle(window);
             Assert.Equal(update == "goal" ? "Keep forecasts clean" : "Keep forecasts clear", Text(window, "Goal"));
             if (update == "condition") Assert.Equal("forecast review", Text(window, "Condition0Label"));
-            if (update == "member") Assert.Equal("Local assessor · " + Strings.T("Goal sidebar: Review"), Text(window, "Member3Label"));
+            if (update == "member") Assert.Equal("Local assessor, " + Strings.T("Goal sidebar: Review"), Text(window, "Member3Label"));
             Assert.Same(composer, Composer(window));
             var currentAnswer = Assert.Single(Decision(window).GetVisualDescendants().OfType<TextBox>());
             var currentEditor = decisionFocus ? currentAnswer : composer;
@@ -515,13 +515,13 @@ public sealed class GoalSidebarTests : IDisposable
         var window = Open(state);
         Select(window, "notes");
         Assert.Equal("Organize recipes", Text(window, "Goal"));
-        Assert.Equal("Local reviewer · Lead", Text(window, "Member0Label"));
+        Assert.Equal("Local reviewer, Lead", Text(window, "Member0Label"));
         Assert.DoesNotContain(Sidebar(window).GetVisualDescendants().OfType<TextBlock>(), text => text.Text == "forecast checks");
         Assert.Equal("○", Text(window, "StageVerifyGlyph"));
         Select(window, "weather");
         Assert.Equal("Keep forecasts clear", Text(window, "Goal"));
         Assert.Equal("✓", Text(window, "Condition0Glyph"));
-        Assert.Equal("Grok 4.7 · Lead", Text(window, "Member0Label"));
+        Assert.Equal("Grok 4.7, Lead", Text(window, "Member0Label"));
         Assert.True(JsonNode.DeepEquals(before, state));
 
         var cancelled = state.DeepClone();

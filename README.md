@@ -176,4 +176,4 @@ Planwharf is under active development and is provided **as is**, without warrant
 
 ## License
 
-Free software under the **GNU General Public License version 3 only** ([LICENSE](LICENSE), [COPYRIGHT](COPYRIGHT)). Contributions need a [CLA](CLA.md); see [CONTRIBUTING.md](CONTRIBUTING.md).
+Free software under the **GNU General Public License version 3 only** ([LICENSE](LICENSE), [COPYRIGHT](COPYRIGHT)). The letters are [Barlow](https://github.com/jpt/barlow), under the [SIL Open Font License](native/Planwharf.Native/Assets/Fonts/Barlow-OFL.txt). Contributions need a [CLA](CLA.md); see [CONTRIBUTING.md](CONTRIBUTING.md).

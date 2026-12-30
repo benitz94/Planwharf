@@ -17,8 +17,8 @@ public sealed partial class MainWindow
     string viewMode = TalkViewMode;
     internal bool IsFactoryView => viewMode == FactoryViewMode;
 
-    readonly ToggleButton factoryNavTalk = Look.Tab(Strings.T("Factory navigation: Talk"), "send");
-    readonly ToggleButton factoryNavFactory = Look.Tab(Strings.T("Factory navigation: Factory"), "pipeline");
+    readonly ToggleButton factoryNavTalk = Look.Tab(Strings.T("Factory navigation: Talk"));
+    readonly ToggleButton factoryNavFactory = Look.Tab(Strings.T("Factory navigation: Factory"));
     readonly StackPanel factoryNavSwitch = new() { Orientation = Orientation.Horizontal, Spacing = 4 };
     readonly StackPanel factoryContent = new() { Spacing = 12, Margin = new Thickness(20), MaxWidth = 920 };
     readonly ScrollViewer factoryScroll = new()
@@ -238,7 +238,7 @@ public sealed partial class MainWindow
             card.Children.Add(Line(job.Title, Palette.Text, 15, FontWeight.SemiBold));
             card.Children.Add(Line(job.ActiveStageLabel, Palette.Accent));
             if (!string.IsNullOrWhiteSpace(job.ActivePlainWords)) card.Children.Add(Line(job.ActivePlainWords));
-            card.Children.Add(Line(string.Join(" · ", job.ElapsedTimeDisplay, job.TokensDisplay, job.QuotaDisplay), Palette.Muted, 12));
+            card.Children.Add(Line(string.Join(", ", job.ElapsedTimeDisplay, job.TokensDisplay, job.QuotaDisplay), Palette.Muted, 12));
             if (!string.IsNullOrWhiteSpace(job.ScheduleReason)) card.Children.Add(Line(job.ScheduleReason, Palette.Muted));
             if (job.NeedsYourDecision)
             {

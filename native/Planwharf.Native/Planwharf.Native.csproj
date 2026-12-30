@@ -17,6 +17,9 @@
     <ProjectReference Include="../Planwharf.Engine/Planwharf.Engine.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <AvaloniaResource Include="Assets/Fonts/*" />
+  </ItemGroup>
+  <ItemGroup>
     <InternalsVisibleTo Include="Planwharf.Native.Tests" />
   </ItemGroup>
   <ItemGroup>

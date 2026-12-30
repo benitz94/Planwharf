@@ -73,23 +73,14 @@ public class DecisionsSectionTests
             .Where(card => Title(card).StartsWith("Open ", StringComparison.Ordinal)
                 || Title(card).StartsWith("Answered decisions ", StringComparison.Ordinal));
 
-    static void AssertSection(SectionCard card)
-    {
-        Assert.True(card.IsCard);
-        Assert.Same(Palette.Card, card.Background);
-        Assert.Same(Palette.Line, card.BorderBrush);
-        Assert.Equal(new Thickness(1), card.BorderThickness);
-        Assert.Equal(new Thickness(Look.SectionPadding), card.Padding);
-        Assert.Equal(new Thickness(0, 0, 0, Look.SectionGap), card.Margin);
-        Assert.Equal(new CornerRadius(Look.SectionRadius), card.CornerRadius);
-    }
+    static void AssertSection(SectionCard card) => PanelSection.AssertLook(card);
 
     // A decision is Look.Card: its own border, not the group section around it.
     static IReadOnlyList<Border> DecisionCards(SectionCard group) =>
         group.GetVisualDescendants().OfType<Border>().Where(border => border is not SectionCard
             && border.Padding == new Thickness(12)
             && border.BorderThickness == new Thickness(1)
-            && border.CornerRadius == new CornerRadius(14)).ToList();
+            && border.CornerRadius == new CornerRadius(Look.SectionRadius)).ToList();
 
     [AvaloniaFact]
     public void The_open_group_and_the_answered_group_are_section_cards()
@@ -202,7 +193,8 @@ public class DecisionsSectionTests
             var after = Shoot(cards: true, Path.Combine(dir, "decisions-after.png"));
             Assert.True(new FileInfo(before.Path).Length > 10_000, "before");
             Assert.True(new FileInfo(after.Path).Length > 10_000, "after");
-            Assert.True(after.CardPixels > before.CardPixels + 2_000, $"card pixels before {before.CardPixels}, after {after.CardPixels}, format {after.Format}");
+            // The sections put no filled box behind their contents.
+            Assert.True(Math.Abs(after.CardPixels - before.CardPixels) < 2_000, $"card pixels before {before.CardPixels}, after {after.CardPixels}, format {after.Format}");
             Assert.NotEqual(before.Hash, after.Hash);
             Assert.Equal(before.Words, after.Words);
             Assert.Contains("Open (2)", after.Words);
