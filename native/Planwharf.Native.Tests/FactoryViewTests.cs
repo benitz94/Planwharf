@@ -95,19 +95,23 @@ public sealed class FactoryViewTests : IDisposable
             Assert.Equal(ProjectAlpha, enLoading.ProjectId);
             Assert.Empty(enLoading.Jobs);
             Assert.Equal("Loading factory\u2026", enLoading.Message);
+            Assert.Null(enLoading.PipelineView);
 
             var enUnavailable = FactoryViews.Unavailable(ProjectAlpha);
             Assert.Equal(FactoryLoadStatus.Unavailable, enUnavailable.Status);
             Assert.Equal("Factory is unavailable.", enUnavailable.Message);
+            Assert.Null(enUnavailable.PipelineView);
 
             Strings.CurrentLanguage = "it";
             var itLoading = FactoryViews.Loading(ProjectAlpha);
             Assert.Equal(FactoryLoadStatus.Loading, itLoading.Status);
             Assert.Equal("Caricamento della fabbrica\u2026", itLoading.Message);
+            Assert.Null(itLoading.PipelineView);
 
             var itUnavailable = FactoryViews.Unavailable(ProjectAlpha);
             Assert.Equal(FactoryLoadStatus.Unavailable, itUnavailable.Status);
             Assert.Equal("La fabbrica non è disponibile.", itUnavailable.Message);
+            Assert.Null(itUnavailable.PipelineView);
 
             Assert.Equal("Seleziona un progetto esistente.", Strings.T("Select an existing project."));
         }
@@ -167,6 +171,9 @@ public sealed class FactoryViewTests : IDisposable
             Assert.Equal(ProjectAlpha, state.ProjectId);
             Assert.Equal(Path.TrimEndingDirectorySeparator(Path.GetFullPath(AttemptsDir())), state.AttemptsDir);
             Assert.NotNull(state.Explainer);
+            Assert.NotNull(state.PipelineView);
+            Assert.Equal(ProjectAlpha, state.PipelineView!.ProjectId);
+            Assert.Equal(4, state.PipelineView.Jobs.Count);
             Assert.Equal(4, state.Jobs.Count);
 
             var byId = state.Jobs.ToDictionary(j => j.JobId);
@@ -220,6 +227,9 @@ public sealed class FactoryViewTests : IDisposable
             Assert.Equal(FactoryLoadStatus.Empty, state.Status);
             Assert.Equal(ProjectAlpha, state.ProjectId);
             Assert.Empty(state.Jobs);
+            Assert.NotNull(state.PipelineView);
+            Assert.Equal(ProjectAlpha, state.PipelineView!.ProjectId);
+            Assert.Empty(state.PipelineView.Jobs);
             Assert.Contains(ProjectAlpha, state.Message);
         }
         finally
