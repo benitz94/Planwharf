@@ -23,6 +23,7 @@ public sealed partial class MainWindow : Window
     readonly TextBlock badgeText = new() { FontSize = 12, Foreground = Palette.Muted };
     readonly StackPanel thread = new() { Spacing = 14, Margin = new Thickness(20, 20), MaxWidth = 780 };
     readonly ScrollViewer threadScroll;
+    readonly Control middle;
     readonly Button toBottom;
     readonly Button actionButton = Look.Button(Strings.T("Let the crew do it"), "rocket", Look.Kind.Primary);
     readonly ChatModeBar chatModes = new() { IsVisible = false };
@@ -93,7 +94,8 @@ public sealed partial class MainWindow : Window
     public MainWindow(string version)
     {
         this.version = version;
-        Closed += (_, _) => { closed = true; CancelLogsLoad(); };
+        Closed += (_, _) => { closed = true; CancelLogsLoad(); CancelFactoryLoad(); };
+        InitFactoryView();
         Title = Strings.T("Planwharf"); Width = 1360; Height = 860; MinWidth = 900; MinHeight = 560; Background = Palette.Background;
         // The bar is always there and wide enough to take with the mouse: alone it shrank to a thin line (owner, 23 December 2026).
         threadScroll = new ScrollViewer { Content = thread, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, AllowAutoHide = false };
@@ -113,7 +115,7 @@ public sealed partial class MainWindow : Window
         var newProject = Look.Button(Strings.T("New project"), "plus", Look.Kind.Primary);
         newProject.HorizontalAlignment = HorizontalAlignment.Stretch; newProject.HorizontalContentAlignment = HorizontalAlignment.Center; newProject.Margin = new Thickness(0, 0, 0, 12);
         newProject.Click += async (_, _) => await NewProjectAsync();
-        projectList.SelectionChanged += (_, _) => { if (projectList.SelectedItem is ListBoxItem { Tag: string id } && id != projectId) { KeepTeam(); projectId = id; UseKeptTeam(); threadSig = sideSig = null; pullPayload = null; pullNotice = null; pullOffset = 0; OnLogsProjectChanged(); Dispatcher.UIThread.Post(Render); _ = RefreshAsync(readOnly: true, queueAfterCurrent: true); if (sideMode == "pulls") _ = LoadPullsAsync(false); } };
+        projectList.SelectionChanged += (_, _) => { if (projectList.SelectedItem is ListBoxItem { Tag: string id } && id != projectId) { KeepTeam(); projectId = id; UseKeptTeam(); threadSig = sideSig = null; pullPayload = null; pullNotice = null; pullOffset = 0; OnLogsProjectChanged(); OnFactoryProjectChanged(); Dispatcher.UIThread.Post(Render); _ = RefreshAsync(readOnly: true, queueAfterCurrent: true); if (sideMode == "pulls") _ = LoadPullsAsync(false); } };
         // The open project as in the chat page: a soft green row with round corners.
         foreach (var (key, value) in new (string, IBrush)[] { ("ListBoxItemBackgroundPointerOver", Palette.Surface2), ("ListBoxItemBackgroundPressed", Palette.Surface2),
             ("ListBoxItemBackgroundSelected", Palette.AccentSoft), ("ListBoxItemBackgroundSelectedPointerOver", Palette.AccentSoft), ("ListBoxItemBackgroundSelectedPressed", Palette.AccentSoft),
@@ -158,16 +160,20 @@ public sealed partial class MainWindow : Window
         title.TextTrimming = TextTrimming.CharacterEllipsis;
         DockPanel.SetDock(badge, Dock.Right);
         var named = new DockPanel { HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 12, 0), Children = { badge, title } };
-        var headerRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), RowDefinitions = new RowDefinitions("Auto,Auto"), Children = { named, tools } };
-        Grid.SetColumn(tools, 1);
+        // The title trims, the Talk · Factory switch keeps its size, and the tools move to a second row when narrow,
+        // so the header stays two rows at most and the thread keeps its height.
+        factoryNavSwitch.Margin = new Thickness(0, 0, 12, 0); factoryNavSwitch.VerticalAlignment = VerticalAlignment.Center;
+        var headerRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), RowDefinitions = new RowDefinitions("Auto,Auto"), Children = { named, factoryNavSwitch, tools } };
+        Grid.SetColumn(factoryNavSwitch, 1);
+        Grid.SetColumn(tools, 2);
         title.FontSize = 18;
         var header = new Border { BorderBrush = Palette.Line, BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(20, 12), Child = headerRow };
         header.SizeChanged += (_, e) =>
         {
             var narrow = e.NewSize.Width < 1000;
-            Grid.SetColumn(tools, narrow ? 0 : 1);
+            Grid.SetColumn(tools, narrow ? 0 : 2);
             Grid.SetRow(tools, narrow ? 1 : 0);
-            Grid.SetColumnSpan(tools, narrow ? 2 : 1);
+            Grid.SetColumnSpan(tools, narrow ? 3 : 1);
             tools.Margin = narrow ? new Thickness(0, 6, 0, 0) : default;
         };
 
@@ -205,7 +211,7 @@ public sealed partial class MainWindow : Window
                 if (!closed) Render();
             }
         });
-        var middle = new DockPanel { Children = { footer, new Panel { Children = { threadScroll, toBottom } } } };
+        middle = new DockPanel { Children = { footer, new Panel { Children = { threadScroll, toBottom } } } };
         DockPanel.SetDock(footer, Dock.Bottom);
         var close = Look.Button("", "close", Look.Kind.Quiet);
         close.Content = Look.Icon("close", 18); close.Padding = new Thickness(6); close.Foreground = Palette.Text;
@@ -225,10 +231,11 @@ public sealed partial class MainWindow : Window
         AutomationProperties.SetAutomationId(goalSidebar, "GoalSidebar");
 
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("260,*,Auto"), RowDefinitions = new RowDefinitions("Auto,*") };
-        grid.Children.Add(left); grid.Children.Add(header); grid.Children.Add(middle); grid.Children.Add(goalSidebar); grid.Children.Add(sidePanel);
+        grid.Children.Add(left); grid.Children.Add(header); grid.Children.Add(middle); grid.Children.Add(factoryView); grid.Children.Add(goalSidebar); grid.Children.Add(sidePanel);
         Grid.SetRowSpan(left, 2);
         Grid.SetColumn(header, 1); Grid.SetColumnSpan(header, 2);
         Grid.SetRow(middle, 1); Grid.SetColumn(middle, 1);
+        Grid.SetRow(factoryView, 1); Grid.SetColumn(factoryView, 1);
         Grid.SetRow(goalSidebar, 1); Grid.SetColumn(goalSidebar, 2);
         Grid.SetRow(sidePanel, 1); Grid.SetColumn(sidePanel, 2);
         Content = grid;
@@ -282,6 +289,7 @@ public sealed partial class MainWindow : Window
     public void Connect(PlanwharfApi connected)
     {
         api = connected;
+        OnFactoryProjectChanged();
         if (desktopAlerts == null)
         {
             desktopAlerts = new DesktopAlerts(this);
@@ -328,6 +336,7 @@ public sealed partial class MainWindow : Window
         if (api != null) fresh.Connect(api);
         if (snapshot != null) fresh.Show(snapshot);
         fresh.OpenSide(sideMode);
+        if (IsFactoryView) fresh.OpenFactory(); else fresh.OpenTalk();
         return fresh;
     }
 
@@ -453,7 +462,11 @@ public sealed partial class MainWindow : Window
 
     void Render()
     {
-        if (snapshot == null) return;
+        if (snapshot == null)
+        {
+            if (IsFactoryView) RenderFactory();
+            return;
+        }
         var projects = ProjectViews.Projects(snapshot);
         if (projectId == null || projects.All(p => p.Id != projectId))
         {
@@ -462,6 +475,7 @@ public sealed partial class MainWindow : Window
             {
                 projectId = nextProjectId;
                 ResetLogsState();
+                OnFactoryProjectChanged();
             }
         }
         RenderProjects(projects);
@@ -472,6 +486,7 @@ public sealed partial class MainWindow : Window
         var view = ProjectViews.Project(snapshot!, projectId);
         RenderFooter(view);
         RenderGoalSidebar(view);
+        if (IsFactoryView) RenderFactory();
         if (view == null)
         {
             title.Text = Strings.T("Welcome"); badgeText.Text = "";
@@ -1932,6 +1947,7 @@ public sealed partial class MainWindow : Window
             {
                 projectId = id;
                 OnLogsProjectChanged();
+                OnFactoryProjectChanged();
             }
             listSig = threadSig = sideSig = null;
             hint.Text = Strings.T("Project created. Choose its team, then tell the lead what to build."); hint.Foreground = Palette.Accent;

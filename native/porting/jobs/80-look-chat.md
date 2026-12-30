@@ -480,8 +480,37 @@ and the four EN/IT captures at 1920×1080 and 900×1080 in
 The merged sidebar implementation is distinct from 80c.3, which records screenshots and
 validation evidence only.
 
-## Current status after 80c
+## Part 80d — Merged parts and part 3 status
+
+- **PR #431** (`382a5cd`, tag `v0.2.388`, merged on `origin/main`) — 80d part 1:
+  EN/IT Factory keys including `"Factory navigation: Talk"` and
+  `"Factory navigation: Factory"`, project-scoped path containment in
+  `PipelineView.cs`, and read-only `FactoryViews`/`FactoryLoader` in
+  `FactoryView.cs`.
+- **PR #433** (`8be9a54`, tag `v0.2.390`, merged on `origin/main`) — the
+  `"Overview"` / `"Riepilogo"` button in `MainWindow` and the goal sidebar,
+  which returns to the goal sidebar from any right-side panel.
+- **PR #434** (`5e04880`, tag `v0.2.391`, merged on `origin/main`) — 80d part 2:
+  the guarded `"Put it in the factory"` / `"Mettilo in fabbrica"` start button
+  in the goal sidebar, with the shared start-eligibility and guard logic in
+  `MainWindow`, `MainWindow.Chat` and `MainWindow.GoalSidebar`, plus
+  `FactoryStartTests.cs`.
+- **80d part 3** — implemented on branch
+  `planwharf/build-job-80d-part-3-from-refreshed-orig`, pending PR review and
+  merge; **no PR number exists yet for part 3**. It delivers the top
+  `"Talk · Factory"` / `"Parla · Fabbrica"` view switch (distinct from the
+  existing Talk/Plan execution policy), the minimal usable Factory
+  destination (`MainWindow.Factory`) backed by `FactoryLoader`/`FactoryViews`
+  and `PipelineViews` for the loading, empty, ready and unavailable states
+  with stale-load and project-switch guards, and the headless EN/IT
+  accessibility and layout tests (`FactoryNavigationTests.cs`).
+- **Job 82** — deferred: full assembly-line Factory redesign.
+
+## Current status after 80d
 
 - **80c** — done via PR #425 (`fa42f37`): read-only goal sidebar.
-- **80d** — next: Talk/Factory view switch and the explicit "Put it in the factory" start action.
-- **Job 82** — deferred: full assembly-line Factory redesign.
+- **80d** — parts 1–2 merged via PR #431 (`382a5cd`) and PR #434 (`5e04880`),
+  part 3 on `planwharf/build-job-80d-part-3-from-refreshed-orig` pending PR
+  review and merge; the Factory assembly line in section 3 is job 82.
+- **Job 82** — next: full assembly-line Factory redesign (risk-chosen review
+  stages and the right-hand grill column stay deferred until then).

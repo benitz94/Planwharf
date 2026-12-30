@@ -2,10 +2,10 @@
 
 This folder holds the design the owner chose for Planwharf's new look.
 Build it in pieces, one goal per piece, in the order below. Piece 1 is done,
-and 80a–80c have delivered part of the Chat design; the remaining Chat work is
-80d, followed by the Factory assembly line in section 3 as job 82. The
-requirements below remain design intent for the pieces that are not yet
-delivered.
+80a–80c delivered part of the Chat design, and 80d is in progress: parts 1–2
+are merged and part 3 is implemented but not yet merged. The Factory assembly
+line in section 3 is job 82, which comes next. The requirements below remain design
+intent for the pieces that are not yet delivered.
 
 - `prototype.html`: a clickable prototype of every screen. Open it in a
   browser. Treat it as the reference for layout, wording and colours.
@@ -63,9 +63,15 @@ Each colour has the same meaning on every screen:
   [80c validation record](../../../native/porting/jobs/80c-validation.md) and
   [EN/IT captures at 1920×1080 and 900×1080](../../images/job80c/). The merged
   sidebar implementation is distinct from 80c.3, which records screenshots and
-  validation evidence only. 80d
-  Talk/Factory navigation and explicit start is next. The section 3 Factory
-  assembly line is job 82.
+  validation evidence only. 80d parts 1 and 2 are merged as
+  [#431](https://github.com/benitz94/Planwharf/pull/431) (`382a5cd`, Factory
+  keys and read-only loader) and [#434](https://github.com/benitz94/Planwharf/pull/434)
+  (`5e04880`, the explicit start button), with
+  [#433](https://github.com/benitz94/Planwharf/pull/433) (`8be9a54`) adding the
+  Overview button; part 3 (the Talk/Factory switch and minimal Factory
+  destination) is implemented on
+  `planwharf/build-job-80d-part-3-from-refreshed-orig` pending PR review and
+  merge. The section 3 Factory assembly line is job 82.
 - When the crew needs a decision, the lead brings it in an orange box with
   one button per choice. The answer goes back to the lead.
 - A goal sheet sits on the right side. It shows:

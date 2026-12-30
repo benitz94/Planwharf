@@ -1,0 +1,294 @@
+using System.Text.Json;
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Planwharf.Engine;
+using Planwharf.Native.Core;
+
+namespace Planwharf.Native;
+
+public sealed partial class MainWindow
+{
+    const string TalkViewMode = "talk";
+    const string FactoryViewMode = "factory";
+    string viewMode = TalkViewMode;
+    internal bool IsFactoryView => viewMode == FactoryViewMode;
+
+    readonly ToggleButton factoryNavTalk = Look.Tab(Strings.T("Factory navigation: Talk"), "send");
+    readonly ToggleButton factoryNavFactory = Look.Tab(Strings.T("Factory navigation: Factory"), "pipeline");
+    readonly StackPanel factoryNavSwitch = new() { Orientation = Orientation.Horizontal, Spacing = 4 };
+    readonly StackPanel factoryContent = new() { Spacing = 12, Margin = new Thickness(20), MaxWidth = 920 };
+    readonly ScrollViewer factoryScroll = new()
+    {
+        HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        Focusable = true,
+        IsScrollChainingEnabled = false
+    };
+    readonly Border factoryView = new() { IsVisible = false, Background = Palette.Background };
+
+    int factoryGeneration;
+    CancellationTokenSource? factoryCts;
+    string? factoryLoadedProjectId;
+    FactoryProjectState? factoryState;
+    string? factoryRenderSig;
+    bool factoryShowExplainer;
+    FactoryLoader? factoryLoader;
+    PlanwharfApi? factoryLoaderApi;
+
+    void InitFactoryView()
+    {
+        AutomationProperties.SetAutomationId(factoryNavTalk, "FactoryNavTalk");
+        AutomationProperties.SetName(factoryNavTalk, Strings.T("Factory navigation: Talk"));
+        factoryNavTalk.Focusable = true;
+        AutomationProperties.SetAutomationId(factoryNavFactory, "FactoryNavFactory");
+        AutomationProperties.SetName(factoryNavFactory, Strings.T("Factory navigation: Factory"));
+        factoryNavFactory.Focusable = true;
+        AutomationProperties.SetAutomationId(factoryNavSwitch, "FactoryNavSwitch");
+        AutomationProperties.SetName(factoryNavSwitch, Strings.T("Factory"));
+        // Compact tabs: no taller than the title line, so the header keeps its height and the thread its room.
+        foreach (var tab in new[] { factoryNavTalk, factoryNavFactory }) { tab.Padding = new Thickness(10, 2); tab.FontSize = 13; }
+        factoryNavSwitch.Children.Add(factoryNavTalk);
+        factoryNavSwitch.Children.Add(factoryNavFactory);
+        factoryNavTalk.Click += (_, _) => OpenTalk();
+        factoryNavFactory.Click += (_, _) => OpenFactory();
+        factoryNavTalk.IsChecked = true;
+        factoryNavFactory.IsChecked = false;
+        AutomationProperties.SetAutomationId(factoryScroll, "FactoryScroll");
+        AutomationProperties.SetName(factoryScroll, Strings.T("Factory"));
+        factoryScroll.Content = factoryContent;
+        factoryView.Child = factoryScroll;
+        AutomationProperties.SetAutomationId(factoryView, "FactoryView");
+    }
+
+    public void OpenTalk()
+    {
+        viewMode = TalkViewMode;
+        middle.IsVisible = true;
+        factoryView.IsVisible = false;
+        factoryNavTalk.IsChecked = true;
+        factoryNavFactory.IsChecked = false;
+    }
+
+    public void OpenFactory()
+    {
+        if (closed) return;
+        viewMode = FactoryViewMode;
+        middle.IsVisible = false;
+        factoryView.IsVisible = true;
+        factoryNavTalk.IsChecked = false;
+        factoryNavFactory.IsChecked = true;
+        if (!string.Equals(factoryLoadedProjectId, projectId, StringComparison.Ordinal)
+            || (factoryLoaderApi != null && !ReferenceEquals(factoryLoaderApi, api)))
+            OnFactoryProjectChanged();
+        if (factoryState == null && factoryCts == null && api != null && !string.IsNullOrWhiteSpace(projectId))
+            _ = LoadFactoryAsync();
+        RenderFactory();
+    }
+
+    public void ShowFactory(FactoryProjectState state)
+    {
+        if (closed) return;
+        factoryGeneration++;
+        CancelFactoryLoad();
+        factoryState = state;
+        factoryLoadedProjectId = state.ProjectId;
+        factoryRenderSig = null;
+        if (IsFactoryView) RenderFactory();
+    }
+
+    FactoryLoader EnsureFactoryLoader()
+    {
+        if (factoryLoader == null || !ReferenceEquals(factoryLoaderApi, api))
+        {
+            factoryLoaderApi = api;
+            factoryLoader = new FactoryLoader(api!);
+        }
+        return factoryLoader;
+    }
+
+    void CancelFactoryLoad()
+    {
+        var previous = factoryCts;
+        factoryCts = null;
+        if (previous == null) return;
+        try { previous.Cancel(); } catch (ObjectDisposedException) { }
+        previous.Dispose();
+    }
+
+    void OnFactoryProjectChanged()
+    {
+        factoryGeneration++;
+        CancelFactoryLoad();
+        factoryLoadedProjectId = null;
+        factoryState = null;
+        factoryRenderSig = null;
+        if (IsFactoryView && api != null && !string.IsNullOrWhiteSpace(projectId))
+            _ = LoadFactoryAsync();
+        else if (IsFactoryView) RenderFactory();
+    }
+
+    async Task LoadFactoryAsync()
+    {
+        if (closed || api == null || string.IsNullOrWhiteSpace(projectId)) return;
+        var generation = ++factoryGeneration;
+        CancelFactoryLoad();
+        var cts = factoryCts = new CancellationTokenSource();
+        var requestedProject = projectId;
+        factoryLoadedProjectId = requestedProject;
+        factoryState = FactoryViews.Loading(requestedProject);
+        RenderFactory();
+        bool IsCurrent() => !closed && generation == factoryGeneration
+            && string.Equals(projectId, requestedProject, StringComparison.Ordinal);
+        try
+        {
+            var loaded = await EnsureFactoryLoader().LoadAsync(requestedProject, cts.Token);
+            if (!IsCurrent() || !string.Equals(loaded.ProjectId, requestedProject, StringComparison.Ordinal)
+                || loaded.ErrorDetail == "Superseded by a newer factory load.") return;
+            factoryState = loaded;
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested || !IsCurrent()) { }
+        catch (Exception ex)
+        {
+            if (IsCurrent())
+                factoryState = FactoryViews.Unavailable(requestedProject, Strings.T("Factory is unavailable."), ex.Message);
+        }
+        finally
+        {
+            if (ReferenceEquals(factoryCts, cts))
+            {
+                factoryCts = null;
+                cts.Dispose();
+            }
+            if (IsCurrent()) RenderFactory();
+        }
+    }
+
+    void RenderFactory()
+    {
+        var state = factoryState;
+        if (state != null && !string.Equals(state.ProjectId, projectId ?? "", StringComparison.Ordinal)) state = null;
+        state ??= FactoryViews.Unavailable(projectId,
+            string.IsNullOrWhiteSpace(projectId) ? Strings.T("Select an existing project.") : Strings.T("Factory is unavailable."));
+        var signature = JsonSerializer.Serialize(new
+        {
+            viewMode, Strings.CurrentLanguage, projectId, state, factoryShowExplainer, Connected = api != null
+        });
+        if (factoryRenderSig == signature) return;
+        factoryRenderSig = signature;
+        factoryContent.Children.Clear();
+        var heading = Line(Strings.T("Factory"), Palette.Text, 22);
+        AutomationProperties.SetAutomationId(heading, "FactoryHeading");
+        AutomationProperties.SetHeadingLevel(heading, 2);
+        var refresh = Look.Button(Strings.T("Check again"), "refresh", Look.Kind.Small);
+        AutomationProperties.SetAutomationId(refresh, "FactoryRefresh");
+        AutomationProperties.SetName(refresh, Strings.T("Check again"));
+        refresh.IsEnabled = api != null && !string.IsNullOrWhiteSpace(projectId);
+        refresh.Click += (_, _) => _ = LoadFactoryAsync();
+        factoryContent.Children.Add(new WrapPanel { ItemSpacing = 12, LineSpacing = 6, Children = { heading, refresh } });
+        Control status;
+        string stateId;
+        switch (state.Status)
+        {
+            case FactoryLoadStatus.Loading:
+                stateId = "FactoryStateLoading";
+                status = Look.Card(Line(Strings.T("Loading factory\u2026"), Palette.Muted), padding: 14);
+                break;
+            case FactoryLoadStatus.Empty:
+                stateId = "FactoryStateEmpty";
+                status = FactoryPipeline(state.PipelineView ?? new PipelineProjectView(state.ProjectId, [], state.Explainer));
+                break;
+            case FactoryLoadStatus.Ready:
+                stateId = "FactoryStateReady";
+                status = state.PipelineView != null ? FactoryPipeline(state.PipelineView) : FactoryJobCards(state);
+                break;
+            default:
+                stateId = "FactoryStateUnavailable";
+                // ErrorDetail is retained as diagnostic evidence, never presented to the owner.
+                var message = string.IsNullOrWhiteSpace(projectId) || state.Message == Strings.T("Select an existing project.")
+                    ? Strings.T("Select an existing project.") : Strings.T("Factory is unavailable.");
+                status = Look.Card(Line(message, Palette.Muted), padding: 14);
+                break;
+        }
+        AutomationProperties.SetAutomationId(status, stateId);
+        AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
+        factoryContent.Children.Add(status);
+    }
+
+    Control FactoryPipeline(PipelineProjectView view) => FitFactoryContent(PipelineViews.RenderPipelinePanel(
+        view,
+        showExplainer: factoryShowExplainer,
+        onToggleExplainer: () => { factoryShowExplainer = !factoryShowExplainer; RenderFactory(); },
+        onJobAction: null,
+        onOpenDecision: _ => OpenSide("decisions")));
+
+    Control FactoryJobCards(FactoryProjectState state)
+    {
+        var cards = new StackPanel { Spacing = 12 };
+        var explainer = Look.Button(factoryShowExplainer ? Strings.T("Hide how it works") : Strings.T("How it works"), "box", Look.Kind.Small);
+        explainer.Click += (_, _) => { factoryShowExplainer = !factoryShowExplainer; RenderFactory(); };
+        cards.Children.Add(new WrapPanel { Children = { explainer } });
+        if (factoryShowExplainer)
+            cards.Children.Add(PipelineViews.RenderWorkflowExplainer(state.Explainer ?? PipelineViews.GetWorkflowExplainer(state.ProjectId)));
+        foreach (var job in state.Jobs)
+        {
+            var card = new StackPanel { Spacing = 8 };
+            card.Children.Add(Line(job.Title, Palette.Text, 15, FontWeight.SemiBold));
+            card.Children.Add(Line(job.ActiveStageLabel, Palette.Accent));
+            if (!string.IsNullOrWhiteSpace(job.ActivePlainWords)) card.Children.Add(Line(job.ActivePlainWords));
+            card.Children.Add(Line(string.Join(" · ", job.ElapsedTimeDisplay, job.TokensDisplay, job.QuotaDisplay), Palette.Muted, 12));
+            if (!string.IsNullOrWhiteSpace(job.ScheduleReason)) card.Children.Add(Line(job.ScheduleReason, Palette.Muted));
+            if (job.NeedsYourDecision)
+            {
+                var decision = Look.Button(job.DecisionLabel ?? Strings.T("Open decision"), "alert", Look.Kind.Small);
+                decision.Click += (_, _) => OpenSide("decisions");
+                card.Children.Add(new WrapPanel { Children = { decision } });
+            }
+            cards.Children.Add(Look.Card(card, padding: 14));
+        }
+        return FitFactoryContent(cards);
+    }
+
+    // Fit the existing pipeline controls to the conversation column, including with a side panel open.
+    static Control FitFactoryContent(Control control)
+    {
+        if (control is TextBlock text) text.TextWrapping = TextWrapping.Wrap;
+        if (control is ScrollViewer scroll) scroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+        if (control is StackPanel { Orientation: Orientation.Horizontal } row)
+        {
+            var children = row.Children.ToArray();
+            row.Children.Clear();
+            var wrapped = new WrapPanel
+            {
+                ItemSpacing = row.Spacing,
+                LineSpacing = 4,
+                Margin = row.Margin,
+                VerticalAlignment = row.VerticalAlignment
+            };
+            foreach (var child in children) wrapped.Children.Add(FitFactoryContent(child));
+            return wrapped;
+        }
+        if (control is Panel panel)
+        {
+            for (var i = 0; i < panel.Children.Count; i++)
+            {
+                var child = panel.Children[i];
+                var fitted = FitFactoryContent(child);
+                if (!ReferenceEquals(child, fitted)) panel.Children[i] = fitted;
+            }
+        }
+        else if (control is Decorator { Child: { } child } decorator)
+        {
+            var fitted = FitFactoryContent(child);
+            if (!ReferenceEquals(child, fitted)) decorator.Child = fitted;
+        }
+        else if (control is ContentControl { Content: Control content } owner)
+        {
+            var fitted = FitFactoryContent(content);
+            if (!ReferenceEquals(content, fitted)) owner.Content = fitted;
+        }
+        return control;
+    }
+}

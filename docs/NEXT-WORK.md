@@ -1,9 +1,11 @@
 # The whole plan, in order
 
 > **In short, for the owner.** Planwharf is now one native app with its engine in C#. Job **80**
-> (Chat mode: you talk only with the lead) is in progress: **80a, 80b and 80c are done** (#353,
-> #402, #403; #410, #412; #425 (`fa42f37`)), and the next step is **80d** (Talk/Factory navigation and
-> explicit start), followed by job 82 and then jobs 83 to 96. Every job is in one line in
+> (Chat mode: you talk only with the lead) is nearly done: **80a, 80b and 80c are done** (#353,
+> #402, #403; #410, #412; #425 (`fa42f37`)), **80d parts 1 and 2 are merged** (#431, #434; #433 added
+> the Overview button), and 80d part 3 (the Talk · Factory switch and a minimal Factory page) is built
+> on `planwharf/build-job-80d-part-3-from-refreshed-orig`, waiting for review and merge. Next is
+> job 82, then jobs 83 to 96. Every job is in one line in
 > the table [The jobs at a glance](#the-jobs-at-a-glance), with what it does and its status.
 
 The owner only says: **"Read docs/NEXT-WORK.md and continue."** This file holds the whole plan:
@@ -58,11 +60,11 @@ jobs itself, one at a time, in the order below; each one is reviewed before it i
 Jobs are numbered in order; the porting jobs 01 to 04 come first. Each entry says its number, its
 status, what it does, and in brackets its phase and branch.
 
-### Where we are (29 December 2026)
+### Where we are (30 December 2026)
 
-- **Done:** jobs 01 to 60, 72, 74 (with 74a to 74d), 75 (with 75a and 75b; 75b part 3 is #311), 76, 77, 77a, 77c and 77d (#319), 78a (#324), 77b (#326), 78b (#327), 78c (#331), 78d (#339; with it job 78 is done), 79 (#341), 80a (#353 original implementation, #402 chat corrections and tests, #403 independent verification reports), 80b (#410, #412), 80c (#425, merge `fa42f37`), and 81 (#371 to #373 and #375).
-- **In progress:** job 80, split into 80a–80d. 80a is done and independently verified (unqualified pass on the isolated `f83b72e` six-file overlay in [the Part 2 gate](engineering/job80a-main-delta-gate.md) and [the final verifier](engineering/job80a-configured-verifier.md), with #353, #402 and #403 merged into `main`); 80b is done (#410, #412), 80c is done (#425, merge `fa42f37`), and 80d remains to do. The branch `planwharf/prepare-job-80-s-specification-from-the-part-2` at `8a84fa6` is preserved untouched.
-- **Next, in this order:** 80d (Talk/Factory navigation and explicit start), then 82 (the factory view) to 96. Job 87 (macOS) is dropped: the owner decided on 21 December 2026 that there is no macOS version. Job 81 was moved up on 20 December 2026; the jobs after it moved down by one. The chat sheet `80-look-chat.md` now uses job 82; only the historical `80a-validation.md` still calls the factory view job 81. Job 79 (logs you can copy) was moved up on 16 December 2026, at the owner's request; the jobs after it moved down by one.
+- **Done:** jobs 01 to 60, 72, 74 (with 74a to 74d), 75 (with 75a and 75b; 75b part 3 is #311), 76, 77, 77a, 77c and 77d (#319), 78a (#324), 77b (#326), 78b (#327), 78c (#331), 78d (#339; with it job 78 is done), 79 (#341), 80a (#353 original implementation, #402 chat corrections and tests, #403 independent verification reports), 80b (#410, #412), 80c (#425, merge `fa42f37`), 80d parts 1 and 2 (#431 `382a5cd`, #434 `5e04880`), the Overview button (#433 `8be9a54`), and 81 (#371 to #373 and #375).
+- **In progress:** job 80, split into 80a–80d. 80a is done and independently verified (unqualified pass on the isolated `f83b72e` six-file overlay in [the Part 2 gate](engineering/job80a-main-delta-gate.md) and [the final verifier](engineering/job80a-configured-verifier.md), with #353, #402 and #403 merged into `main`); 80b is done (#410, #412), 80c is done (#425, merge `fa42f37`); 80d parts 1 and 2 are merged (#431 `382a5cd`, #434 `5e04880`), and 80d part 3 (top Talk · Factory switch, minimal Factory destination, headless EN/IT tests) is built on `planwharf/build-job-80d-part-3-from-refreshed-orig` and awaits its pull request and merge. The branch `planwharf/prepare-job-80-s-specification-from-the-part-2` at `8a84fa6` is preserved untouched.
+- **Next, in this order:** merge 80d part 3, then 82 (the factory view) to 96. Job 87 (macOS) is dropped: the owner decided on 21 December 2026 that there is no macOS version. Job 81 was moved up on 20 December 2026; the jobs after it moved down by one. The chat sheet `80-look-chat.md` now uses job 82; only the historical `80a-validation.md` still calls the factory view job 81. Job 79 (logs you can copy) was moved up on 16 December 2026, at the owner's request; the jobs after it moved down by one.
 - The numbers 61 to 71 and 73 are not used any more: those jobs were renumbered 74 to 86 on 11 December.
 - Keep this box up to date with every merged job, in the same branch as the job.
 
@@ -72,9 +74,9 @@ Still to do, in this order:
 
 | # | What | Status |
 |---|---|---|
-| 80 | Chat mode: you talk only with the lead | In progress (80a–80c done; 80d to do) |
-| 80d | Talk/Factory navigation and explicit start | To do (next) |
-| 82 | The factory view | To do |
+| 80 | Chat mode: you talk only with the lead | In progress (80a–80c done; 80d #431, #434 merged, part 3 awaits merge) |
+| 80d | Talk/Factory navigation and explicit start | Built (#431, #434 merged; part 3 awaits merge) |
+| 82 | The factory view | To do (next) |
 | 83 | Home: one tile per project | To do |
 | 84 | The mascot, a separate desktop app | To do |
 | 85 | The whole-work summary (#282) has no length limit | To do |
@@ -188,9 +190,9 @@ The full description of each job, with its branch, is in the two lists below.
 
 ### Still to do, in this order: the details
 
-- **80 — In progress.** **Chat mode: you talk only with the lead**, section 2 of [the new look](design/new-look/NEW-LOOK.md) and [job 80 sheet](../native/porting/jobs/80-look-chat.md). Job 80 is split into four independently reviewable parts (80a, 80b and 80c are done; 80d remains below); the parent remains incomplete until 80d finishes, before job 82 (the factory view). *(New look)*
-- **80d — To do (next).** Add Talk/Factory navigation and the explicit "Put it in the factory" action with a minimal Factory destination. The assembly-line redesign stays in job 82. *(New look · part 4)*
-- **82 — To do.** **The factory view**, section 3: the assembly line Requests → Questions → Specification → Builds ⇄ Tests → reviews by risk → Approve → Pull request / You decide, jobs as chips (orange waits for you, purple in progress, green done), the grill questions on the right *(New look · branch `feat/look-factory`)*
+- **80 — In progress.** **Chat mode: you talk only with the lead**, section 2 of [the new look](design/new-look/NEW-LOOK.md) and [job 80 sheet](../native/porting/jobs/80-look-chat.md). Job 80 is split into four independently reviewable parts (80a, 80b and 80c are done; 80d is built, with part 3 awaiting merge); the parent remains incomplete until 80d part 3 merges, before job 82 (the factory view). *(New look)*
+- **80d — Built; part 3 awaits merge.** Talk/Factory navigation and the explicit "Put it in the factory" action with a minimal Factory destination. Part 1 merged as #431 (`382a5cd`: EN/IT Factory keys, project-scoped path containment, read-only `FactoryViews`/`FactoryLoader`); #433 (`8be9a54`) added the Overview / Riepilogo button; part 2 merged as #434 (`5e04880`: the guarded "Put it in the factory" / "Mettilo in fabbrica" button). Part 3 is on `planwharf/build-job-80d-part-3-from-refreshed-orig` (no pull request yet): the top "Talk · Factory" / "Parla · Fabbrica" switch, separate from the composer's Talk/Plan, and a minimal Factory page (`MainWindow.Factory.cs`) with loading, empty, ready and unavailable states and stale-load and project-switch guards, with headless EN/IT tests (`FactoryNavigationTests.cs`). The assembly-line redesign stays in job 82. *(New look · part 4)*
+- **82 — To do (next).** **The factory view**, section 3: the assembly line Requests → Questions → Specification → Builds ⇄ Tests → reviews by risk → Approve → Pull request / You decide, jobs as chips (orange waits for you, purple in progress, green done), the grill questions on the right *(New look · branch `feat/look-factory`)*
 - **83 — To do.** **Home**, section 4: a tile per project, the one waiting for the owner first with an orange border, "New project" last, the companies' quotas at the bottom *(New look · branch `feat/look-home`)*
 - **84 — To do.** **The mascot, a separate desktop app**, section 5. Write the sheet first (`native/porting/jobs/84-mascot.md`): the app (Avalonia, transparent always-on-top window, tray), the event folder or port every source writes to, the `planwharf-pet` command, the "Connect" button that writes Claude Code hooks and Codex `notify` after asking, the states and their priority, the walk, the character folders, the build in the release. Sheet only; the owner has it reviewed *(New look · branch `feat/mascot-sheet`)*
 - **85 — To do.** The whole-work summary (#282) has no length limit: cut it at about 600 characters, at the end of a sentence *(Fixes · branch `fix/summary-length`)*
