@@ -151,18 +151,30 @@ public sealed partial class MainWindow
         return best;
     }
 
+    // The footer and the goal sidebar must offer the same start, and a stale click must not
+    // bypass the checks shown in the footer. The actual confirmation and provider consent stay
+    // in the start action below.
+    (bool Available, bool Checking, IReadOnlyList<string> Missing) StartEligibility(ProjectView view)
+    {
+        if (view.Action != CrewAction.LetTheCrewDoIt) return (false, false, []);
+        var goalReady = TeamViews.GoalReady(RowOf(view.Id), view.NextGoal, AskAt(view.Id), view.Work?.StartedAt);
+        var missing = TeamRead ? TeamViews.Missing(snapshot!, view.Id, goalReady) : [];
+        var checking = Flag(snapshot?["modelsChecking"]);
+        return (TeamRead && !checking && missing.Count == 0
+            && !savingChatPolicy.Contains(view.Id) && !startsAwaitingRead.ContainsKey(view.Id), checking, missing);
+    }
+
+    ProjectView? displayedFooterProject;
+
     void RenderFooter(ProjectView? view)
     {
         timedRow.Children.Clear();
         timedRow.IsVisible = false;
         // The owner talks only with the lead in every work state.
         input.Watermark = Strings.T("Write to the lead\u2026");
+        displayedFooterProject = view;
         if (view == null) return;
-        var row = RowOf(view.Id);
-        var goalReady = TeamViews.GoalReady(row, view.NextGoal, AskAt(view.Id), view.Work?.StartedAt);
-        var missing = TeamRead && view.Action == CrewAction.LetTheCrewDoIt ? TeamViews.Missing(snapshot!, view.Id, goalReady) : [];
-        // Right after start Planwharf shows saved data while it checks the AI tools again.
-        var checking = view.Action == CrewAction.LetTheCrewDoIt && Flag(snapshot?["modelsChecking"]);
+        var (canStart, checking, missing) = StartEligibility(view);
         var stopping = view.Action is CrewAction.StopTheCrew or CrewAction.StopWork;
         chatModes.IsVisible = true;
         chatModes.Show(view.ChatMode);
@@ -170,7 +182,7 @@ public sealed partial class MainWindow
         actionButton.Content = Look.Label(view.ActionText, stopping ? "stop" : view.Action switch { CrewAction.Approve => "check", CrewAction.Resume => "play", _ => "rocket" });
         Look.Paint(actionButton, stopping ? Look.Kind.Danger : Look.Kind.Primary);
         // Whether the crew can start depends on this project's team: wait until it is read.
-        actionButton.IsEnabled = !busy && missing.Count == 0 && !checking && (TeamRead || stopping);
+        actionButton.IsEnabled = !busy && (view.Action == CrewAction.LetTheCrewDoIt ? canStart : TeamRead || stopping);
         dropButton.IsVisible = view.Action == CrewAction.Resume;
         dropButton.IsEnabled = !busy;
         send.IsEnabled = !busy && Pending == null;
@@ -241,7 +253,7 @@ public sealed partial class MainWindow
 
     // "Always approve" is off until the user says yes: the question comes before the work, never halfway.
     // The OK is saved per AI tool; false means the user said no and nothing starts.
-    async Task<bool> EnsureOkAsync(bool forLead = false)
+    async Task<bool> EnsureOkAsync(bool forLead = false, Func<bool>? stillEligible = null)
     {
         if (api == null || snapshot == null) return false;
         var tools = TeamViews.ToolsNeedingOk(TeamViews.Team(snapshot), forLead);
@@ -252,8 +264,12 @@ public sealed partial class MainWindow
             hint.Text = Strings.T("Nothing started."); hint.Foreground = Palette.Warn;
             return false;
         }
-        foreach (var tool in tools) await api.SetWorksUnaskedAsync(tool.Id, true);
-        await RefreshAsync(readOnly: false);
+        foreach (var tool in tools)
+        {
+            if (stillEligible?.Invoke() == false) return false;
+            await api.SetWorksUnaskedAsync(tool.Id, true);
+        }
+        await RefreshAsync(readOnly: false, queueAfterCurrent: stillEligible != null);
         return true;
     }
 
