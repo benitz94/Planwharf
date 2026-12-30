@@ -182,6 +182,7 @@ public sealed partial class Orchestrator
         var nowMs = AutonomyParseTimeMs(_now());
         await GoalSplitRunOwnTestsAsync(projectId, cancellationToken).ConfigureAwait(false);
         GoalSplitTrackBuilt(projectId);
+        if (await GoalSplitFixAsync(projectId, cancellationToken).ConfigureAwait(false)) return;
         if (GoalSplitRecord(projectId) is { } transition && !Truthy(transition["chainPaused"])
             && (Text(transition["stage"]) == "merged" || (int?)transition["partNumber"] >= 2
                 && (Text(transition["stage"]) is "preparing" or "prepared" or "tasked"

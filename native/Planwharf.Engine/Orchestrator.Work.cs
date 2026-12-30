@@ -276,9 +276,7 @@ public sealed partial class Orchestrator
                 await GoalSplitContinueProjectAsync(projectId, cancellationToken).ConfigureAwait(false);
                 return new(true, Snapshot: await SnapshotAsync(projectId, cancellationToken).ConfigureAwait(false));
             }
-            if (_options.WorkPlan is { } workPlan && ProjectWorkspace.LinkedWorkspace(item.Folder) is { } workFolder
-                && workPlan.ReturnToWork(workFolder) is { Length: > 0 } moved)
-                Note(projectId, Strings.Format("The folder was on the branch {0}. Planwharf went back to {1}, where this work is.", moved, workPlan.CurrentBranch(workFolder)));
+            WorkReturnToBranch(projectId, item.Folder);
             var result = Bridge.Resume(CoreItemJson(item), CoreTaskJson(job), request ?? new JsonObject());
             if (result["ok"]?.GetValue<bool>() != true)
                 return new(false, Text(result["reason"]), Details: result);
@@ -290,6 +288,13 @@ public sealed partial class Orchestrator
         catch (Exception error) when (error is InvalidOperationException or ArgumentException or IOException)
         { return new(false, error.Message); }
     }, cancellationToken);
+
+    void WorkReturnToBranch(string projectId, string? folder)
+    {
+        if (_options.WorkPlan is { } workPlan && ProjectWorkspace.LinkedWorkspace(folder) is { } workFolder
+            && workPlan.ReturnToWork(workFolder) is { Length: > 0 } moved)
+            Note(projectId, Strings.Format("The folder was on the branch {0}. Planwharf went back to {1}, where this work is.", moved, workPlan.CurrentBranch(workFolder)));
+    }
 
     // Work the crew started ("Let the crew do it") goes on with the crew after Resume: when a step then stops
     // part way, the lead names the rest and the crew continues, as before the stop. Without it, a resumed

@@ -701,6 +701,43 @@ public sealed partial class Orchestrator
             GoalSplitTrackBuilt(projectId);
     }
 
+    IReadOnlyList<JsonObject> GoalSplitStepsToFix(string projectId, JsonObject record, JsonObject mega)
+        => Truthy(record["chainPaused"]) || Text(Store["mode"]) != "auto" || !AutonomyActive(projectId)
+            || Truthy(Store["autonomy"]?[projectId]?["stopReason"]) ? [] : Bridge.StepsToFix(mega);
+
+    // The last check of a part found eight wrong texts and changed nothing, and the whole chain stopped for the owner
+    // (30 December 2026). A part goes back to the step that found the mistake, at most twice; then it stops as before.
+    async Task<bool> GoalSplitFixAsync(string projectId, CancellationToken cancellationToken)
+    {
+        if (GoalSplitRecord(projectId) is not { } record || Text(record["stage"]) != "proposed") return false;
+        var megaId = Text(record["replacementMegaTaskId"]);
+        var mega = (Store["execution"]?["megaTasks"] as JsonArray ?? []).OfType<JsonObject>()
+            .FirstOrDefault(candidate => Text(candidate["id"]) == megaId && Text(candidate["projectId"]) == projectId);
+        var checkpoint = Text(mega?["currentCheckpointId"]);
+        if (mega is null || Text(mega["status"]) is not ("FAILED" or "PAUSED") || checkpoint.Length == 0
+            || Text(EntryRow(projectId)["checkpoint"]?["reason"]) is not ("worker failure" or "blocked worker")) return false;
+        var steps = GoalSplitStepsToFix(projectId, record, mega);
+        if (steps.Count == 0) return false;
+        // The crew looks at the folder as it is now, so files changed since the stop are no reason to ask. Another branch is.
+        var folder = Text(record["folder"]);
+        WorkReturnToBranch(projectId, folder);
+        var here = GoalSplitPlanFile().CurrentBranch(folder);
+        var round = Bridge.PrepareFix(mega, steps);
+        var resumed = here.Length > 0 && here != Text(record["branch"])
+            ? new OrchestratorWorkResult(false, Strings.Format("the folder is on the branch {0}, not on {1}", here, Text(record["branch"])))
+            : await ResumeAsync(projectId, new JsonObject { ["megaTaskId"] = megaId, ["checkpointId"] = checkpoint, ["confirmChanges"] = true }, cancellationToken).ConfigureAwait(false);
+        if (resumed.Ok)
+        {
+            Note(projectId, Strings.Format("A step found mistakes in this part. The crew corrects them (try {0} of {1}).", round, ExecutionBridge.MaxFixRounds));
+            Persist();
+            return true;
+        }
+        mega["fixRounds"] = ExecutionBridge.MaxFixRounds;
+        Note(projectId, Strings.Format("The part could not go back to the crew for its corrections: {0}", resumed.Reason ?? ""));
+        GoalSplitTrackBuilt(projectId);
+        return true;
+    }
+
     internal bool GoalSplitTrackBuilt(string projectId)
     {
         if (GoalSplitRecord(projectId) is not { } record || Text(record["stage"]) != "proposed") return false;
@@ -714,6 +751,8 @@ public sealed partial class Orchestrator
         {
             // One pause per failure: after Resume or Let the crew do it the owner's choice stands until the part runs again.
             if (Text(record["failedMegaTaskId"]) == megaId) return false;
+            // The crew corrects its own mistakes first; the next step of the autonomy sends the part back.
+            if (GoalSplitStepsToFix(projectId, record, mega).Count > 0) return false;
             record["failedMegaTaskId"] = megaId;
             GoalSplitPause(projectId, "PART_FAILED", "The split part failed or is blocked. Review it before continuing.");
             if (Store["autonomy"]?[projectId] is JsonObject settings && Truthy(settings["enabled"])

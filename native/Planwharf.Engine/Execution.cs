@@ -1561,10 +1561,46 @@ public sealed partial class ExecutionBridge
         return Options.RowFor(Execution.Text(mega["projectId"]), Execution.Text(mega["id"]));
     }
 
+    public const int MaxFixRounds = 2;
+
+    /// <summary>The stopped steps of this work that their own worker reported as not right, when the crew can still correct
+    /// them: none when a step was stopped, crashed or never ran, when the owner is needed, or when the rounds are used up.</summary>
+    public IReadOnlyList<JsonObject> StepsToFix(JsonObject mega)
+    {
+        if (Number(mega["fixRounds"]) >= MaxFixRounds) return [];
+        var stopped = SubTasks(mega).Where(sub => Execution.Text(sub["status"]) is "FAILED" or "BLOCKED").ToList();
+        var results = stopped.Select(ResultOf).OfType<JsonObject>().ToList();
+        return results.Count < stopped.Count || stopped.Any(sub => StepRole(sub) is not ("Build" or "Verify"))
+            || results.Any(result => Execution.Text(result["evidenceKind"]) == "TECHNICAL") || OwnerNeeds.In(results).Count > 0 ? [] : stopped;
+    }
+
+    JsonObject? ResultOf(JsonObject sub) => Execution.Truthy(sub["resultId"])
+        ? Data.Results.OfType<JsonObject>().LastOrDefault(result => JsonNode.DeepEquals(result["resultId"], sub["resultId"])) : null;
+
+    /// <summary>Gives each step to correct its own report, for the Resume that follows. The second time another model takes it.</summary>
+    public int PrepareFix(JsonObject mega, IReadOnlyList<JsonObject> steps)
+    {
+        var round = (int)Number(mega["fixRounds"]) + 1;
+        mega["fixRounds"] = round;
+        foreach (var sub in steps)
+        {
+            var result = ResultOf(sub); var from = Execution.Text(sub["assignedModelId"]);
+            var found = (result?["blockers"] as JsonArray ?? []).Select(Execution.Text).Prepend(Execution.Text(result?["summary"])).Where(text => text.Length > 0).Distinct();
+            sub["takeover"] = new JsonObject { ["fix"] = true, ["fromModelId"] = from, ["at"] = Options.Now(),
+                ["filesChanged"] = result?["filesChanged"]?.DeepClone() ?? new JsonArray(), ["tests"] = result?["tests"]?.DeepClone() ?? new JsonArray(),
+                ["summary"] = string.Join("\n", found) };
+            if (round > 1 && sub["goldModel"] is null && Options.Replacement?.Invoke(sub, [from]) is { } next) SwitchModel(sub, next, from);
+        }
+        Options.Persist();
+        return round;
+    }
+
     static string TakeoverText(JsonObject sub)
     {
         if (sub["takeover"] is not JsonObject note) return "";
-        var lines = new List<string> { $"HANDOFF: you take over this step from {Execution.Text(note["fromModelId"])}, which was stopped before finishing.",
+        var lines = Execution.Truthy(note["fix"]) ? new List<string> { "FIX: this step ran before and stopped because the work is not right yet. Its report is below.",
+            "Correct now what it found, also where an earlier step of this work wrote it. Keep what works and do not start over. Then run the checks that failed again. Reporting the same problem without correcting it is not enough." }
+            : new List<string> { $"HANDOFF: you take over this step from {Execution.Text(note["fromModelId"])}, which was stopped before finishing.",
             "Continue from the current state of the project folder. Do not start over: first look at what is already there (git status and the files below), keep what works, then finish the step." };
         if (note["filesChanged"] is JsonArray { Count: > 0 } files) lines.Add("Files it changed: " + string.Join(", ", files.Select(Execution.Text)));
         if (note["tests"] is JsonArray { Count: > 0 } tests) lines.Add("Tests it reported: " + string.Join("; ", tests.Select(test => test is JsonObject obj ?

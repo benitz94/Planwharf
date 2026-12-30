@@ -2047,14 +2047,31 @@ public sealed class OrchestratorGoalSplittingTests
     }
 
     [Fact]
-    public async Task Failed_part_under_autonomy_stops_once_with_goal_part_failed()
+    public async Task A_failed_part_goes_back_to_be_corrected_twice_and_then_stops_once()
     {
         using var f = new Fixture(canSplit: true);
         await SplitByApprovalAsync(f);
         var settings = await f.EnableAutonomyAsync();
-        f.Complete(f.Spawned[0], "FAILED");
+        var mega = Text(f.Split()?["replacementMegaTaskId"]);
+        for (var round = 1; round <= 2; round++)
+        {
+            f.Complete(f.Spawned[^1], "FAILED");
+            await f.Root.TickAsync("a");
+            await f.Root.GoalSplitTickAsync();
+            await f.Root.AutonomyTickAsync();
+            Assert.Equal(round + 1, f.Spawned.Count);
+            Assert.Equal(mega, Text(f.Spawned[^1]["megaTaskId"]));
+            Assert.Equal(Text(f.Spawned[0]["subTaskId"]), Text(f.Spawned[^1]["subTaskId"]));
+            Assert.Contains("Correct now what it found", f.Spawned[^1].ToJsonString());
+            Assert.Contains("Fixture worker finished.", f.Spawned[^1].ToJsonString());
+            Assert.Equal("", Text(settings["stopReason"]));
+            Assert.Equal(1, f.Notes($"A step found mistakes in this part. The crew corrects them (try {round} of 2)"));
+            Assert.Equal(0, f.Notes("The split part failed or is blocked"));
+        }
+        f.Complete(f.Spawned[^1], "FAILED");
         await f.Root.TickAsync("a");
         await f.Root.AutonomyTickAsync();
+        Assert.Equal(3, f.Spawned.Count);
         await f.Root.AutonomyTickAsync();
         Assert.Equal("GOAL_PART_FAILED", Text(settings["stopReason"]));
         Assert.Equal("PART_FAILED", Text(f.Split()?["pauseReason"]));
@@ -2112,6 +2129,43 @@ public sealed class OrchestratorGoalSplittingTests
         Assert.Equal(1, f.Notes("Part 1 of 2 was merged"));
     }
 
+    [Fact]
+    public async Task A_failed_part_is_not_corrected_on_another_branch_nor_when_the_owner_is_needed()
+    {
+        foreach (var needsOwner in new[] { false, true })
+        {
+            using var f = new Fixture(canSplit: true);
+            await SplitByApprovalAsync(f);
+            var settings = await f.EnableAutonomyAsync();
+            f.Complete(f.Spawned[0], "FAILED");
+            await f.Root.TickAsync("a");
+            if (needsOwner) f.Root.Store["execution"]!["results"]![0]!["blockers"] = new JsonArray("Needs the owner: a key");
+            else { f.Git.Current = "something-else"; f.Git.Dirty = " M notes.txt"; } // unsaved files keep the folder there
+            await f.Root.AutonomyTickAsync();
+            Assert.Single(f.Spawned);
+            Assert.Equal("GOAL_PART_FAILED", Text(settings["stopReason"]));
+            Assert.Equal(needsOwner ? 0 : 1, f.Notes("The part could not go back to the crew for its corrections"));
+        }
+    }
+
+    // The part the owner's update finds already stopped: Let the crew do it sends it back too, and it can be built.
+    [Fact]
+    public async Task A_part_that_stopped_before_is_corrected_after_let_the_crew_do_it()
+    {
+        using var f = new Fixture(canSplit: true);
+        await SplitByApprovalAsync(f);
+        f.Complete(f.Spawned[0], "FAILED");
+        await f.Root.TickAsync("a");
+        await f.Root.GoalSplitTickAsync();
+        Assert.Equal("PART_FAILED", Text(f.Split()?["pauseReason"]));
+        Assert.Single(f.Spawned);
+        await f.EnableAutonomyAsync();
+        await f.Root.AutonomyTickAsync();
+        Assert.Equal(2, f.Spawned.Count);
+        await BuildPartAsync(f);
+        Assert.Single(f.Prepared);
+    }
+
     // Let the crew do it after a failed part clears the pause; the same failure does not pause it again.
     [Fact]
     public async Task Let_the_crew_do_it_after_a_failed_part_clears_the_pause_without_repausing()
@@ -2120,9 +2174,12 @@ public sealed class OrchestratorGoalSplittingTests
         await SplitByApprovalAsync(f);
         var settings = await f.EnableAutonomyAsync();
         var mega = Text(f.Split()?["replacementMegaTaskId"]);
-        f.Complete(f.Spawned[0], "FAILED");
-        await f.Root.TickAsync("a");
-        await f.Root.AutonomyTickAsync();
+        for (var i = 0; i < 3; i++)
+        {
+            f.Complete(f.Spawned[^1], "FAILED");
+            await f.Root.TickAsync("a");
+            await f.Root.AutonomyTickAsync();
+        }
         Assert.True((bool)f.Split()!["chainPaused"]!);
         settings = await f.EnableAutonomyAsync();
         await f.Root.TickAsync("a");
