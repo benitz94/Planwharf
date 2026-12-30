@@ -674,6 +674,25 @@ public class PlanFileTests
         Assert.Equal("Implement job 26 C# gate", PlanFile.PullRequestTitle("Implement job 26 on `feat/gate` from refreshed `origin/main`", ["Implement job 26 C# gate"]));
     }
 
+    // Owner, 30 December 2026: the title of a pull request ended with "né force pus" and its reports stopped half way.
+    [Fact]
+    public void Pull_request_texts_never_end_inside_a_word()
+    {
+        Assert.Equal("Completare il passo 3, parte 7, punto 1 di docs/roadmap.md", PlanFile.PullRequestTitle(
+            "Completare il passo 3, parte 7, punto 1 di `docs/roadmap.md` su un nuovo branch da `main` (`7bd2c2c`, senza merge né force push): con la GPU libera eseguire `exp/smoke_train.py`"));
+        Assert.Equal("Fix the login page", PlanFile.ShortTitle("Fix the login page. " + new string('x', 200)));
+        Assert.Equal("Fix the login page for everyone", PlanFile.ShortTitle("Fix the login page for everyone (phones too, " + new string('x', 200)));
+        var words = PlanFile.ShortTitle(string.Join(" ", Enumerable.Repeat("fourteen", 40)));
+        Assert.True(words.Length <= 100);
+        Assert.EndsWith(" fourteen…", words);
+        Assert.Equal(100, PlanFile.ShortTitle(new string('x', 300)).Length);
+        var report = string.Join(" ", Enumerable.Repeat("The peak was 11.265114 s here.", 20));
+        Assert.Equal(report, PlanFile.WholeSentences(report));
+        Assert.Equal("One thing. Two things.", PlanFile.WholeSentences("One thing. Two\nthings. And then a third", 30));
+        Assert.Contains("(Implement the whole job in the project folder, with automated tests)", PlanFile.CrewSection(new PlanFile.CrewRow(
+            SubTasks: [new("s", "Implement the whole job in the project folder, with automated tests. Run the tests and correct them.", "luna")])));
+    }
+
     [Fact]
     public void Finish_archives_done_plan_and_reports_push_truthfully()
     {

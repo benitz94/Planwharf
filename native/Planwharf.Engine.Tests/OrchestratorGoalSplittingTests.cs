@@ -2046,6 +2046,41 @@ public sealed class OrchestratorGoalSplittingTests
         Assert.Equal("RUNNING", f.Status(Text(f.Split()?["replacementMegaTaskId"])));
     }
 
+    // Owner, 30 December 2026: every turn put the same checks together again and wrote the same 9 MB several times.
+    [Fact]
+    public async Task A_turn_where_nothing_changed_writes_nothing_and_a_changed_check_is_still_seen()
+    {
+        using var f = new Fixture(canSplit: true);
+        await SplitByApprovalAsync(f);
+        f.Complete(f.Spawned[0], "COMPLETE", CheckTestsArray("dotnet test", "PASSED", "ok"), ObservedCommandLog("dotnet test", 0));
+        for (var i = 0; i < 3; i++) await f.Root.TickAsync("a");
+        var file = f.Root.State.StateFile!;
+        var old = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        f.Root.Persist();
+        var before = File.ReadAllText(file);
+        File.SetLastWriteTimeUtc(file, old);
+        f.Root.Persist();
+        Assert.NotEqual(old, File.GetLastWriteTimeUtc(file)); // something else touched it: written
+        var written = File.GetLastWriteTimeUtc(file);
+        await Task.Delay(20);
+        f.Root.Persist();
+        Assert.Equal(written, File.GetLastWriteTimeUtc(file));
+        Assert.Equal(before, File.ReadAllText(file));
+        f.Root.Store["mode"] = "auto";
+        f.Root.Persist();
+        Assert.NotEqual(before, File.ReadAllText(file));
+
+        var mega = f.Root.Store["execution"]!["megaTasks"]!.AsArray().OfType<JsonObject>().Last();
+        var result = f.Root.Store["execution"]!["results"]!.AsArray().OfType<JsonObject>().Last();
+        for (var i = 0; i < 3; i++) f.Root.Bridge.Paint(mega);
+        Assert.NotEqual("failed", Text(mega["checkOutcomes"]?["outcome"]));
+        result["checkOutcomes"]!["entries"]!.AsArray().Add((JsonNode)new JsonObject { ["command"] = "npm test", ["outcome"] = "failed",
+            ["provenance"] = "observed", ["exitCode"] = 1, ["required"] = true, ["runtime"] = true, ["attemptId"] = result["attemptId"]!.DeepClone() });
+        f.Root.Bridge.Paint(mega);
+        Assert.Equal("failed", Text(mega["checkOutcomes"]?["outcome"]));
+    }
+
     [Fact]
     public async Task A_failed_part_goes_back_to_be_corrected_twice_and_then_stops_once()
     {

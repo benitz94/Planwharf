@@ -514,7 +514,7 @@ public sealed class EngineRoutesRepositoryTests
             Assert.Equal("Add custom base support", created[created.IndexOf("--title") + 1]);
             var prBody = created[created.IndexOf("--body") + 1];
             Assert.Contains("## Goal\n\nImplement job 42 on `feat/topic` from `origin/main`", prBody, StringComparison.Ordinal);
-            Assert.Contains("## What was done\n\n- Built the feature", prBody, StringComparison.Ordinal);
+            Assert.Contains("## What was done\n\n- Built the feature Second line", prBody, StringComparison.Ordinal);
             Assert.DoesNotContain("Switched model", prBody, StringComparison.Ordinal);
             Assert.Contains("## Crew", prBody, StringComparison.Ordinal);
             Assert.Contains("- Lead: Fixture", prBody, StringComparison.Ordinal);

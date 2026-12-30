@@ -239,12 +239,12 @@ public static partial class EngineRoutes
             var steps = (row?.SubTasks ?? []).Select(sub => sub.Title).ToList();
             var title = (said.Length > 0 ? said : PlanFile.PullRequestTitle(goal, steps));
             if (title.Length == 0) title = branch;
-            if (title.Length > 120) title = title[..120];
+            title = PlanFile.ShortTitle(title);
             var done = new List<string>();
             foreach (var result in row?.Results ?? [])
             {
                 if (result.Summary.Length == 0 || JsTruthy(result.Raw?["modelChange"])) continue;
-                done.Add("- " + FirstLine(result.Summary, 300));
+                done.Add("- " + PlanFile.WholeSentences(result.Summary));
             }
             var crew = PlanFile.CrewSection(CrewFrom(row), CrewModels(state));
             var parts = new List<string>();

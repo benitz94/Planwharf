@@ -438,6 +438,40 @@ public sealed class LogsReaderTests : IDisposable
         Assert.DoesNotContain("topsecret999", ask.Message);
     }
 
+    // Owner's attempt-547, 30 December 2026: "cat converter-process.json" lost its first line, four times.
+    [Fact]
+    public void Json_printed_by_a_command_is_shown_line_by_line()
+    {
+        string[] printed = ["{", "  \"pid\": 7,", "  \"parts\": [", "[", "  ]", "}", "{\"exit\":0}", "[1, 2]"];
+        const string cut = "{\"type\":\"item.comp";
+        const string message = "{\"type\":\"error\",\"message\":\"Reconnecting... 1/5\"}";
+        var log = Path.Combine(_attemptsDir, "logs", "attempt-json.log");
+        string[] lines = [.. printed, cut, message];
+        File.WriteAllText(log, string.Join("\n", lines) + "\n", Utf8);
+        File.WriteAllText(LogsReader.ReceiptPathForLog(log), string.Join("\n", lines.Select((line, i) => new JsonObject
+        {
+            ["seq"] = i + 1, ["receivedAt"] = $"2026-12-16T18:39:{i:00}.000Z", ["stream"] = i < printed.Length ? "stderr" : "stdout",
+            ["lineHash"] = LogsReader.ComputeLineHash(line)
+        }.ToJsonString())) + "\n", Utf8);
+        var store = new JsonObject
+        {
+            ["execution"] = new JsonObject
+            {
+                ["megaTasks"] = new JsonArray(new JsonObject { ["id"] = "MT-1", ["projectId"] = "alpha" }),
+                ["subTasks"] = new JsonArray(new JsonObject { ["id"] = "MT-1-ST-01", ["megaTaskId"] = "MT-1", ["attemptIds"] = new JsonArray("attempt-json") })
+            },
+            ["projects"] = new JsonObject { ["alpha"] = new JsonObject { ["dispatch"] = new JsonArray(new JsonObject
+                { ["attemptId"] = "attempt-json", ["megaTaskId"] = "MT-1", ["subTaskId"] = "MT-1-ST-01", ["logPath"] = log }) } }
+        };
+
+        var result = LogsReader.Read(new LogsQuery("alpha", 30, LogSourceKind.Worker, BaseNowUtc),
+            new LogsSourceContext(_dataDir, _attemptsDir, CreatePlan(), store));
+
+        Assert.Equal([.. printed.Select(line => "[stderr] " + line), cut, "Reconnecting... 1/5"],
+            result.Entries.Where(e => e.Id.StartsWith("wrk-stream-", StringComparison.Ordinal)).OrderBy(e => e.TimestampUtc).Select(e => e.Message));
+        Assert.Equal(1, result.MalformedCount);
+    }
+
     [Fact]
     public void Rejects_traversal_and_handles_missing_oversized_tailed_and_cancelled_reads()
     {

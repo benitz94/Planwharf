@@ -1416,38 +1416,16 @@ public static partial class LogsReader
         }
 
         var trimmed = rawLine.TrimStart();
-        var looksJson = trimmed.StartsWith('{') || trimmed.StartsWith('[');
+        var said = receipt?.Stream == "stderr";
         var obj = TryParseJsonObject(rawLine);
+        // JSON that a command printed is no message of the worker program: its first line "{" was replaced by a warning, and
+        // a whole object on one line was left out (owner's attempt-547, 30 December 2026). It is shown as it was written.
+        if (said && obj is not null && !new[] { "type", "event", "step_update", "content_block", "error" }.Any(obj.ContainsKey)) obj = null;
         if (obj is null)
         {
             var (tsUtc, tsRaw, tsProv) = ResolveTime(null, receipt);
-            if (looksJson)
-            {
-                malformedCount++;
-                return new LogEntry(
-                    Id: $"wrk-stream-{meta.AttemptId}-{lineNumber}",
-                    Source: LogSourceKind.Worker,
-                    Scope: "project",
-                    ProjectId: projectId,
-                    JobId: meta.JobId,
-                    MegaTaskId: meta.MegaTaskId,
-                    SubTaskId: meta.SubTaskId,
-                    AttemptId: meta.AttemptId,
-                    Actor: actor,
-                    Provider: meta.Provider,
-                    Model: meta.Model,
-                    TimestampUtc: tsUtc,
-                    TimestampRaw: tsRaw,
-                    TimestampProvenance: tsProv,
-                    Message: "Malformed structured worker stream record.",
-                    Command: null,
-                    CommandExitCode: null,
-                    ProviderExitCode: null,
-                    CheckOutcome: null,
-                    EvidenceProvenance: EvidenceProvenance.Missing,
-                    Truncated: false,
-                    Sequence: ++sequence);
-            }
+            // A message cut half way is still counted, and its text shown.
+            if (!said && trimmed.StartsWith("{\"", StringComparison.Ordinal)) malformedCount++;
 
             return new LogEntry(
                 Id: $"wrk-stream-{meta.AttemptId}-{lineNumber}",
@@ -1464,7 +1442,7 @@ public static partial class LogsReader
                 TimestampUtc: tsUtc,
                 TimestampRaw: tsRaw,
                 TimestampProvenance: tsProv,
-                Message: receipt?.Stream == "stderr" ? $"[stderr] {rawLine}" : rawLine,
+                Message: said ? $"[stderr] {rawLine}" : rawLine,
                 Command: null,
                 CommandExitCode: null,
                 ProviderExitCode: null,

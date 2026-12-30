@@ -135,11 +135,33 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
     public static string PullRequestTitle(string? goal, IReadOnlyList<string>? stepTitles = null)
     {
         var first = Regex.Split(goal ?? "", "\\r?\\n")[0].Trim();
-        var cut = Regex.Match(first, @"\s+(?:on|onto)\s+`|\s+from\s+(?:the\s+)?(?:refreshed\s+)?`|,\s*following\s", RegexOptions.IgnoreCase);
+        var cut = Regex.Match(first, @"\s+(?:on|onto)\s+`|\s+from\s+(?:the\s+)?(?:refreshed\s+)?`|,\s*following\s|\s+on\s+a\s+new\s+branch\b|\s+su\s+un\s+nuovo\s+(?:branch|ramo)\b", RegexOptions.IgnoreCase);
         var shortTitle = (cut.Success && cut.Index > 0 ? first[..cut.Index] : first).Replace("`", "").TrimEnd(' ', '.', ',', ';', ':').Trim();
         var fuller = (stepTitles ?? []).Select(text => text.Trim()).FirstOrDefault(text => shortTitle.Length > 0 && text.Length > shortTitle.Length && text.StartsWith(shortTitle, StringComparison.OrdinalIgnoreCase) && !text.Contains('`') && !text.Contains('\n'));
         var title = fuller ?? shortTitle;
-        return title[..Math.Min(title.Length, 120)];
+        return ShortTitle(title);
+    }
+
+    /// <summary>A title of at most <paramref name="max"/> characters that never ends inside a word: a whole sentence, else what
+    /// comes before a bracket, colon or semicolon, else whole words and "…".</summary>
+    public static string ShortTitle(string? text, int max = 100)
+    {
+        var title = Regex.Replace(text ?? "", @"\s+", " ").Trim();
+        if (title.Length <= max) return title;
+        foreach (var end in new[] { @"[.!?](?=\s)", @"\s\(|[:;](?=\s)|\s[—–-]\s" })
+            if (Regex.Matches(title[..(max + 1)], end).LastOrDefault(match => match.Index >= 12) is { } match)
+                return title[..match.Index].TrimEnd(' ', ',', '.');
+        var room = title[..max];
+        var word = title[max - 1] == ' ' ? max - 1 : room.LastIndexOf(' ');
+        return (word > 0 ? room[..word] : room[..(max - 1)]).TrimEnd(' ', ',', ';', ':', '.') + "…";
+    }
+
+    /// <summary>The whole report on one line. A very long one ends with a whole sentence, else with a whole word and "…".</summary>
+    public static string WholeSentences(string? text, int max = 3000)
+    {
+        var line = Regex.Replace(text ?? "", @"\s+", " ").Trim();
+        if (line.Length <= max) return line;
+        return Regex.Matches(line[..(max + 1)], @"[.!?](?=\s)").LastOrDefault() is { Index: > 0 } last ? line[..(last.Index + 1)] : ShortTitle(line, max);
     }
     public sealed record CrewMember(string Role, string Name);
     public sealed record CrewSubTask(string Id, string Title, string AssignedModelId);
@@ -166,7 +188,7 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
             if (who.Count == 0) continue;
             var role = Regex.IsMatch(sub.Title, "^Verify the work independently", RegexOptions.IgnoreCase) ? "Verify" : "Build";
             var title = sub.Title.Split('\n')[0];
-            lines.Add($"- {role}: {string.Join(" → ", who)}{(role == "Build" && title.Length > 0 ? " (" + title[..Math.Min(title.Length, 80)] + ")" : "")}");
+            lines.Add($"- {role}: {string.Join(" → ", who)}{(role == "Build" && title.Length > 0 ? " (" + ShortTitle(title, 80) + ")" : "")}");
         }
         return lines.Count > 0 ? "## Crew\n\n" + string.Join("\n", lines) : "";
     }
