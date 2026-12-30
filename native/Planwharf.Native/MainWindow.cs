@@ -31,7 +31,16 @@ public sealed partial class MainWindow : Window
     // The error of the last button pressed stays on the hint line for a minute: the next redraw used to replace
     // it within a second, so a refused Resume showed nothing (job 45, 2026-11-25).
     (string? Project, string Message, DateTime At)? actionError;
-    void ShowActionError(string message) { actionError = (projectId, message, DateTime.UtcNow); hint.Text = message; hint.Foreground = Palette.Danger; }
+    void ShowActionError(string message) => ShowActionError(projectId, message);
+    // The error waits in its own project when another one is open.
+    void ShowActionError(string? project, string message) { actionError = (project, message, DateTime.UtcNow); Tell(project, message, Palette.Danger); }
+    // An action can end after the owner opened another project: what it answers belongs to the project where it began. A push
+    // of Planwharf was told under AI_COMPANION_3D, with its pull request (owner, 30 December 2026).
+    void Tell(string? project, string text, IBrush color)
+    {
+        if (projectId != null && projectId != project) return;
+        hint.Text = text; hint.Foreground = color;
+    }
     bool StickyError()
     {
         if (actionError is not { } shown || shown.Project != projectId || DateTime.UtcNow - shown.At > TimeSpan.FromMinutes(1)) return false;
@@ -901,7 +910,7 @@ public sealed partial class MainWindow : Window
                     var updated = await api.DoWholeGoalAsync(projectId, split.GoalId, split.TaskId);
                     if (updated?["projects"] is JsonArray) Show(updated);
                 }
-                catch (Exception error) { ShowActionError(error.Message); }
+                catch (Exception error) { ShowActionError(projectId, error.Message); }
                 finally { busy = false; threadSig = null; Render(); await RefreshAsync(readOnly: false); }
             };
             splitPanel.Children.Add(whole);
@@ -957,7 +966,7 @@ public sealed partial class MainWindow : Window
                 var checkedNow = await api.CheckPrerequisitesAsync(projectId);
                 if (checkedNow?["snapshot"] is JsonObject { } fresh && fresh["projects"] is JsonArray) Show(fresh);
             }
-            catch (Exception error) { ShowActionError(error.Message); }
+            catch (Exception error) { ShowActionError(projectId, error.Message); }
             finally { busy = false; threadSig = null; Render(); await RefreshAsync(readOnly: false); }
         };
         panel.Children.Add(again);
@@ -1203,26 +1212,28 @@ public sealed partial class MainWindow : Window
     async Task StopFixAsync(int number)
     {
         if (api == null || projectId == null) return;
+        var project = projectId;
         if (!await Confirm(Strings.Format("Stop the fix of #{0}? The model stops and nothing is pushed.", number), Strings.T("Stop the fix"))) return;
         try
         {
-            await api.PostAsync("/api/prs/fix/stop", new { projectId, number });
-            hint.Text = Strings.Format("Stopping the fix of #{0}.", number); hint.Foreground = Palette.Warn;
+            await api.PostAsync("/api/prs/fix/stop", new { projectId = project, number });
+            Tell(project, Strings.Format("Stopping the fix of #{0}.", number), Palette.Warn);
             await LoadPullsAsync(false);
         }
-        catch (Exception error) { hint.Text = error.Message; hint.Foreground = Palette.Danger; }
+        catch (Exception error) { Tell(project, error.Message, Palette.Danger); }
     }
 
     async Task FixPullAsync(int number)
     {
         if (api == null || projectId == null) return;
+        var project = projectId;
         try
         {
-            await api.PostAsync("/api/prs/fix", new { projectId, number });
-            hint.Text = Strings.T("Fixing in the background. You can keep working."); hint.Foreground = Palette.Accent;
+            await api.PostAsync("/api/prs/fix", new { projectId = project, number });
+            Tell(project, Strings.T("Fixing in the background. You can keep working."), Palette.Accent);
             await LoadPullsAsync(false);
         }
-        catch (Exception error) { hint.Text = error.Message; hint.Foreground = Palette.Danger; }
+        catch (Exception error) { Tell(project, error.Message, Palette.Danger); }
     }
 
     void PullsSide(PullRequestPanel panel)
@@ -1360,7 +1371,7 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception error) { said = (false, error.Message); }
         gitBusy.Remove(projectId); gitSaid[projectId] = said; commitMessages.Remove(projectId);
-        hint.Text = said.Item2; hint.Foreground = said.Item1 ? Palette.Accent : Palette.Danger;
+        Tell(projectId, said.Item2, said.Item1 ? Palette.Accent : Palette.Danger);
         await LoadRepoAsync(projectId, workId, true);
     }
 
@@ -1443,6 +1454,7 @@ public sealed partial class MainWindow : Window
             // One save at a time. A flip during that save is sent when it finishes, so the last choice wins.
             if (decisionAutoSending) return;
             decisionAutoSending = true;
+            var project = projectId;
             try
             {
                 while (!closed)
@@ -1451,14 +1463,13 @@ public sealed partial class MainWindow : Window
                     var wanted = autoToggle.IsChecked == true;
                     try
                     {
-                        await api.SetDecisionAutoAsync(projectId, wanted);
+                        await api.SetDecisionAutoAsync(project, wanted);
                         await RefreshAsync(readOnly: true);
                     }
                     catch (Exception ex)
                     {
                         if (captured != decisionAutoGeneration) continue;
-                        hint.Text = ex.Message;
-                        hint.Foreground = Palette.Danger;
+                        Tell(project, ex.Message, Palette.Danger);
                         break;
                     }
                     if (captured == decisionAutoGeneration) break;
@@ -1553,8 +1564,7 @@ public sealed partial class MainWindow : Window
             }
             catch (Exception ex)
             {
-                hint.Text = ex.Message;
-                hint.Foreground = Palette.Danger;
+                Tell(dec.ProjectId, ex.Message, Palette.Danger);
                 EnableAnswer();
             }
         }
@@ -1572,8 +1582,7 @@ public sealed partial class MainWindow : Window
             }
             catch (Exception ex)
             {
-                hint.Text = ex.Message;
-                hint.Foreground = Palette.Danger;
+                Tell(dec.ProjectId, ex.Message, Palette.Danger);
                 EnableAnswer();
             }
         }
@@ -1647,8 +1656,7 @@ public sealed partial class MainWindow : Window
                 }
                 catch (Exception ex)
                 {
-                    hint.Text = ex.Message;
-                    hint.Foreground = Palette.Danger;
+                    Tell(dec.ProjectId, ex.Message, Palette.Danger);
                     changeBtn.IsEnabled = true;
                 }
             };
@@ -1805,8 +1813,9 @@ public sealed partial class MainWindow : Window
     async Task DoAsync(Func<Task> work, string done, bool afterCurrent = false)
     {
         if (api == null) return;
-        try { actionError = null; await work(); hint.Text = done; hint.Foreground = Palette.Accent; }
-        catch (Exception error) { ShowActionError(error.Message); }
+        var project = projectId;
+        try { actionError = null; await work(); Tell(project, done, Palette.Accent); }
+        catch (Exception error) { ShowActionError(project, error.Message); }
         threadSig = sideSig = null;
         await RefreshAsync(readOnly: false, queueAfterCurrent: afterCurrent);
     }
@@ -1832,8 +1841,8 @@ public sealed partial class MainWindow : Window
         var mine = new TaskCompletionSource();
         teamSaves = mine.Task;
         await before;
-        try { await work(); hint.Text = done; hint.Foreground = Palette.Accent; }
-        catch (Exception error) { ShowActionError(error.Message); }
+        try { await work(); Tell(project, done, Palette.Accent); }
+        catch (Exception error) { ShowActionError(project, error.Message); }
         savingTeam.Remove(Edit); teamEdits++;
         mine.SetResult();
         if (closed || savingTeam.Count > 0) return;
