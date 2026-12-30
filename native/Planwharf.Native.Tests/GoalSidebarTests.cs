@@ -740,7 +740,7 @@ public sealed class GoalSidebarTests : IDisposable
         var selectors = chat.GetVisualDescendants().OfType<ComboBox>().ToArray();
         Assert.Equal(2, selectors.Length);
         static Border StepCard(ComboBox menu) => menu.GetVisualAncestors().OfType<Border>()
-            .First(border => border.CornerRadius.TopLeft == 12);
+            .First(border => border.Classes.Contains("step"));
         foreach (var role in new[] { "Review", "Verify" })
         {
             // Require both role-specific controls: an empty selector query must fail.

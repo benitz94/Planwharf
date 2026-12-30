@@ -107,7 +107,7 @@ public class ClearerScreensTests
                 Dispatcher.UIThread.RunJobs();
                 var menu = Assert.Single(window.GetVisualDescendants().OfType<ComboBox>(),
                     candidate => candidate.ItemsSource?.OfType<string>().Any(label => label.StartsWith("GPT-6 Astra", StringComparison.Ordinal)) == true);
-                var card = menu.GetVisualAncestors().OfType<Border>().First(border => border.CornerRadius.TopLeft == 12);
+                var card = menu.GetVisualAncestors().OfType<Border>().First(border => border.Classes.Contains("step"));
                 Assert.True(menu.IsEffectivelyVisible && menu.Bounds.Width > 0);
                 Assert.True(menu.IsEnabled && menu.Focusable);
                 var left = menu.TranslatePoint(default, card)!.Value.X;
@@ -1220,7 +1220,7 @@ public class ClearerScreensTests
     }
 
     [AvaloniaFact]
-    public void WorkCard_shows_tests_passed_in_accent_when_observed_pass_and_goal_reached()
+    public void WorkCard_shows_tests_passed_in_green_when_observed_pass_and_goal_reached()
     {
         var window = new MainWindow("v0.2.24");
         window.Show();
@@ -1231,7 +1231,7 @@ public class ClearerScreensTests
 
             var line = FindTextBlock(window, text => text == "Tests passed and verification confirmed the goal.");
             Assert.NotNull(line);
-            Assert.Equal(Palette.ColorOf(Palette.Accent), Palette.ColorOf(line!.Foreground!));
+            Assert.Equal(Palette.ColorOf(Palette.Good), Palette.ColorOf(line!.Foreground!));
 
             var topBadge = window.GetVisualDescendants().OfType<TextBlock>()
                 .FirstOrDefault(tb => tb.Text == "Goal reached" && tb.Parent is Border b && Equals(b.Background, Palette.AccentSoft));

@@ -19,7 +19,7 @@ public static class Palette
     public static IBrush AccentHover { get; private set; } = null!;
     public static IBrush AccentText { get; private set; } = null!;   // --accent-text
     public static IBrush AccentSoft { get; private set; } = null!;   // --accent-soft
-    public static IBrush UserBubble => Accent;
+    public static IBrush UserBubble => Surface2;
     public static IBrush Good { get; private set; } = null!;         // done, passed, operational
     public static IBrush GoodSoft { get; private set; } = null!;
     public static IBrush Warn { get; private set; } = null!;

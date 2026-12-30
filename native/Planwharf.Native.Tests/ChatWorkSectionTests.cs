@@ -51,7 +51,7 @@ public class ChatWorkSectionTests
 
     static void Press(Button button) => button.RaiseEvent(new RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
 
-    static void AssertSection(SectionCard card, IBrush tone, IBrush soft)
+    static void AssertSection(SectionCard card, IBrush tone)
     {
         Assert.True(card.IsCard);
         Assert.Equal(new Thickness(16), card.Padding);
@@ -61,9 +61,8 @@ public class ChatWorkSectionTests
         Assert.Same(Palette.Line, card.BorderBrush);
         var body = Assert.IsType<StackPanel>(card.Child);
         Assert.Equal(8, body.Spacing);
-        var tile = body.Children[0].GetVisualDescendants().OfType<Border>().First();
-        Assert.Same(soft, tile.Background);
-        var strokes = tile.GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Path>().ToList();
+        var icon = body.Children[0].GetVisualDescendants().OfType<Viewbox>().First();
+        var strokes = icon.GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Path>().ToList();
         Assert.NotEmpty(strokes);
         Assert.All(strokes, path => Assert.Same(tone, path.Stroke));
     }
@@ -77,7 +76,7 @@ public class ChatWorkSectionTests
         try
         {
             var card = Card(window, "Work finished");
-            AssertSection(card, Palette.Good, Palette.GoodSoft);
+            AssertSection(card, Palette.Good);
             Assert.Contains("Built the 7-day forecast page and charts.", Texts(card));
             Assert.Contains("Tests passed and verification confirmed the goal.", Texts(card));
             var detailText = card.GetVisualDescendants().OfType<TextBlock>()
@@ -129,8 +128,7 @@ public class ChatWorkSectionTests
             var card = Assert.Single(window.GetVisualDescendants().OfType<SectionCard>(),
                 item => Texts(item).FirstOrDefault()?.StartsWith(heading, StringComparison.Ordinal) == true);
             var tone = status == "STOPPED" ? Palette.Warn : status == "RUNNING" ? Palette.Accent : Palette.Lead;
-            var soft = status == "STOPPED" ? Palette.WarnSoft : status == "RUNNING" ? Palette.AccentSoft : Palette.LeadSoft;
-            AssertSection(card, tone, soft);
+            AssertSection(card, tone);
             if (status == "CHECKING")
             {
                 Assert.DoesNotContain("Work finished", Texts(window));

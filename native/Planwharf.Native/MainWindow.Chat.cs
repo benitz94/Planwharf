@@ -841,14 +841,17 @@ public sealed partial class MainWindow
 
     static Control Bubble(bool fromUser, string who, string text, bool failed = false)
     {
-        var fg = fromUser ? Palette.AccentText : Palette.Text;
+        var fg = Palette.Text;
         Control body = fromUser ? Rich(text, fg) : RichBlocks(text, fg);
-        // As .msg .bubble: the user's in green on the right, the lead's in a card on the left; the corner
-        // next to the speaker is sharper.
-        var bubble = new Border { Background = fromUser ? Palette.UserBubble : failed ? Palette.DangerSoft : Palette.Card, Padding = new Thickness(14, 10), Child = body, MaxWidth = fromUser ? 640 : 720,
-            CornerRadius = fromUser ? new CornerRadius(14, 14, 4, 14) : new CornerRadius(14, 14, 14, 4),
-            HorizontalAlignment = fromUser ? HorizontalAlignment.Right : HorizontalAlignment.Stretch, Margin = fromUser ? default : new Thickness(0, 0, 60, 0), BorderBrush = fromUser || failed ? null : Palette.Line, BorderThickness = new Thickness(fromUser || failed ? 0 : 1) };
-        return fromUser ? bubble : new StackPanel { Spacing = 4, Children = { new TextBlock { Text = who, Foreground = Palette.Muted, FontSize = 14 }, bubble } };
+        // The user's message sits in a quiet box on the right. The lead's is text on the page, as in a letter: only an
+        // answer that failed has a box (owner, 30 December 2026: too many boxes, the chat looked made by a machine).
+        var boxed = fromUser || failed;
+        var bubble = new Border { Background = fromUser ? Palette.UserBubble : failed ? Palette.DangerSoft : null, Padding = boxed ? new Thickness(14, 10) : default, Child = body, MaxWidth = fromUser ? 640 : 760,
+            CornerRadius = new CornerRadius(12), HorizontalAlignment = fromUser ? HorizontalAlignment.Right : HorizontalAlignment.Left };
+        if (fromUser) return bubble;
+        var end = who.IndexOf(" · ", StringComparison.Ordinal);
+        return new StackPanel { Spacing = 6, Children = { new TextBlock { Foreground = Palette.Muted, FontSize = 14, TextWrapping = TextWrapping.Wrap, Inlines = new InlineCollection {
+            new Run(end < 0 ? who : who[..end]) { FontWeight = FontWeight.SemiBold, Foreground = Palette.Text }, new Run(end < 0 ? "" : who[end..]) } }, bubble } };
     }
 
     // One line or paragraph with **bold** and `code` shown as such.
@@ -875,12 +878,35 @@ public sealed partial class MainWindow
                     Child = new SelectableTextBlock { Text = block.Text, FontFamily = new FontFamily("Consolas, Menlo, monospace"), FontSize = 14, Foreground = fg, TextWrapping = TextWrapping.Wrap } },
                 BlockKind.Quote => new Border { BorderBrush = Palette.Line, BorderThickness = new Thickness(3, 0, 0, 0), Padding = new Thickness(10, 0, 0, 0), Child = Rich(block.Text, Palette.Muted) },
                 BlockKind.Bullet or BlockKind.Numbered => ListItem(block, fg),
+                BlockKind.Table => Table(block, fg),
                 _ => Rich(block.Text, fg),
             });
         // List items sit closer together than paragraphs.
         for (var i = 1; i < panel.Children.Count; i++)
             if (panel.Children[i].Tag is "item" && panel.Children[i - 1].Tag is "item") panel.Children[i].Margin = new Thickness(panel.Children[i].Margin.Left, -5, 0, 0);
         return panel;
+    }
+
+    // The columns share the width, so a table never needs a side scroll.
+    static Control Table(TextBlockView block, IBrush fg)
+    {
+        var rows = block.Rows!;
+        var width = rows.Max(row => row.Count);
+        var grid = new Grid();
+        for (var x = 0; x < width; x++)
+            grid.ColumnDefinitions.Add(new ColumnDefinition(Math.Clamp(rows.Max(row => x < row.Count ? row[x].Length : 0), 6, 40), GridUnitType.Star));
+        for (var y = 0; y < rows.Count; y++)
+        {
+            grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+            for (var x = 0; x < width; x++)
+            {
+                var cell = new Border { BorderBrush = Palette.Line, BorderThickness = new Thickness(0, 0, 0, y < rows.Count - 1 ? 1 : 0), Padding = new Thickness(0, 6, 14, 6),
+                    Child = Rich(x < rows[y].Count ? rows[y][x] : "", y == 0 ? Palette.Muted : fg, 14, y == 0 ? FontWeight.SemiBold : null) };
+                Grid.SetRow(cell, y); Grid.SetColumn(cell, x);
+                grid.Children.Add(cell);
+            }
+        }
+        return grid;
     }
 
     static Control ListItem(TextBlockView block, IBrush fg)
@@ -907,7 +933,7 @@ public sealed partial class MainWindow
         var reply = new StackPanel { Spacing = 4 };
         var meta = string.Join(" · ", new[] { ask.Who, ask.At == DateTimeOffset.MinValue ? "" : ask.At.ToLocalTime().ToString("HH:mm", Strings.Culture), ask.Elapsed }.Where(part => part.Length > 0));
         reply.Children.Add(Bubble(false, meta, ask.Answer, ask.Failed));
-        var under = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var under = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(-8, 0, 0, 0) };
         if (ask.Answer.Length > 0)
         {
             var copy = Look.Button(Strings.T("Copy"), "copy", Look.Kind.Quiet);
@@ -950,19 +976,19 @@ public sealed partial class MainWindow
         return panel;
     }
 
-    // As .event: a round icon in the event's colour, the text, the time on the right.
+    // One quiet line: a small icon in the event's colour, the text, the time on the right.
     static Control EventLine(EventItem e)
     {
-        var (icon, color, soft) = e.Kind switch
+        var (icon, color) = e.Kind switch
         {
-            "good" => ("check", Palette.Good, Palette.GoodSoft),
-            "bad" => ("alert", Palette.Danger, Palette.DangerSoft),
-            "start" => ("play", Palette.Build, Palette.BuildSoft),
-            "plan" => ("pencil", Palette.Lead, Palette.LeadSoft),
-            _ => ("clock", Palette.Muted, Palette.Surface2),
+            "good" => ("check", Palette.Good),
+            "bad" => ("alert", Palette.Danger),
+            "start" => ("play", Palette.Build),
+            "plan" => ("pencil", Palette.Muted),
+            _ => ("clock", Palette.Muted),
         };
-        var mark = Look.Tile(icon, color, soft, 24, 14, 12);
-        mark.VerticalAlignment = VerticalAlignment.Top; mark.Margin = new Thickness(0, 0, 10, 0);
+        var mark = Look.Icon(icon, 15, color);
+        mark.VerticalAlignment = VerticalAlignment.Top; mark.Margin = new Thickness(0, 4, 10, 0);
         var time = new TextBlock { Text = e.At == DateTimeOffset.MinValue ? "" : e.At.ToLocalTime().ToString("HH:mm", Strings.Culture), Foreground = Palette.Muted, FontSize = 14, Margin = new Thickness(10, 3, 0, 0), VerticalAlignment = VerticalAlignment.Top };
         var fullText = e.Count > 1 ? $"{e.Text} (×{e.Count})" : e.Text;
         var firstLine = fullText.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? fullText;

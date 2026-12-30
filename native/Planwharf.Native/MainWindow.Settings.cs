@@ -206,6 +206,17 @@ public sealed partial class MainWindow
                 themes.Children.Add(chip);
             }
             section.Children.Add(themes);
+            section.Children.Add(Explain(Strings.T("Text size")));
+            var sizes = new WrapPanel();
+            foreach (var (size, label) in TextSizes)
+            {
+                var chosen = Math.Abs(Prefs.TextSize - size) < 0.001;
+                var chip = Look.Chip(Strings.T(label), null, Palette.Accent, Palette.AccentSoft, chosen);
+                chip.Click += (_, _) => { if (chosen) chip.IsChecked = true; else SetTextSize(size); };
+                sizes.Children.Add(chip);
+            }
+            section.Children.Add(sizes);
+            section.Children.Add(Explain(Strings.T("Ctrl with + or − does the same, and Ctrl with 0 goes back. To make a column wider or narrower, drag its edge with the mouse.")));
             // The main colour of buttons, chips, the open project and links.
             section.Children.Add(Explain(Strings.T("Main colour")));
             var accents = new WrapPanel();

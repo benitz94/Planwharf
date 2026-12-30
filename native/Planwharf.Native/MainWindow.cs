@@ -21,7 +21,7 @@ public sealed partial class MainWindow : Window
     readonly TextBlock title = new() { FontSize = 20, FontWeight = FontWeight.Bold, Foreground = Palette.Text, VerticalAlignment = VerticalAlignment.Center };
     Border? badge;
     readonly TextBlock badgeText = new() { FontSize = 12, Foreground = Palette.Muted };
-    readonly StackPanel thread = new() { Spacing = 14, Margin = new Thickness(20, 20), MaxWidth = 780 };
+    readonly StackPanel thread = new() { Spacing = 14, Margin = new Thickness(20, 20), MaxWidth = 900 };
     readonly ScrollViewer threadScroll;
     readonly Control middle;
     readonly Button toBottom;
@@ -59,7 +59,7 @@ public sealed partial class MainWindow : Window
     // The goal sidebar is under the panels: once one was open, nothing said how to see it again (owner, 30 December 2026).
     readonly ToggleButton overviewButton = Look.Tab(Strings.T("Overview"), "review");
     readonly Dictionary<string, (JsonNode? Json, string? Error)> repoRaw = new();
-    readonly StackPanel side = new() { Spacing = 10, Margin = new Thickness(16) };
+    readonly StackPanel side = new() { Spacing = 4, Margin = new Thickness(16) };
     readonly Dictionary<string, string> sideTitles = Panels.ToDictionary(panel => panel.Mode, panel => panel.Mode == "files" ? Strings.T("Changed files") : panel.Label);
     readonly Border sidePanel;
     readonly string version;
@@ -112,7 +112,7 @@ public sealed partial class MainWindow : Window
             BrandMark(),
             new TextBlock { Text = Strings.T("Planwharf"), FontSize = 18, FontWeight = FontWeight.Bold, Foreground = Palette.Text, VerticalAlignment = VerticalAlignment.Center },
             new TextBlock { Text = version, FontSize = 12, Foreground = Palette.Muted, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 2, 0, 0) } } };
-        var newProject = Look.Button(Strings.T("New project"), "plus", Look.Kind.Primary);
+        var newProject = Look.Button(Strings.T("New project"), "plus", Look.Kind.Normal);
         newProject.HorizontalAlignment = HorizontalAlignment.Stretch; newProject.HorizontalContentAlignment = HorizontalAlignment.Center; newProject.Margin = new Thickness(0, 0, 0, 12);
         newProject.Click += async (_, _) => await NewProjectAsync();
         projectList.SelectionChanged += (_, _) => { if (projectList.SelectedItem is ListBoxItem { Tag: string id } && id != projectId) { KeepTeam(); projectId = id; UseKeptTeam(); threadSig = sideSig = null; pullPayload = null; pullNotice = null; pullOffset = 0; OnLogsProjectChanged(); OnFactoryProjectChanged(); Dispatcher.UIThread.Post(Render); _ = RefreshAsync(readOnly: true, queueAfterCurrent: true); if (sideMode == "pulls") _ = LoadPullsAsync(false); } };
@@ -170,7 +170,8 @@ public sealed partial class MainWindow : Window
         var header = new Border { BorderBrush = Palette.Line, BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(20, 12), Child = headerRow };
         header.SizeChanged += (_, e) =>
         {
-            var narrow = e.NewSize.Width < 1000;
+            // Below this the project's name had no room left beside the tabs.
+            var narrow = e.NewSize.Width < 1500;
             Grid.SetColumn(tools, narrow ? 0 : 2);
             Grid.SetRow(tools, narrow ? 1 : 0);
             Grid.SetColumnSpan(tools, narrow ? 3 : 1);
@@ -197,7 +198,9 @@ public sealed partial class MainWindow : Window
         input.CornerRadius = new CornerRadius(14);
         var composer = new DockPanel { Children = { send, input } };
         DockPanel.SetDock(send, Dock.Right);
-        var footer = new Border { Background = Palette.Card, BorderBrush = Palette.Line, BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(20, 8, 20, 14), Child = new StackPanel { MaxWidth = 780, Children = { chatModes, timedRow, actions, composer } } };
+        var footer = new Border { Background = Palette.Background, BorderBrush = Palette.Line, BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(20, 8, 20, 14), Child = new StackPanel { MaxWidth = 900, Children = { chatModes, timedRow, actions, composer } } };
+        // The scroll bar takes room beside the messages only: without this the box below was not in line with them.
+        threadScroll.ScrollChanged += (_, _) => footer.Padding = new Thickness(20, 8, threadScroll.Extent.Height > threadScroll.Viewport.Height ? 34 : 20, 14);
         chatModes.Bind(async mode =>
         {
             if (api == null || projectId == null) return;
@@ -238,7 +241,7 @@ public sealed partial class MainWindow : Window
         Grid.SetRow(factoryView, 1); Grid.SetColumn(factoryView, 1);
         Grid.SetRow(goalSidebar, 1); Grid.SetColumn(goalSidebar, 2);
         Grid.SetRow(sidePanel, 1); Grid.SetColumn(sidePanel, 2);
-        Content = grid;
+        SetUpSize(grid);
 
         send.Click += async (_, _) => await SendAsync();
         // Enter sends; Shift+Enter starts a new line. The box keeps every line of a pasted message
@@ -371,7 +374,7 @@ public sealed partial class MainWindow : Window
     {
         if (mode == "settings" && api != null) _ = LoadSettingsAsync();
         sideMode = mode; sideSig = null;
-        sidePanel.Width = mode == "logs" ? 440 : 380;
+        FitColumns();
         sideTitle.Text = mode != null && sideTitles.TryGetValue(mode, out var named) ? named : "";
         foreach (var (name, button) in sideButtons) button.IsChecked = name == mode;
         overviewButton.IsChecked = mode == null;
@@ -730,7 +733,7 @@ public sealed partial class MainWindow : Window
             else
             {
                 doesItWorkText = Strings.T("Tests passed and verification confirmed the goal.");
-                doesItWorkColor = Palette.Accent;
+                doesItWorkColor = Palette.Good;
             }
             panel.Children.Add(Line(doesItWorkText, doesItWorkColor, 14, FontWeight.SemiBold));
             foreach (var check in checks.Unmet) if (UnmetRuns(check, rawResults) is { } told) panel.Children.Add(told);
@@ -1044,7 +1047,7 @@ public sealed partial class MainWindow : Window
             menu.SelectionChanged += async (_, _) => { if (menu.SelectedIndex >= 0 && choices[menu.SelectedIndex].Id != step.ModelId) await ChangeStepAsync(step, choices[menu.SelectedIndex]); };
             model = menu;
         }
-        var (roleColor, roleSoft, roleIcon) = Palette.Role(step.Role);
+        var (roleColor, _, roleIcon) = Palette.Role(step.Role);
         var main = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center, Children = {
             // Beside the goal sidebar a narrow window leaves little room: the model moves to its own line
             // instead of running over the status badge and out of the card.
@@ -1057,10 +1060,10 @@ public sealed partial class MainWindow : Window
             main.Children.Add(Kept("instructions:" + step.Id, Fold(Strings.T("Instructions"), new SelectableTextBlock { Text = step.Instruction, TextWrapping = TextWrapping.Wrap, FontFamily = new FontFamily("Consolas, Menlo, monospace"), FontSize = 14, Foreground = Palette.Muted })));
         }
         var good = step.Status == "done"; var bad = step.Status is "blocked" or "failed";
-        var status = Look.Badge((good ? "✓ " : "") + Strings.T(step.Status), good ? Palette.Good : bad ? Palette.Danger : Palette.Warn, good ? Palette.GoodSoft : bad ? Palette.DangerSoft : Palette.WarnSoft);
+        var status = new TextBlock { Text = (good ? "✓ " : "") + Strings.T(step.Status), FontSize = 14, Foreground = good ? Palette.Good : bad ? Palette.Danger : Palette.Warn };
         status.VerticalAlignment = VerticalAlignment.Top; status.Margin = new Thickness(8, 2, 0, 0);
-        var tile = Look.Tile(roleIcon, roleColor, roleSoft, 34, 18, 10);
-        tile.VerticalAlignment = VerticalAlignment.Top; tile.Margin = new Thickness(0, 0, 10, 0);
+        var tile = Look.Icon(roleIcon, 18, roleColor);
+        tile.VerticalAlignment = VerticalAlignment.Top; tile.Margin = new Thickness(0, 2, 12, 0);
         var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), RowDefinitions = new RowDefinitions("Auto,Auto"),
             Children = { tile, main, status } };
         Grid.SetColumn(main, 1);
@@ -1078,7 +1081,8 @@ public sealed partial class MainWindow : Window
                 tile.IsVisible = e.NewSize.Width >= 130;
             };
         }
-        return new Border { Background = Palette.Card, BorderBrush = Palette.Line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12), Padding = new Thickness(10), Child = row };
+        // A line between the steps, not a box inside the card.
+        return new Border { BorderBrush = Palette.Line, BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(0, 10, 0, 4), Child = row, Classes = { "step" } };
     }
 
     // Commit and push the finished work, or push commits already made. What git said stays in view.

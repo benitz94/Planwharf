@@ -122,10 +122,10 @@ static class Look
 
     static Control Centered(Control c) { c.HorizontalAlignment = HorizontalAlignment.Center; c.VerticalAlignment = VerticalAlignment.Center; return c; }
 
-    // A section heading with its tile, as h3.head in the side panels.
-    public static Control Head(string icon, IBrush color, IBrush soft, string text, double size = 15) =>
-        new Grid { ColumnDefinitions = new ColumnDefinitions("28,10,*"), Children = {
-            Tile(icon, color, soft, 28, 16, 8),
+    // A section heading with its icon, as h3.head in the side panels.
+    public static Control Head(string icon, IBrush color, IBrush _, string text, double size = 15) =>
+        new Grid { ColumnDefinitions = new ColumnDefinitions("20,10,*"), Children = {
+            Centered(Icon(icon, 20, color)),
             new TextBlock { Text = text, FontSize = size, FontWeight = FontWeight.Bold, Foreground = Palette.Text, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap }.With(t => Grid.SetColumn(t, 2)) } };
 
     public enum Kind { Normal, Primary, Danger, Quiet, Link, Small }
@@ -179,17 +179,18 @@ static class Look
         control.PropertyChanged += (_, change) => { if (change.Property == InputElement.IsEnabledProperty) control.Opacity = control.IsEnabled ? 1 : .55; };
     }
 
-    // The round tabs at the top (Team, Progress, …): green when open.
+    // The tabs at the top (Team, Progress, …) and the small switches. The open one is softly coloured: the full main
+    // colour is only for the button to press next (owner, 30 December 2026: the chat looked made by a machine).
     public static ToggleButton Tab(string text, string icon)
     {
-        var tab = new ToggleButton { Content = Label(text, icon), CornerRadius = new CornerRadius(999), Padding = new Thickness(12, 6), Background = Palette.Card, Foreground = Palette.Text,
-            BorderBrush = Palette.Line, BorderThickness = new Thickness(1), FontSize = 15, Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand) };
+        var tab = new ToggleButton { Content = Label(text, icon), CornerRadius = new CornerRadius(999), Padding = new Thickness(12, 6), Background = Brushes.Transparent, Foreground = Palette.Muted,
+            BorderBrush = Brushes.Transparent, BorderThickness = new Thickness(1), FontSize = 15, Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand) };
         foreach (var (key, value) in new (string, IBrush)[] {
             ("ToggleButtonBackgroundPointerOver", Palette.Surface2), ("ToggleButtonBackgroundPressed", Palette.Surface2),
             ("ToggleButtonForegroundPointerOver", Palette.Text), ("ToggleButtonBorderBrushPointerOver", Palette.Line),
-            ("ToggleButtonBackgroundChecked", Palette.Accent), ("ToggleButtonBackgroundCheckedPointerOver", Palette.Accent), ("ToggleButtonBackgroundCheckedPressed", Palette.Accent),
-            ("ToggleButtonForegroundChecked", Palette.AccentText), ("ToggleButtonForegroundCheckedPointerOver", Palette.AccentText), ("ToggleButtonForegroundCheckedPressed", Palette.AccentText),
-            ("ToggleButtonBorderBrushChecked", Palette.Accent), ("ToggleButtonBorderBrushCheckedPointerOver", Palette.Accent), ("ToggleButtonBorderBrushCheckedPressed", Palette.Accent) })
+            ("ToggleButtonBackgroundChecked", Palette.AccentSoft), ("ToggleButtonBackgroundCheckedPointerOver", Palette.AccentSoft), ("ToggleButtonBackgroundCheckedPressed", Palette.AccentSoft),
+            ("ToggleButtonForegroundChecked", Palette.Accent), ("ToggleButtonForegroundCheckedPointerOver", Palette.Accent), ("ToggleButtonForegroundCheckedPressed", Palette.Accent),
+            ("ToggleButtonBorderBrushChecked", Palette.AccentSoft), ("ToggleButtonBorderBrushCheckedPointerOver", Palette.AccentSoft), ("ToggleButtonBorderBrushCheckedPressed", Palette.AccentSoft) })
             tab.Resources[key] = value;
         return tab;
     }
@@ -217,13 +218,11 @@ static class Look
 
     public static Ellipse Dot(IBrush color) => new() { Width = 9, Height = 9, Fill = color, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 7, 0) };
 
-    // A quota bar, as .bar: green to blue, amber when low.
+    // A quota bar: the main colour, amber when low.
     public static Control Bar(int percent, bool? low = null)
     {
         var left = Math.Clamp(percent, 0, 100);
-        var fill = new Border { CornerRadius = new CornerRadius(99), Background = low ?? left < 20 ? Palette.Warn : new LinearGradientBrush {
-            StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative), EndPoint = new RelativePoint(1, 0, RelativeUnit.Relative),
-            GradientStops = { new GradientStop(Palette.ColorOf(Palette.Accent), 0), new GradientStop(Palette.ColorOf(Palette.Build), 1) } } };
+        var fill = new Border { CornerRadius = new CornerRadius(99), Background = low ?? left < 20 ? Palette.Warn : Palette.Accent };
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions($"{Math.Max(left, 0.001)}*,{Math.Max(100 - left, 0.001)}*") };
         grid.Children.Add(fill);
         return new Border { Height = 6, CornerRadius = new CornerRadius(99), Background = Palette.Surface2, ClipToBounds = true, Margin = new Thickness(0, 4, 0, 0), Child = grid };
