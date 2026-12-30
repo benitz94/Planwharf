@@ -866,7 +866,19 @@ public sealed partial class ExecutionBridge
         }
         if (part is not null && Execution.Truthy(part["structuredResultPath"]))
             record["quota"] = ReadJson(Execution.Text(part["structuredResultPath"]) + ".usage.json");
+        TellStoppedCommands(mega, part);
         Execution.AppendStepOutcome(Options.Directory, record, Options.Files);
+    }
+
+    void TellStoppedCommands(JsonObject mega, JsonObject? part)
+    {
+        if (part is null || !Execution.Truthy(part["structuredResultPath"]) || ReadJson(Execution.Text(part["structuredResultPath"]) + Runner.StoppedCommands)?["stops"] is not JsonArray stops) return;
+        var attempt = Execution.Text(part["attemptId"]);
+        for (var at = 0; at < stops.Count; at++)
+            if (stops[at] is JsonObject stop)
+                Event(Execution.Text(mega["projectId"]), "COMMAND_STOPPED", "Planwharf stopped one command, and the rest went on: " + Execution.Text(stop["said"]) + "."
+                    + (Execution.Text(stop["command"]) is { Length: > 0 } command ? " Command: " + (command.Length > 200 ? command[..200] + "…" : command) : ""),
+                    new JsonObject { ["megaTaskId"] = mega["id"]?.DeepClone(), ["attemptId"] = attempt }, $"stopped:{attempt}:{at}");
     }
 
     void RecordAccepted(JsonObject mega, JsonObject sub, JsonObject? part, JsonObject? result, bool accepted, int fixedFiles, int? ownFixed = null)
@@ -965,6 +977,7 @@ public sealed partial class ExecutionBridge
         Options.AttachAttemptResult(new JsonObject { ["attemptId"] = part["attemptId"]?.DeepClone(),
             ["resultPath"] = part["structuredResultPath"]?.DeepClone(), ["status"] = result["status"]?.DeepClone(), ["exitCode"] = result["exitCode"]?.DeepClone() });
         Options.CloseAttempt(new JsonObject { ["attemptId"] = part["attemptId"]?.DeepClone(), ["reason"] = Execution.Text(result["status"]).ToLowerInvariant() });
+        TellStoppedCommands(mega, part);
         Event(Execution.Text(mega["projectId"]), complete ? "SUBTASK_COMPLETED" : Execution.Truthy(result["modelChange"]) ? "SUBTASK_REASSIGNED" : "SUBTASK_FAILED",
             $"{Execution.Text(sub["title"])}: {Execution.Text(result["summary"])}{FailureWhy(result, complete)}", new JsonObject { ["megaTaskId"] = mega["id"]?.DeepClone(),
                 ["subTaskId"] = sub["id"]?.DeepClone(), ["resultId"] = result["resultId"]?.DeepClone() });
@@ -1542,7 +1555,7 @@ public sealed partial class ExecutionBridge
 
     // A finished step that stops for evidence no worker can make here sends the work round again (job 54 part 3,
     // 2 December 2026: an hour of work reported BLOCKED only for CI on other systems).
-    const string NotABlocker = "What you cannot do here is not a blocker: CI on other systems (the Windows, macOS and Linux runs on GitHub), a test the owner runs by hand, a push, a pull request or a merge. A main branch that moved on after this work started is not one either: go on from the commit you have, do not merge or rebase, and say it in your summary. Do not stop or report BLOCKED for them. If your work is done and the checks you can run here pass, finish with status COMPLETE and list them in your summary under \"For the owner to check:\". If you cannot go on without something only the owner can give (a permission, a program to install, a key, a sign-in, a choice), first find out everything that is missing, not only the first thing. Then finish with status BLOCKED and put each request in blockers as an entry of its own that starts with \"Needs the owner:\", in plain words, with the exact command when there is one to run. If a command says python and this computer has only python3, run it with python3: it is the same check.";
+    const string NotABlocker = "What you cannot do here is not a blocker: CI on other systems (the Windows, macOS and Linux runs on GitHub), a test the owner runs by hand, a push, a pull request or a merge. A main branch that moved on after this work started is not one either: go on from the commit you have, do not merge or rebase, and say it in your summary. Do not stop or report BLOCKED for them. If your work is done and the checks you can run here pass, finish with status COMPLETE and list them in your summary under \"For the owner to check:\". If you cannot go on without something only the owner can give (a permission, a program to install, a key, a sign-in, a choice), first find out everything that is missing, not only the first thing. Then finish with status BLOCKED and put each request in blockers as an entry of its own that starts with \"Needs the owner:\", in plain words, with the exact command when there is one to run. If a command says python and this computer has only python3, run it with python3: it is the same check. Planwharf ends a command (exit 137) that takes too much memory, starts too many processes or runs too long: change it before you run it again.";
 
     JsonObject? LocalStepRunning(JsonObject except) => Data.SubTasks.OfType<JsonObject>().FirstOrDefault(other => !ReferenceEquals(other, except)
         && Execution.Text(other["status"]) == "RUNNING" && LocalModels.IsProvider(Execution.Text(other["provider"])));

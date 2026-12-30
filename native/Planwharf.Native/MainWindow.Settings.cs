@@ -262,6 +262,7 @@ public sealed partial class MainWindow
             adv.Children.Add(section);
         }
 
+        LimitsSection();
         {
             var section = Look.Section("verify", Palette.Verify, Palette.VerifySoft, Strings.T("Approvals"), Strings.T("Choose whether the lead asks for your approval before starting work."));
             var auto = Str(snapshot?["mode"]) == "auto";
@@ -379,6 +380,33 @@ public sealed partial class MainWindow
         quitSection.Children.Add(quit);
         quitSection.Children.Add(Explain(Strings.Format("Planwharf {0}, native app.", version)));
         side.Children.Add(quitSection);
+    }
+
+    // One command of the crew closed the owner's whole session. The limits can be changed, because some work needs more.
+    void LimitsSection()
+    {
+        var section = Look.Section("usage", Palette.Lead, Palette.LeadSoft, Strings.T("Limits for the crew's commands"),
+            Strings.T("A command that goes over a limit is stopped alone, and the chat says which one. The computer and the other work go on. A change applies from the next step."));
+        void Choice(string title, int[] values, Func<CrewLimits, int> read, Func<CrewLimits, int, CrewLimits> write, Func<int, string> name)
+        {
+            section.Children.Add(Explain(title));
+            var chips = new WrapPanel();
+            // A value written by hand in the file is shown too.
+            foreach (var value in values.Contains(read(CrewLimits.Current)) ? values : [read(CrewLimits.Current), .. values])
+            {
+                var chip = Look.Chip(value == 0 ? Strings.T("No limit") : name(value), null, Palette.Accent, Palette.AccentSoft, read(CrewLimits.Current) == value);
+                Avalonia.Automation.AutomationProperties.SetName(chip, title + ": " + (value == 0 ? Strings.T("No limit") : name(value)));
+                chip.Click += (_, _) => { Prefs.Save(limits: write(CrewLimits.Current, value)); sideSig = null; Render(); };
+                chips.Children.Add(chip);
+            }
+            section.Children.Add(chips);
+        }
+        Choice(Strings.T("Memory, of all the computer has"), CrewLimits.MemoryChoices, limits => limits.MemoryPercent, (limits, value) => limits with { MemoryPercent = value }, value => value + "%");
+        Choice(Strings.T("Processes at the same time"), CrewLimits.ProcessChoices, limits => limits.Processes, (limits, value) => limits with { Processes = value }, value => value.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        Choice(Strings.T("Time"), CrewLimits.MinuteChoices, limits => limits.Minutes, (limits, value) => limits with { Minutes = value },
+            value => value < 60 ? Strings.Format("{0} minutes", value) : Strings.Format("{0} hours", value / 60));
+        if (CrewLimits.Current.MemoryPercent == 0) section.Children.Add(Line(Strings.T("Without a memory limit one command can block the whole computer."), Palette.Warn, 13));
+        side.Children.Add(section);
     }
 
     void UpdatesSection()

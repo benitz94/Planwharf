@@ -22,6 +22,9 @@ public static class Runner
     // Planwharf").
     public const string CrewStepVariable = "PLANWHARF_CREW_STEP";
 
+    // Beside the result of a step: the commands that a limit stopped.
+    public const string StoppedCommands = ".stopped.json";
+
     private static ArgumentException ArgError(string message) => new(message);
     private static InvalidOperationException InvalidOp(string message) => new(message);
 
@@ -413,16 +416,25 @@ public static class Runner
 
     private static Dictionary<uint, uint> Win32ProcessParents()
     {
+        var parents = new Dictionary<uint, uint>();
+        foreach (var (id, parent, _) in WindowsProcesses()) parents[id] = parent;
+        return parents;
+    }
+
+    internal static void SignalProcess(int id, int signal) => _ = PosixKill(id, signal);
+
+    public static List<(uint Id, uint Parent, string Name)> WindowsProcesses()
+    {
         var snapshot = CreateToolhelp32Snapshot(2, 0); // TH32CS_SNAPPROCESS
-        if (snapshot == -1 || snapshot == 0) return new Dictionary<uint, uint>();
+        if (snapshot == -1 || snapshot == 0) return [];
         try
         {
-            var parents = new Dictionary<uint, uint>();
+            var parents = new List<(uint, uint, string)>();
             var entry = new PROCESSENTRY32W { dwSize = (uint)Marshal.SizeOf<PROCESSENTRY32W>() };
             if (!Process32FirstW(snapshot, ref entry)) return parents;
             do
             {
-                parents[entry.th32ProcessID] = entry.th32ParentProcessID;
+                parents.Add((entry.th32ProcessID, entry.th32ParentProcessID, entry.szExeFile));
             } while (Process32NextW(snapshot, ref entry));
             return parents;
         }
@@ -1761,6 +1773,9 @@ public static class Runner
             catch { }
         }
 
+        if (processRunner == null)
+            CrewMemory.Watch(child, stop => EmitLeadReceipt("lead-error", "Planwharf stopped one command: " + stop.Said + ".", command: stop.Command));
+
         void CaptureLeadStreamChunk(string chunk)
         {
             if (onLogEvent == null || string.IsNullOrEmpty(chunk)) return;
@@ -2402,8 +2417,19 @@ public static class Runner
             exitTcs.TrySetResult(exitCode);
         }
 
+        // A command over a limit is stopped alone. The step's record keeps which limit, for the owner and for the log.
+        var stops = new JsonArray();
+        var watch = processRunner != null ? null : CrewMemory.Watch(child, stop =>
+        {
+            stops.Add((JsonNode)stop.Json(opts.Attempt));
+            outWriter.WriteLine(stop.Json(opts.Attempt).ToJsonString());
+            try { File.WriteAllText((string.IsNullOrEmpty(opts.StructuredResultPath) ? opts.Result : opts.StructuredResultPath) + StoppedCommands, new JsonObject { ["stops"] = stops.DeepClone() }.ToJsonString() + "\n"); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        });
+
         WhenFinished(child, (code, sig) =>
         {
+            watch?.Dispose();
             _ = Task.Run(async () =>
             {
                 try { await Task.WhenAny(Task.WhenAll(outTask, errTask), Task.Delay(3000)); } catch { }

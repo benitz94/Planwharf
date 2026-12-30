@@ -446,6 +446,7 @@ public static class ProjectChecks
             process.Dispose();
             return;
         }
+        CrewMemory.Watch(process, stop => events.Output("\nPlanwharf stopped it: " + stop.Said + ".\n"), whole: true);
         try { process.StandardInput.Close(); } catch (Exception error) when (error is IOException or InvalidOperationException) { }
         var stdout = Pump(process.StandardOutput.BaseStream, events.Output);
         var stderr = Pump(process.StandardError.BaseStream, events.Output);

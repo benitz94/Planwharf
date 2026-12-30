@@ -43,7 +43,7 @@ public sealed class CrewMemoryTests : IDisposable
         process.StandardInput.Close();
         var said = await process.StandardOutput.ReadToEndAsync();
         await process.WaitForExitAsync();
-        Assert.Equal((more is null ? "" : "--user --scope --quiet --collect -p MemoryMax=50% -p MemorySwapMax=1G " + more + "\n")
+        Assert.Equal((more is null ? "" : "--user --scope --quiet --collect -p MemoryMax=55% -p MemorySwapMax=0 -p TasksMax=8000 " + more + "\n")
             + process.Id + " 500\n<-p><two words><$HOME `date` 'x' \"y\"\nz><>prompt", said);
         Assert.Equal(7, process.ExitCode);
     }
@@ -68,7 +68,11 @@ public sealed class CrewMemoryTests : IDisposable
         string Read(string file) => File.ReadAllText(Path.Combine(engine!.FullName, "Planwharf.Engine", file));
         Assert.DoesNotContain("processRunner(psi) : Process.Start(psi)", Read("Runner.cs"));
         Assert.Equal(2, Read("Runner.cs").Split("Process.Start(CrewMemory.Limit(psi))").Length - 1);
-        Assert.Contains("CrewMemory.Limit(process.StartInfo)", Read("ProjectChecks.cs"));
-        Assert.Contains("CrewMemory.Limit(process.StartInfo)", Read("AcceptanceGate.cs"));
+        Assert.Contains("CrewMemory.Watch(child", Read("Runner.cs"));
+        foreach (var file in new[] { "ProjectChecks.cs", "AcceptanceGate.cs" })
+        {
+            Assert.Contains("CrewMemory.Limit(process.StartInfo)", Read(file));
+            Assert.Contains("CrewMemory.Watch(process", Read(file));
+        }
     }
 }
