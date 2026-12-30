@@ -27,6 +27,7 @@ public static class ChatViews
 
     static Dictionary<string, string> StopLabels => new()
     {
+        ["CHECKS_UNMET"] = Strings.T("A check did not pass"),
         ["GOAL_REACHED"] = Strings.T("Goal reached"), ["LEAD_UNCONFIRMED"] = Strings.T("Finished: check the result"), ["UNREADABLE_LEAD_DECISION"] = Strings.T("Finished: check the result"),
         ["MEGATASK_LIMIT"] = Strings.T("Stopped: work limit reached"), ["NO_LEAD_AVAILABLE"] = Strings.T("Stopped: no lead available"), ["LEAD_FAILED"] = Strings.T("Stopped: the lead could not answer"),
         ["START_UNAVAILABLE"] = Strings.T("Stopped: could not start"), ["START_FAILED"] = Strings.T("Stopped: could not start"), ["NOTHING_STARTED"] = Strings.T("Stopped: no work started"),
@@ -38,7 +39,7 @@ public static class ChatViews
         CheckOutcomes.DidNotRun => Strings.T("Tests did not run"),
         CheckOutcomes.Failed => Strings.T("Checks failed"),
         CheckOutcomes.TimedOut => Strings.T("Checks timed out"),
-        _ => Strings.T("Finished: check the result")
+        _ => checks.HasUnmet ? Strings.T("A check is not confirmed") : Strings.T("Finished: check the result")
     };
 
     public static ProjectStatusView Status(JsonNode snapshot, JsonObject row)
@@ -50,6 +51,8 @@ public static class ChatViews
             return !checks.IsLegacy && !checks.HasUnmet
                 ? new(Strings.T("Goal reached"), "done")
                 : new(CheckAttentionText(checks), "attention");
+        // One state on the whole screen: it said "Stopped: checks unmet" beside "Finished" (owner, 30 December 2026).
+        if (B(auto?["enabled"]) && checks.HasUnmet && stop is "CHECKS_UNMET" or "LEAD_UNCONFIRMED" or "UNREADABLE_LEAD_DECISION") return new(CheckAttentionText(checks), "attention");
         if (B(auto?["enabled"]) && stop.Length > 0) return new(StopLabels.GetValueOrDefault(stop.Split(':')[0], Strings.T("Stopped: ") + stop.Split(':')[0].Replace('_', ' ').ToLowerInvariant()), "attention");
         if (B(auto?["enabled"])) return new(Strings.T("Crew working"), "running");
         var status = S(row["status"]) is { Length: > 0 } s ? s : "idle";
@@ -201,6 +204,8 @@ public static class ChatViews
                 ask["diagnostic"] is JsonObject, S(ask["thinking"]) is var thinking && thinking.Length > 4000 ? thinking[^4000..] : thinking, S(ask["toolRequest"])) { ModelId = S(ask["orchestratorId"]) });
         }
         var events = new List<ThreadItem>();
+        var project = Rows(snapshot["projects"]).FirstOrDefault(item => S(item["id"]) == projectId);
+        var unmetWork = project is not null && ProjectViews.ResolveCheckOutcomes(project).HasUnmet ? S(project["megaTaskId"]) is { Length: > 0 } open ? open : S(project["megaTask"]?["id"]) : "";
         var segment = 0;
         // Keep original indices: dropping an older event from the window must not rename an ID-less anchor.
         var timeline = (snapshot["execution"]?["timeline"] as JsonArray ?? []).Select((node, index) => (Event: node as JsonObject, Index: index))
@@ -210,6 +215,8 @@ public static class ChatViews
         {
             var type = S(e["type"]);
             var (kind, text) = Event(type, S(e["summary"]));
+            if (type == "MEGATASK_COMPLETED" && unmetWork.Length > 0 && S(e["reference"]?["megaTaskId"]) == unmetWork)
+                (kind, text) = ("", Strings.Format("Built, but a check did not pass: {0}", Regex.Replace(text, "^" + Regex.Escape(Strings.T("Finished: $1").Replace("$1", "")), "")));
             if (!CrewEventType(type)) segment++;
             if (text.Length == 0) continue;
             var at = T(S(e["createdAt"]));

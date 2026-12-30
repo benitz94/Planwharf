@@ -27,7 +27,14 @@ public sealed record CheckOutcomeView(
     int RuntimeChecks,
     int RequiredChecks,
     int TestsObserved,
-    int TestsReported);
+    int TestsReported)
+{
+    // The checks that did not pass, each with every run that was seen.
+    public IReadOnlyList<UnmetCheck> Unmet { get; init; } = [];
+    // The commands that had to end with an error, and did.
+    public IReadOnlyList<(string Command, int Exit)> AsExpected { get; init; } = [];
+}
+public sealed record UnmetCheck(string Command, string State, IReadOnlyList<CheckOutcomes.CheckRun> Runs);
 public sealed record WorkView(string Title, string Status, int Done, int Total, IReadOnlyList<WorkStep> Steps, IReadOnlyList<string> Results)
 {
     public GoalSplitView? GoalSplit { get; init; }
@@ -116,6 +123,7 @@ public static class ProjectViews
     };
     static Dictionary<string, string> StopSentences => new()
     {
+        ["CHECKS_UNMET"] = Strings.T("The work is built, but a check is missing or did not pass. Tell the lead to fix it."),
         ["LEAD_UNCONFIRMED"] = Strings.T("Work finished, but the lead did not confirm the goal. Check the result in the project folder."),
         ["UNREADABLE_LEAD_DECISION"] = Strings.T("Work finished, but the lead did not confirm the goal. Check the result in the project folder."),
         ["MEGATASK_LIMIT"] = Strings.T("The crew stopped after 20 pieces of work in a row. Check the result, then press Let the crew do it to go on."), ["REPEATED_FAILURE"] = Strings.T("The same work failed three times. Planwharf stopped instead of retrying it. Fix the cause, then press Let the crew do it."),
@@ -243,6 +251,10 @@ public static class ProjectViews
         var named = Adverse(state) && unresolved.Any(cmd => Adverse(StateOf(cmd)))
             ? unresolved.Where(cmd => Adverse(StateOf(cmd))).ToList()
             : unresolved;
+        var unmetChecks = !hasUnmet ? [] : named.Where(cmd => S(cmd["command"]).Trim().Length > 0)
+            .Select(cmd => new UnmetCheck(FirstLine(S(cmd["command"]).Trim()), StateOf(cmd), CheckOutcomes.Runs(effective, S(cmd["command"])))).Take(3).ToList();
+        var asExpected = (effective["commands"] as JsonArray ?? []).OfType<JsonObject>().Where(cmd => cmd["expectedExit"] is JsonValue)
+            .Select(cmd => (FirstLine(S(cmd["command"]).Trim()), I(cmd["expectedExit"]))).ToList();
         var unresolvedNames = named
             .Select(cmd => S(cmd["command"]) is { Length: > 0 } cmdName ? cmdName : S(cmd["normalizedCommand"]))
             .Where(name => !string.IsNullOrWhiteSpace(name))
@@ -263,7 +275,7 @@ public static class ProjectViews
             runtimeChecks,
             requiredChecks,
             testsObserved,
-            testsReported);
+            testsReported) { Unmet = unmetChecks, AsExpected = asExpected };
     }
     static bool IsPartOne(JsonObject? split)
     {
@@ -496,7 +508,7 @@ public static class ProjectViews
 
         var checksForStop = work?.CheckOutcomes ?? ResolveCheckOutcomes(row);
         var effectiveStopReason = stopReason == "GOAL_REACHED" && (checksForStop.HasUnmet || checksForStop.IsLegacy)
-            ? "LEAD_UNCONFIRMED"
+            ? checksForStop.HasUnmet ? "CHECKS_UNMET" : "LEAD_UNCONFIRMED"
             : stopReason;
 
         (CrewAction action, string text, string hint) = working ? (CrewAction.StopTheCrew, Strings.T("Stop the crew"), running

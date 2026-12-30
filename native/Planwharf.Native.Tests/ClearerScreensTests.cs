@@ -933,7 +933,9 @@ public class ClearerScreensTests
                 Assert.Contains("Tests did not run", texts);
                 Assert.DoesNotContain(texts, text => text.Contains("Tests passed", StringComparison.Ordinal));
                 Assert.DoesNotContain("Goal reached", texts);
-                Assert.Contains("Run the required checks so observed results are recorded, or tell the lead to fix it.", texts);
+                Assert.Contains("The crew built the work, but a check could not start, so nobody knows yet if it works. Press Tell the lead to fix it, then Send.", texts);
+                Assert.Contains("Work done, but a check did not run", texts);
+                Assert.DoesNotContain("Work finished", texts);
                 Assert.NotNull(ButtonNamed(window, "Tell the lead to fix it"));
             });
         }
@@ -964,9 +966,48 @@ public class ClearerScreensTests
             var card = (Control)((Control)line).Parent!;
             var right = push.TranslatePoint(new Avalonia.Point(push.Bounds.Width, 0), card)!.Value.X;
             Assert.True(right <= card.Bounds.Width + 0.5, $"Push ends at {right}, card is {card.Bounds.Width} wide");
-            // Owner, 14 December 2026: the Push button stands out, painted as the main action.
-            Assert.Equal(Palette.ColorOf(Palette.Accent), Palette.ColorOf(push.Background!));
+            // Owner, 30 December 2026: with a check that did not pass, the fix is the main action and the push says what it does.
+            Assert.Equal(Palette.ColorOf(Palette.Accent), Palette.ColorOf(tell.Background!));
+            Assert.NotEqual(Palette.ColorOf(Palette.Accent), Palette.ColorOf(push.Background!));
+            Assert.Contains("You can push now, but the problem goes to GitHub too.", Texts(window));
             if (Environment.GetEnvironmentVariable("PLANWHARF_PUSH_SHOT") is { Length: > 0 } shot) window.CaptureRenderedFrame()!.Save(shot);
+        }
+        finally { window.Close(); }
+    }
+
+    // Owner, 30 December 2026: "Stopped: checks unmet", a green "Finished" and "Work finished" on one screen, and a failed
+    // check of which the card said only the command.
+    [AvaloniaFact]
+    public void A_failed_check_gives_one_state_and_says_how_every_run_ended()
+    {
+        const string command = "python3 -B exp/measure.py";
+        JsonObject Ran(string attempt, int exit, string output, string? at) => new() { ["command"] = command, ["attemptId"] = attempt, ["provenance"] = CheckOutcomes.Observed, ["exitCode"] = exit, ["output"] = output, ["at"] = at };
+        var state = SampleState.Finished(stopReason: "CHECKS_UNMET", includeCheckOutcomes: false);
+        var project = state["projects"]![0]!;
+        project["checkOutcomes"] = CheckOutcomes.Aggregate([Ran("attempt-7", 2, "no such file", "2026-12-30T11:07:00Z"), Ran("attempt-9", 1, "Traceback\nAssertionError: 9120 > 8000", null)]);
+        ((JsonArray)project["results"]!).Add(new JsonObject { ["attemptId"] = "attempt-9", ["status"] = "COMPLETE", ["summary"] = "Measured.", ["createdAt"] = "2026-12-30T12:30:00Z" });
+        var mega = (string?)project["megaTaskId"] is { Length: > 0 } id ? id : (string)project["megaTask"]!["id"]!;
+        ((JsonArray)state["execution"]!["timeline"]!).Add(new JsonObject { ["id"] = "end", ["projectId"] = "weather", ["type"] = "MEGATASK_COMPLETED", ["createdAt"] = "2026-12-30T12:31:00Z",
+            ["summary"] = "Completed Measure the memory. COMMITTED.", ["reference"] = new JsonObject { ["megaTaskId"] = mega } });
+        var window = new MainWindow("v0.2.24") { Width = 1920, Height = 1080 };
+        window.Show();
+        try
+        {
+            window.Show(state);
+            window.ShowRepo("weather", "MT-1", JsonNode.Parse("""{ "local": { "exists": true, "git": true, "branch": "main", "uncommitted": 0, "changes": [] }, "comparison": { "ahead": 2 } }""")!);
+            window.UpdateLayout();
+            var texts = Texts(window).ToList();
+            Assert.Contains("Work done, but a check did not pass", texts);
+            Assert.Contains("Checks failed", texts);
+            Assert.Contains("Built, but a check did not pass: Measure the memory.", texts);
+            foreach (var other in new[] { "Work finished", "Stopped: checks unmet", "Finished: Measure the memory.", "Goal reached", "Finished: check the result" }) Assert.DoesNotContain(other, texts);
+            string At(string utc) => DateTimeOffset.Parse(utc, System.Globalization.CultureInfo.InvariantCulture).ToLocalTime().ToString("d MMM HH:mm", Strings.Culture);
+            Assert.Contains("Run 1 of 2 · attempt 7 · " + At("2026-12-30T11:07:00Z") + " · exit code 2 · failed", texts);
+            Assert.Contains("Run 2 of 2 · attempt 9 · step ended " + At("2026-12-30T12:30:00Z") + " · exit code 1 · failed", texts);
+            Assert.Contains(window.GetVisualDescendants().OfType<SelectableTextBlock>(), block => block.Text == "Traceback\nAssertionError: 9120 > 8000");
+            ButtonNamed(window, "Tell the lead to fix it")!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Assert.Contains(window.GetVisualDescendants().OfType<TextBox>(), box => box.Text == "Fix the failed check. " + command + " (exit code 1)");
+            if (Environment.GetEnvironmentVariable("PLANWHARF_CHECK_SHOT") is { Length: > 0 } shot) window.CaptureRenderedFrame()!.Save(shot);
         }
         finally { window.Close(); }
     }
@@ -992,7 +1033,9 @@ public class ClearerScreensTests
                 Assert.Contains(expectedBadge, texts);
                 Assert.DoesNotContain(texts, text => text.Contains("Tests passed", StringComparison.Ordinal));
                 Assert.DoesNotContain("Goal reached", texts);
-                Assert.Contains("Run the required checks so observed results are recorded, or tell the lead to fix it.", texts);
+                Assert.Contains(texts, text => text.StartsWith("The crew built the work, but a check ", StringComparison.Ordinal) && text.EndsWith("Press Tell the lead to fix it, then Send.", StringComparison.Ordinal));
+                Assert.Contains("Work done, but a check did not pass", texts);
+                Assert.DoesNotContain("Work finished", texts);
                 Assert.NotNull(ButtonNamed(window, "Tell the lead to fix it"));
             });
         }
@@ -1130,7 +1173,7 @@ public class ClearerScreensTests
     [InlineData("did-not-run", "Tests did not run", "Tests did not run: dotnet test")]
     [InlineData("failed", "Checks failed", "Tests failed: dotnet test")]
     [InlineData("timed-out", "Checks timed out", "Tests timed out: dotnet test")]
-    [InlineData("reported-only", "Finished: check the result", "Tests were reported, but execution was not observed.")]
+    [InlineData("reported-only", "A check is not confirmed", "Tests were reported, but execution was not observed.")]
     [InlineData("legacy", "Finished: check the result", "No observed test results recorded.")]
     public void Top_badge_and_sidebar_list_render_warn_orange_for_unmet_and_legacy_megaTask_checks(
         string kind, string expectedStatus, string expectedCardLine)

@@ -49,8 +49,8 @@ public class ChatViewsTests
     [InlineData("launch-failed", "Tests did not run")]
     [InlineData("failed", "Checks failed")]
     [InlineData("timed-out", "Checks timed out")]
-    [InlineData("reported-only", "Finished: check the result")]
-    [InlineData("unknown", "Finished: check the result")]
+    [InlineData("reported-only", "A check is not confirmed")]
+    [InlineData("unknown", "A check is not confirmed")]
     [InlineData("legacy", "Finished: check the result")]
     public void Project_status_never_claims_done_when_checks_are_unmet_or_legacy(string checkKind, string expectedText)
     {

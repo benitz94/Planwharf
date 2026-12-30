@@ -130,7 +130,6 @@ public sealed class StringsTests
             "All {0} finished, but checks failed: check the result before you rely on it.",
             "All {0} finished, but checks timed out: check the result before you rely on it.",
             "All {0} finished, but no observed checks were recorded: check the result before you rely on it.",
-            "Run the required checks so observed results are recorded, or tell the lead to fix it.",
             "Tests passed and verification confirmed the goal."
         ];
 

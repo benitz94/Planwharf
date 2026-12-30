@@ -603,6 +603,77 @@ public class CheckOutcomesTests
         }
     }
 
+    static JsonObject Seen(string command, int exit, string output, string attempt = "a") => new() { ["command"] = command, ["attemptId"] = attempt, ["provenance"] = "observed", ["exitCode"] = exit, ["output"] = output };
+    static JsonObject Says(string command, string status, string evidence, string attempt = "a") => new() { ["command"] = command, ["attemptId"] = attempt, ["provenance"] = "reported", ["status"] = status, ["evidence"] = evidence };
+
+    // Owner, 30 December 2026: a search with rg stopped the work as "Tests did not run".
+    [Theory]
+    [InlineData("rg -n 'old_name' src", 127, "/bin/bash: line 1: rg: command not found", false)]
+    [InlineData("rg -n 'old_name' src", 127, "Command exited with code 127.\n\nCommand output:\n/bin/bash: line 1: rg: command not found", false)]
+    [InlineData("rg -n 'old_name' src", 1, "Exit code 1", false)]
+    [InlineData("rg -n 'old_name' src", 2, "Exit code 2\nrg: src: No such file or directory", true)]
+    [InlineData("npm test", 127, "/bin/bash: line 1: npm: command not found", true)]
+    [InlineData("rg -n x src && npm test", 127, "/bin/bash: line 1: rg: command not found", true)]
+    public void A_search_that_is_not_installed_or_finds_nothing_is_no_test_that_did_not_run(string command, int exit, string output, bool unmet)
+    {
+        Assert.Equal(unmet, CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([Seen("npm run lint", 0, "ok"), Seen(command, exit, output)])));
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([Seen(command, exit, output)])));
+    }
+
+    // Owner, 30 December 2026: a test started with a variable that turns its guard on ends with 2 on purpose.
+    const string Guarded = "FUMO_GUARD=1 python3 -B exp/test_adapter.py", Plain = "python3 -B exp/test_adapter.py";
+    [Theory]
+    [InlineData(2, "refused: it is already running, the tests did not run", true, false)]
+    [InlineData(2, "refused", true, false)]
+    // The code is not the one it says, or it is one that only says that something broke.
+    [InlineData(1, "AssertionError", true, true)]
+    [InlineData(127, "python3: command not found", true, true)]
+    // A test that only ever fails cannot call its failure expected.
+    [InlineData(2, "refused", false, true)]
+    public void A_test_ends_as_expected_only_when_the_same_test_also_passes_without_the_variable(int exit, string output, bool normalPasses, bool unmet)
+    {
+        var entries = new List<JsonObject> { Seen("npm run lint", 0, "ok"), Seen(Guarded, exit, output), Says(Guarded, "PASSED", "Expected exit 2: the guard refused and the tests did not run") };
+        entries.Add(normalPasses ? Seen(Plain, 0, "OK") : Seen("python3 -B exp/other.py", 0, "OK"));
+        var checks = CheckOutcomes.Aggregate(entries);
+        Assert.Equal(unmet, CheckOutcomes.HasUnmetRequiredChecks(checks));
+        Assert.Equal(unmet, CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Recompute(checks)));
+        var guarded = checks["commands"]!.AsArray().OfType<JsonObject>().Single(item => (string?)item["command"] == Guarded);
+        Assert.Equal(unmet ? null : 2, (int?)guarded["expectedExit"]);
+        // Said to be expected, but never seen to run: no proof.
+        entries.RemoveAt(1);
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate(entries)));
+    }
+
+    // Owner, 30 December 2026: the card must tell every run of a check, with its code, its time and what it printed.
+    [Fact]
+    public void Every_run_of_a_check_is_told_once_in_order_from_the_log()
+    {
+        string Row(string id, int exit, string said) => new JsonObject { ["type"] = "assistant", ["message"] = new JsonObject { ["content"] = new JsonArray(new JsonObject
+                { ["type"] = "tool_use", ["id"] = id, ["name"] = "Bash", ["input"] = new JsonObject { ["command"] = Plain } }) } }.ToJsonString() + "\n"
+            + new JsonObject { ["type"] = "user", ["message"] = new JsonObject { ["content"] = new JsonArray(new JsonObject
+                { ["type"] = "tool_result", ["tool_use_id"] = id, ["is_error"] = exit != 0, ["content"] = exit == 0 ? said : "Exit code " + exit + "\n" + said }) } }.ToJsonString() + "\n";
+        var log = Row("a", 2, "no such file") + Row("b", 0, "OK") + Row("c", 1, "AssertionError: 3 != 4");
+        var technical = ActivityEvidence.ClaudeCheckEvidence(log, [Plain], line => line.Contains("no such file") ? "2026-12-30T11:07:00.000Z" : line.Contains("3 != 4") ? "2026-12-30T11:09:00.000Z" : null);
+        var checks = WorkerResult.ClassifyChecks(new JsonObject { ["attemptId"] = "attempt-7", ["status"] = "COMPLETE", ["tests"] = new JsonArray(new JsonObject { ["command"] = Plain, ["status"] = "FAILED", ["evidence"] = "x" }) }, 0, technical);
+        Assert.Equal(new CheckOutcomes.CheckRun[]
+        {
+            new("attempt-7", "2026-12-30T11:07:00.000Z", 2, CheckOutcomes.Failed, "no such file"),
+            new("attempt-7", null, 0, CheckOutcomes.Passed, "OK"),
+            new("attempt-7", "2026-12-30T11:09:00.000Z", 1, CheckOutcomes.Failed, "AssertionError: 3 != 4")
+        }, CheckOutcomes.Runs(CheckOutcomes.Recompute(checks), Plain));
+        // Without the whole log, the same run read twice is told once, and another attempt is another run.
+        Assert.Equal([1, 0], CheckOutcomes.Runs(CheckOutcomes.Aggregate([Seen(Plain, 1, "Exit code 1\nlong\nbad"), Seen(Plain, 1, "bad"), Seen(Plain, 0, "OK", "b")]), Plain).Select(run => run.Exit ?? -1));
+    }
+
+    [Fact]
+    public void A_failing_suite_cannot_be_called_expected()
+    {
+        foreach (var command in new[] { "npm test", "CI=1 npm test", "env CI=1 dotnet test native" })
+            Assert.True(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([Seen("npm run lint", 0, "ok"), Seen(command, 1, "3 failed"), Says(command, "PASSED", "Expected exit 1")])));
+        // The normal run failed too, after the one that passed.
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([Seen(Plain, 0, "OK"), Seen(Guarded, 2, "refused"), Says(Guarded, "PASSED", "Expected exit 2"), Seen(Plain, 1, "failed")])));
+    }
+
     // Owner, 27 December 2026: a mistyped folder of Planwharf and a summary that spoke of a timeout held good work back.
     [Fact]
     public void Looking_in_Planwharfs_own_folder_and_words_about_a_timeout_do_not_hold_verified_work_back()

@@ -161,7 +161,7 @@ public static class ActivityEvidence
     /// Only the last run of a check counts, and commands the worker did not name (a search that finds nothing exits 1)
     /// are not checks.
     /// </summary>
-    public static JsonObject ClaudeCheckEvidence(string? log, IEnumerable<string> checks)
+    public static JsonObject ClaudeCheckEvidence(string? log, IEnumerable<string> checks, Func<string, string?>? when = null)
     {
         var order = new List<JsonObject>();
         var byId = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
@@ -206,6 +206,7 @@ public static class ActivityEvidence
                     }
                     var safe = Redact(output);
                     ran["output"] = safe.Length > 1000 ? safe[^1000..] : safe;
+                    if ((TryString(row["timestamp"]) ?? when?.Invoke(line)) is { } at) ran["at"] = at;
                 }
             }
         }
@@ -219,7 +220,7 @@ public static class ActivityEvidence
     /// What it reads and writes after a check pushes that check out of the bounded tail: checks the verifier had really
     /// run read as "reported only", and finished work stopped (owner's attempt-288, 23 December 2026).
     /// </summary>
-    public static JsonObject AntigravityCheckEvidence(string? log, IEnumerable<string> checks)
+    public static JsonObject AntigravityCheckEvidence(string? log, IEnumerable<string> checks, Func<string, string?>? when = null)
     {
         var order = new List<JsonObject>();
         foreach (var line in (log ?? "").Split('\n'))
@@ -240,6 +241,7 @@ public static class ActivityEvidence
                 ["protocol"] = "antigravity-step", ["provenance"] = "observed", ["tool"] = "run_command", ["command"] = command,
                 ["exitCode"] = code, ["output"] = safe.Length > 1000 ? safe[^1000..] : safe
             });
+            if (when?.Invoke(line) is { } at) order[^1]["at"] = at;
         }
         return Settling(order, checks);
     }
@@ -248,7 +250,7 @@ public static class ActivityEvidence
     /// The same for a Codex worker. Its commits, diffs and notes after the long suites pushed those out of the tail, and
     /// a whole verification read as "reported only" (owner's attempt-296, 23 December 2026).
     /// </summary>
-    public static JsonObject CodexCheckEvidence(string? log, IEnumerable<string> checks)
+    public static JsonObject CodexCheckEvidence(string? log, IEnumerable<string> checks, Func<string, string?>? when = null)
     {
         var order = new List<JsonObject>();
         foreach (var line in (CompactCodexPlain(log, several: true) ?? "").Split('\n'))
@@ -265,6 +267,7 @@ public static class ActivityEvidence
                 ["protocol"] = "item-events", ["provenance"] = "observed", ["tool"] = "command_execution", ["command"] = UnwrapShell(command),
                 ["exitCode"] = code, ["output"] = safe.Length > 1000 ? safe[^1000..] : safe
             });
+            if (when?.Invoke(line) is { } at) order[^1]["at"] = at;
         }
         return Settling(order, checks);
     }
@@ -304,6 +307,14 @@ public static class ActivityEvidence
             var found = (JsonObject)last.Entry.DeepClone();
             found["ranCommand"] = Redact(TryString(found["command"]));
             found["command"] = check;
+            // The card tells every run of the check, not only the last (owner, 30 December 2026).
+            var runs = order.Where(entry => entry["exitCode"] is not null && CommandProof.Relate(TryString(entry["command"]), check) == CommandProof.Relation.IsCheck).ToList();
+            if (runs.Count > 1)
+                found["runs"] = new JsonArray(runs.TakeLast(20).Select(entry => (JsonNode)new JsonObject
+                {
+                    ["exitCode"] = entry["exitCode"]!.DeepClone(), ["at"] = entry["at"]?.DeepClone(),
+                    ["output"] = TryString(entry["output"]) is { Length: > 400 } said ? said[^400..] : TryString(entry["output"])
+                }).ToArray());
             entries.Add((JsonNode)found);
         }
         return new JsonObject { ["entries"] = entries };
@@ -404,12 +415,15 @@ public static class ActivityEvidence
         + @"(?:Duration: [\dhms. ]+\r?\n\s*)?Command exited with code (-?\d+)\.", Js);
     static readonly Regex OutputTitle = new(@"^\s*(?:Command output:[ \t]*(?:\r?\n|$))?", Js);
 
-    /// <summary>What the command itself printed, without the lines that an Antigravity worker's tool writes before it.</summary>
+    /// <summary>What the command itself printed, without the lines that the tool of an Antigravity or a Claude worker writes before it.</summary>
     public static string CommandOutput(string? output)
     {
         var text = output ?? "";
         var exit = AntigravityExit.Match(text);
-        return exit.Success ? OutputTitle.Replace(text[exit.Length..], "", 1) : text;
+        if (exit.Success) return OutputTitle.Replace(text[exit.Length..], "", 1);
+        // Claude's tool writes "Exit code 1" before what a failed command printed.
+        var claude = ClaudeExit.Match(text);
+        return claude.Success ? text[claude.Length..] : text;
     }
 
     static readonly Regex StructuredHint = new(@"^\s*[\[{]|""(?:event|step_update|tool_name|tool_info|item|type)""\s*:", Js);
