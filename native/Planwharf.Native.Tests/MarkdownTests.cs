@@ -25,4 +25,15 @@ public class MarkdownTests
         Assert.Equal("Line one\nline two", blocks[0].Text);
         Assert.Equal("After a gap", blocks[1].Text);
     }
+
+    [Fact]
+    public void A_table_is_read_as_rows_and_cells_and_a_bar_in_a_sentence_is_not_a_table()
+    {
+        var blocks = Markdown.Parse("Before\n| Part | State |\n|:---|---:|\n| `a|b` | **works** |\n| x \\| y | |\nAfter");
+        Assert.Equal([BlockKind.Paragraph, BlockKind.Table, BlockKind.Paragraph], blocks.Select(b => b.Kind));
+        Assert.Equal([["Part", "State"], ["`a|b`", "**works**"], ["x | y", ""]], blocks[1].Rows!);
+        Assert.Equal("After", blocks[2].Text);
+        Assert.Equal([["Part", "State"], ["a", "b"]], Markdown.Parse("Part | State\n--- | ---\na | b")[0].Rows!);
+        Assert.All(Markdown.Parse("one | two\n---\nthree"), block => Assert.NotEqual(BlockKind.Table, block.Kind));
+    }
 }

@@ -45,18 +45,12 @@ public class DecisionsSectionEdgeTests
     static IEnumerable<string> Texts(Control control) =>
         control.GetVisualDescendants().OfType<TextBlock>().Select(block => block.Text).Where(text => !string.IsNullOrEmpty(text))!;
 
-    static Border HeadingTile(SectionCard card)
+    // The heading's icon is drawn in the section's colour, with no box behind it.
+    static void AssertIcon(SectionCard card, IBrush color)
     {
-        return Assert.Single(card.GetVisualDescendants().OfType<Border>(), border =>
-            border.Width == 28 && border.Height == 28);
-    }
-
-    static void AssertTile(SectionCard card, IBrush color, IBrush soft)
-    {
-        var tile = HeadingTile(card);
-        Assert.Same(soft, tile.Background);
-        Assert.Equal(28, tile.Width);
-        var strokes = tile.GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Path>().ToList();
+        var icon = card.GetVisualDescendants().OfType<Viewbox>().First();
+        Assert.Equal(20, icon.Width);
+        var strokes = icon.GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Path>().ToList();
         Assert.NotEmpty(strokes);
         Assert.All(strokes, path => Assert.Same(color, path.Stroke));
     }
@@ -89,7 +83,7 @@ public class DecisionsSectionEdgeTests
         try
         {
             var open = Group(window, "Open (1)");
-            AssertTile(open, Palette.Warn, Palette.WarnSoft);
+            AssertIcon(open, Palette.Warn);
             Assert.Single(Groups(window));
             var card = Assert.Single(DecisionCards(open));
             Assert.Same(Palette.Danger, card.BorderBrush);
@@ -114,7 +108,7 @@ public class DecisionsSectionEdgeTests
             var answered = Group(window, "Answered decisions (1)");
             Assert.Contains("No decisions waiting", Texts(open));
             Assert.Empty(DecisionCards(open));
-            AssertTile(answered, Palette.Muted, Palette.Surface2);
+            AssertIcon(answered, Palette.Muted);
             var card = Assert.Single(DecisionCards(answered));
             Assert.Same(Palette.Line, card.BorderBrush);
             var question = answered.GetVisualDescendants().OfType<TextBlock>().Single(block => block.Text == "Use Celsius or Fahrenheit by default?");

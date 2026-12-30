@@ -4,6 +4,14 @@ using Planwharf.Engine;
 
 namespace Planwharf.Native;
 
+// The widths of the project list, of the open panel and of the goal column.
+sealed record ColumnWidths(double Projects = ColumnWidths.UsualProjects, double Panel = ColumnWidths.UsualPanel, double Goal = ColumnWidths.UsualGoal)
+{
+    public const double UsualProjects = 260, UsualPanel = 380, UsualGoal = 250;
+
+    public ColumnWidths Kept() => new(Math.Clamp(Projects, 180, 500), Math.Clamp(Panel, 300, 900), Math.Clamp(Goal, 200, 600));
+}
+
 // The window's own preferences, kept on this computer: the theme, the text colour, and which
 // engine to start next (Node by default, or C# for testing). Stored in native-window.json.
 static class Prefs
@@ -15,6 +23,9 @@ static class Prefs
     public static string Ink { get; private set; } = "white";
     public static string Accent { get; private set; } = "purple";
     public static AlertOptions Alerts { get; private set; } = new();
+    // How large everything is drawn (1 is the usual size), and the widths the owner gave the columns.
+    public static double TextSize { get; private set; } = 1;
+    public static ColumnWidths Columns { get; internal set; } = new();
     // "node" or "csharp". Missing, invalid or unreadable values read as Node.
     public static string Engine { get; private set; } = EngineChoice.Node;
 
@@ -25,6 +36,8 @@ static class Prefs
         Ink = "white";
         Accent = "purple";
         Alerts = new();
+        TextSize = 1;
+        Columns = new();
         Engine = EngineChoice.Node;
         CrewLimits.Current = CrewLimits.Usual;
         try
@@ -32,6 +45,10 @@ static class Prefs
             var saved = JsonNode.Parse(System.IO.File.ReadAllText(File));
             Alerts = AlertOptions.Read(saved);
             if (saved?["crewLimits"] is JsonValue kept && kept.TryGetValue<string>(out var limits)) CrewLimits.Current = CrewLimits.Read(limits);
+            static double? Number(JsonNode? value) => value is JsonValue number && number.TryGetValue<double>(out var read) && double.IsFinite(read) ? read : null;
+            TextSize = Math.Clamp(Number(saved?["textSize"]) ?? 1, 0.8, 1.6);
+            Columns = new ColumnWidths(Number(saved?["projectsWidth"]) ?? ColumnWidths.UsualProjects, Number(saved?["panelWidth"]) ?? ColumnWidths.UsualPanel,
+                Number(saved?["goalWidth"]) ?? ColumnWidths.UsualGoal).Kept();
             if (saved?["theme"]?.GetValue<string>() is "light" or "dark") Theme = saved["theme"]!.GetValue<string>();
             if (saved?["ink"]?.GetValue<string>() is { Length: > 0 } ink) Ink = ink;
             if (saved?["accent"]?.GetValue<string>() is { Length: > 0 } accent) Accent = accent;
@@ -53,10 +70,13 @@ static class Prefs
     // Theme, ink, accent and alerts still apply in memory when the write fails (until the window
     // closes). The engine preference only updates in memory after a successful write, because a
     // failed engine save must not be announced as saved.
-    public static bool Save(string? theme = null, string? ink = null, string? accent = null, AlertOptions? alerts = null, string? engine = null, CrewLimits? limits = null)
+    public static bool Save(string? theme = null, string? ink = null, string? accent = null, AlertOptions? alerts = null, string? engine = null, CrewLimits? limits = null,
+        double? textSize = null, ColumnWidths? columns = null)
     {
         if (limits != null) CrewLimits.Current = limits;
         if (alerts != null) Alerts = alerts;
+        if (textSize != null) TextSize = Math.Clamp(textSize.Value, 0.8, 1.6);
+        if (columns != null) Columns = columns.Kept();
         if (theme != null) Theme = theme == "light" ? "light" : "dark";
         if (ink != null) Ink = ink;
         if (accent != null) Accent = accent;
@@ -89,6 +109,10 @@ static class Prefs
             json["alertNotification"] = Alerts.Notification;
             json["alertFlash"] = Alerts.Flash;
             json["alertSound"] = Alerts.Sound;
+            json["textSize"] = TextSize;
+            json["projectsWidth"] = Columns.Projects;
+            json["panelWidth"] = Columns.Panel;
+            json["goalWidth"] = Columns.Goal;
             json["engine"] = nextEngine;
             json["crewLimits"] = CrewLimits.Current.ToString();
             System.IO.File.WriteAllText(temporary, json.ToJsonString());

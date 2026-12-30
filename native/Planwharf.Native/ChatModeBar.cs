@@ -16,15 +16,15 @@ public sealed class ChatModeBar : StackPanel
     static readonly string[] Modes = [Talk, Plan];
 
     readonly Dictionary<string, ToggleButton> buttons = new();
-    readonly TextBlock hint = new() { FontSize = 12, Foreground = Palette.Muted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 8) };
+    readonly TextBlock hint = new() { FontSize = 13, Foreground = Palette.Muted, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
     Func<string, Task>? pick;
     string mode = Plan;
     bool applying;
 
     public ChatModeBar()
     {
-        Spacing = 0;
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        Margin = new Thickness(0, 0, 0, 8);
+        var row = new WrapPanel { ItemSpacing = 6 };
         foreach (var name in Modes)
         {
             var button = Look.Tab(LabelOf(name), IconOf(name));
@@ -33,8 +33,8 @@ public sealed class ChatModeBar : StackPanel
             buttons[name] = button;
             row.Children.Add(button);
         }
+        row.Children.Add(hint);
         Children.Add(row);
-        Children.Add(hint);
         Show(Plan);
     }
 

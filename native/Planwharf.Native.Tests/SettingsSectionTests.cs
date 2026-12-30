@@ -119,6 +119,8 @@ public class SettingsSectionTests
         "switch: Sound",
         "chip: Light",
         "chip: Dark",
+        "Text size", "chip: Small", "chip: Normal size", "chip: Large", "chip: Very large",
+        "Ctrl with + or − does the same, and Ctrl with 0 goes back. To make a column wider or narrower, drag its edge with the mouse.",
         "Main colour",
         "chip: Green", "chip: Blue", "chip: Purple", "chip: Teal", "chip: Orange", "chip: Pink", "chip: Red", "chip: Gold",
         .. dark ? new[] { "Text colour", "chip: White", "chip: Silver", "chip: Cream", "chip: Yellow", "chip: Amber", "chip: Peach", "chip: Coral", "chip: Pink", "chip: Lavender", "chip: Sky", "chip: Turquoise", "chip: Mint", "chip: Lime" } : [],
