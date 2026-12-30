@@ -743,6 +743,21 @@ public static class Plan
         return notebook;
     }
 
+    // Only the name shown to the owner. The id, the folder, the notes and the work stay as they are.
+    public static JsonObject RenameProject(JsonNode? data, string id, string name)
+    {
+        if (data is not JsonObject existing || !Validate(existing)) throw Error("The saved notebook is invalid.");
+        if (string.IsNullOrWhiteSpace(name)) throw Error("Enter a name.");
+        if (name.Trim().Length > 100) throw Error("Use a name of at most 100 characters.");
+        var next = CloneObject(existing);
+        var project = IsNumber(next["schema"], 1) ? next["project"] as JsonObject
+            : (next["projects"] as JsonArray ?? []).OfType<JsonObject>().Select(item => item["project"] as JsonObject).FirstOrDefault(item => StringProp(item, "id") == id);
+        if (project is null || StringProp(project, "id") != id) throw Error("Project not found.");
+        project["name"] = name.Trim();
+        if (!Validate(next)) throw Error("The updated notebook is invalid.");
+        return next;
+    }
+
     public static JsonObject ResetProject(JsonNode? data, JsonObject? input, string timestamp)
     {
         if (data is not JsonObject existing || !Validate(existing)) throw Error("The saved notebook is invalid.");
