@@ -642,10 +642,13 @@ public static partial class EngineRoutes
         var input = RequireObject(ReadJson(request));
         if (!IsString(input["version"], out var version)
             || !IsString(input["projectId"], out var projectId)
-            || !OnlyKeys(input, "version", "projectId", "timing", "deadlineAt"))
+            || !OnlyKeys(input, "version", "projectId", "timing", "deadlineAt", "again"))
             throw new RouteFailure(400, "Invalid data.");
 
         var startOptions = new JsonObject();
+        // The goal was already agreed once: starting it again asks no interview.
+        if (input["again"]?.GetValueKind() == JsonValueKind.True)
+            startOptions["grillContext"] = "The owner started this goal again. Decide open questions yourself and report your assumptions.";
         if (input.ContainsKey("timing") && input["timing"] is not null)
             startOptions["timing"] = input["timing"]!.DeepClone();
         if (input.ContainsKey("deadlineAt") && input["deadlineAt"] is not null)

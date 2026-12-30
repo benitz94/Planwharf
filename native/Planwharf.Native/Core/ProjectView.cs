@@ -61,7 +61,7 @@ public sealed record PrerequisitesView(string State, string Message, IReadOnlyLi
     public bool Unknown => State == "unknown";
     public string Signature => State + "|" + string.Join(";", Problems.Select(p => p.Tool + p.Status + p.Text + p.InstallCommand + p.DownloadUrl)) + "|" + string.Join(";", Issues);
 }
-public enum CrewAction { None, LetTheCrewDoIt, StopTheCrew, Approve, Resume, StopWork }
+public enum CrewAction { None, LetTheCrewDoIt, StopTheCrew, Approve, Resume, StopWork, StartAgain }
 public sealed record ProjectView(string Id, string Name, string Status, IReadOnlyList<ChatMessage> Messages, WorkView? Work,
     CrewAction Action, string ActionText, string Hint, string? NextGoal, string? MegaTaskId)
 {
@@ -515,6 +515,9 @@ public static class ProjectViews
                 ? Strings.T("The crew is working. You can keep chatting with the lead and change models at any time.")
                 : S(row["status"]) == "complete" ? Strings.T("The work is done. The lead is checking the result and deciding the next step; Stop the crew if it should not go on.")
                 : Strings.T("A step stopped before the work was done. The lead is deciding how to go on; Stop the crew if it should not go on."))
+            // The engine refused this proposal and marked it: Approve would only be refused again.
+            : S(row["status"]) == "needs_approval" && S(row["goalSplit"]?["heldMegaTaskId"]) is { Length: > 0 } heldId && heldId == S(row["megaTaskId"])
+                ? (CrewAction.StartAgain, Strings.T("Start the goal again"), Strings.T("This goal was already split into parts, so this proposal cannot start. Start the goal again: the lead plans it anew."))
             : S(row["status"]) == "needs_approval" ? (CrewAction.Approve, Strings.T("Approve and start"), Strings.T("The lead proposed some work. Approve it, or tell the lead what to change."))
             : B(row["canStop"]) ? (CrewAction.StopWork, Strings.T("Stop work"), Strings.T("Work in progress. You can keep chatting with the lead."))
             : B(row["canResume"]) ? (CrewAction.Resume, Strings.T("Resume"), (effectiveStopReason.Length > 0 && effectiveStopReason != "GOAL_REACHED" ? StopSentence(effectiveStopReason) + " " : "")

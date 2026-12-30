@@ -1030,6 +1030,21 @@ public sealed class EngineRoutesTests
     }
 
     [Fact]
+    public async Task Starting_a_goal_again_ends_its_split_and_asks_no_interview()
+    {
+        using var world = new World { UseDiskPlan = true };
+        world.WriteNotebook();
+        world.Orchestrator.EntryRow("alpha")["goalSplit"] = new JsonObject { ["version"] = 1, ["stage"] = "complete" };
+        var version = JsonNode.Parse((await world.Send("GET", "/api/plan")).Body)!["version"]!.GetValue<string>();
+        var started = await world.Send("POST", "/api/orchestrator/start", JsonSerializer.Serialize(new { version, projectId = "alpha", timing = "discretion", again = true }));
+        Assert.Equal(201, started.StatusCode);
+        Assert.Null(world.Orchestrator.EntryRow("alpha")["goalSplit"]);
+        var tasks = JsonNode.Parse((await world.Send("GET", "/api/plan")).Body)!["plan"]!["projects"]![0]!["tasks"]!.AsArray();
+        Assert.Equal("running", tasks[^1]!["status"]!.GetValue<string>());
+        Assert.NotEqual("grill", JsonNode.Parse(started.Body)!["phase"]?.GetValue<string>());
+    }
+
+    [Fact]
     public async Task Approve_and_resume_routes_refuse_missing_tools_preserve_state_and_recover_after_check_again()
     {
         using var world = new World { UseDiskPlan = true };

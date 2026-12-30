@@ -220,19 +220,29 @@ public sealed partial class Orchestrator
         {
             // A part that stopped with no worker alive (a blocked or failed step) may be finished by the lead's new
             // proposal: it goes on as that part, without a second judgement (owner, 12 December 2026, job 75 part 1).
-            if (Text(done["stage"]) is "tasked" or "proposed" && GoalSplitPartStopped(done))
+            // The same for a part that finished and is not merged yet: the lead checks or completes it on its branch
+            // (owner's Nakama, 31 December 2026).
+            var finished = GoalSplitPartFinished(done);
+            if (Text(done["stage"]) is "tasked" or "proposed" or "built" && (finished || GoalSplitPartStopped(done)))
             {
+                var number = done["partNumber"]?.ToString() ?? "1";
+                if (Text(done["stage"]) == "built") done["builtBefore"] = true;
                 done["partTaskId"] = task.Id;
                 done["stage"] = "tasked";
+                done.Remove("heldMegaTaskId");
+                GoalSplitUnpause(projectId);
                 GoalSplitAdopt(projectId, done, task, mega);
-                NoteOnce(projectId, "goal-split-recovery:" + goalId + ":" + task.Id,
-                    $"Part 1 (\"{Text(done["partTitle"])}\") stopped before it was finished; this work finishes it. The goal is not split again.");
+                NoteOnce(projectId, "goal-split-recovery:" + goalId + ":" + task.Id, finished
+                    ? $"Part {number} (\"{Text(done["partTitle"])}\") is finished; this work goes on with it, on branch {Text(done["branch"])}. The goal is not split again, and the next part starts once this one is merged."
+                    : $"Part {number} (\"{Text(done["partTitle"])}\") stopped before it was finished; this work finishes it. The goal is not split again.");
                 Persist();
                 return proceed;
             }
             // Never split the same goal twice: another task for it waits until the owner starts the goal again.
-            var held = $"This goal was already split into parts; part 1 is \"{Text(done["partTitle"])}\". " +
-                "Planwharf does not split it again or start other work for it. Start the goal again to have it judged anew.";
+            // The window reads the mark and offers that button in place of Approve.
+            if (mega is not null) done["heldMegaTaskId"] = Text(mega["id"]);
+            var held = $"This goal was already split into parts; part {done["partNumber"]?.ToString() ?? "1"} is \"{Text(done["partTitle"])}\". " +
+                "Planwharf does not split it again or start other work for it. Press Start the goal again to have it judged anew.";
             NoteOnce(projectId, "goal-split-again:" + goalId + ":" + task.Id, held);
             Persist();
             return new(false, held, StopReason: "GOAL_ALREADY_SPLIT");
@@ -475,6 +485,18 @@ public sealed partial class Orchestrator
         return !subs.Any(sub => Text(sub["status"]) == "RUNNING")
             && subs.Any(sub => Text(sub["status"]) is "BLOCKED" or "FAILED");
     }
+
+    // Every step of the part ended well, whether or not its commit and its checks let it count as built.
+    bool GoalSplitPartFinished(JsonObject record)
+    {
+        var id = Text(record["replacementMegaTaskId"]);
+        var subs = id.Length == 0 ? [] : WholeGoalSubs(id);
+        return subs.Count > 0 && subs.All(sub => Text(sub["status"]) == "COMPLETE");
+    }
+
+    // The running task is only a proposal of the lead that nobody approved: nothing of it has run.
+    bool GoalSplitOnlyProposed(string projectId, NotebookTask task) =>
+        Bridge.Find(projectId, task.Id) is { } mega && Text(mega["status"]) == "READY_FOR_APPROVAL" && !Truthy(mega["approvedMegaTaskId"]);
 
     static bool GoalSplitStarted(JsonObject record) => Text(record["stage"]) is "cancelled" or "tasked" or "proposed" or "built" or "merged" or "complete";
 
@@ -805,7 +827,7 @@ public sealed partial class Orchestrator
             Persist();
             return false;
         }
-        if (!planFile.UpdatePartStatus(folder, Text(record["goal"]), partId, "built", commit))
+        if (!planFile.UpdatePartStatus(folder, Text(record["goal"]), partId, "built", commit, again: Truthy(record["builtBefore"])))
         {
             NoteOnce(projectId, "goal-part-unsaved:" + partId, $"Part {partNumber} finished, but .planwharf/plan.md could not record it as built.");
             Persist();
@@ -815,6 +837,7 @@ public sealed partial class Orchestrator
         record["stage"] = "built";
         record["commit"] = commit;
         record["builtAt"] = _now();
+        record.Remove("builtBefore"); record.Remove("heldMegaTaskId");
         Note(projectId, $"Part {partNumber}, \"{Text(record["partTitle"])}\", is built at {commit}. The goal is not finished: " +
             $"the next part does not start until part {partNumber} is merged.");
         Persist();
@@ -974,7 +997,9 @@ public sealed partial class Orchestrator
         if (item is null || task is null || ProjectWorkspace.LinkedWorkspace(item.Folder) != folder
             || GoalSplitting.GoalId(GoalSizeGoal(item)) != Text(record["goalId"])) return false;
         var currentStage = Text(record["stage"]);
-        if (currentStage is "built" or "merged" or "proposed" or "tasked" && task.Id != Text(record["partTaskId"])) return false;
+        // A proposal nobody approved does not hold the chain: when the part is merged, the next part takes its place.
+        var replaced = currentStage is "built" or "merged" && task.Id != Text(record["partTaskId"]) && GoalSplitOnlyProposed(projectId, task);
+        if (currentStage is "built" or "merged" or "proposed" or "tasked" && task.Id != Text(record["partTaskId"]) && !replaced) return false;
         if (currentStage is "preparing" or "prepared" && (int?)record["partNumber"] >= 2
             && task.Id != Text(record["previousTaskId"]) && !GoalSplitIsPart(record, task)) return false;
         var settings = Store["autonomy"]?[projectId] as JsonObject;
@@ -1044,7 +1069,9 @@ public sealed partial class Orchestrator
                 }
                 if (autonomous && (settings!["approved"] as JsonArray)?.Count >= Autonomy.LIMITS.MaxMegaTasks)
                 { Fail("MEGATASK_LIMIT", "The split chain reached the MegaTask limit.", "MEGATASK_LIMIT"); return false; }
-                record["previousTaskId"] = record["partTaskId"]?.DeepClone();
+                if (replaced) Note(projectId, $"The proposal \"{task.Title}\" was set aside: part {record["partNumber"]?.ToString()} is merged, so the next part starts.");
+                record["previousTaskId"] = task.Id;
+                record.Remove("heldMegaTaskId"); record.Remove("builtBefore");
                 record["previousNumber"] = record["partNumber"]?.DeepClone();
                 record["partId"] = next.Id;
                 record["partNumber"] = next.Number;
