@@ -74,8 +74,19 @@ public static class CommandProof
     /// (owner's attempt-392, 27 December 2026). With -q the exit code is what was asked for, so it stays a check.
     /// </summary>
     public static bool FoundNothing(string? command, int? exit, string? output) =>
-        exit == 1 && string.IsNullOrWhiteSpace(ActivityEvidence.CommandOutput(output)) && Split(ActivityEvidence.UnwrapShell(command ?? "")) is { } parts &&
+        exit == 1 && string.IsNullOrWhiteSpace(ActivityEvidence.CommandOutput(output)) && OneSearch(command);
+
+    static bool OneSearch(string? command) => Split(ActivityEvidence.UnwrapShell(command ?? "")) is { } parts &&
         parts.All(part => part.Before is "" or "&&") && parts.Where(part => Folder(part.Text) is null).ToList() is [var only] && Searches.IsMatch(only.Text);
+
+    static readonly Regex NoSearchProgram = new(@"^(?:\S+: )(?:.*: )?(?:rg|grep)(?:: |\b.*)not found\s*$|^'?(?:rg|grep)'? is not recognized", RegexOptions.CultureInvariant | RegexOptions.Multiline);
+
+    /// <summary>
+    /// A search with a program that this computer does not have: the worker then searches another way. It is no test that
+    /// did not run (owner, 30 December 2026: "Tests did not run" for a search with rg).
+    /// </summary>
+    public static bool NoSearchHere(string? command, int? exit, string? output) =>
+        exit is 127 or 1 && NoSearchProgram.IsMatch(ActivityEvidence.CommandOutput(output)) && OneSearch(command);
 
     static readonly Regex NoSuchCommit = new(@"^fatal: (?:bad object |bad revision |invalid object name |ambiguous argument .*unknown revision|invalid revision range )",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Multiline);
@@ -89,6 +100,7 @@ public static class CommandProof
         exit == 128 && NoSuchCommit.IsMatch(ActivityEvidence.CommandOutput(output)) && OnlyShows(ActivityEvidence.UnwrapShell(command ?? ""));
 
     static readonly Regex Expected = new(@"^\s*expected exit(?: code)?\s*[:=]?\s*(\d{1,3})\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    public static bool SaysExpected(string? evidence) => Expected.IsMatch(evidence ?? "");
     // A word of the command that names a check ("unittest", "--test", "test:unit"), or a script file named after one.
     static readonly Regex NamesCheck = new(
         @"(?:^|\s)[""']?(?:-*(?:[a-z]*tests?|lint|eslint|build|check|verify|tsc|mypy|ruff|clippy|tox|nox|jest|vitest|mocha|make|gradlew?|mvn|git)(?::\S*)?|(?:\S*/)?[^\s/]*(?:test|spec|check|verify|lint|build)[^\s/]*\.(?:py|[cm]?[jt]sx?|sh|ps1|rb|php))[""']?(?=\s|$)",
@@ -105,6 +117,23 @@ public static class CommandProof
         if (!said.Success || NamesCheck.IsMatch(command ?? "") || Split((command ?? "").Trim()) is not { } parts || parts.Any(part => part.Before is not ("" or "&&"))) return null;
         var code = int.Parse(said.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
         return code is 0 or 127 ? null : code;
+    }
+
+    static readonly Regex Settings = new(@"^(?:env\s+)?(?:(?!PATH=)[A-Za-z_]\w*=(?:""[^""]*""|'[^']*'|[^\s""'`$])*\s+)+(?=\S)", RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// The same check without the variables set before it ("GUARD=1 python3 test.py"), when the worker says that with them
+    /// it must end with this code. It proves nothing alone: the check without them must have really passed. 1 is what every
+    /// failed test gives, and from 126 on the shell itself speaks, so those are never expected.
+    /// </summary>
+    public static (int Code, string Normal)? RefusedOnPurpose(string? command, string? evidence)
+    {
+        var said = Expected.Match(evidence ?? "");
+        var text = ActivityEvidence.UnwrapShell(command ?? "").Trim();
+        var settings = Settings.Match(text);
+        if (!said.Success || !settings.Success || Split(text) is not { Count: 1 }) return null;
+        var code = int.Parse(said.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+        return code is < 2 or > 125 ? null : (code, text[settings.Length..]);
     }
 
     static readonly Regex ComparesNoIndex = new(@"^git (?:-\S+ )*diff(?=.*\s--no-index\s)(?=.*\s--check\s)(?!.*\s(?:--exit-code|--quiet)\s)", RegexOptions.CultureInvariant);

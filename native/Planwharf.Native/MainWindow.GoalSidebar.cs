@@ -84,7 +84,7 @@ public sealed partial class MainWindow
             GoalWorkState.Stopped => Strings.T("Goal sidebar: Work stopped"),
             GoalWorkState.Cancelled => Strings.T("Work cancelled"),
             GoalWorkState.Finished when view.Progress.Any(stage => stage.Kind == GoalProgressStageKind.Done
-                && stage.State != GoalProgressStageState.Completed) => Strings.T("Finished: check the result"),
+                && stage.State != GoalProgressStageState.Completed) => project is { StatusKind: "attention" } ? project.Status : Strings.T("Finished: check the result"),
             _ => null
         };
         if (workStatus != null)

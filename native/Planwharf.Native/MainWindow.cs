@@ -628,9 +628,11 @@ public sealed partial class MainWindow : Window
         var proposal = work.Status == "READY_FOR_APPROVAL";
         var live = Strings.T("Crew at work") + " \u00b7 " + SavingModes.Label(savingMode) + (card.Since.Length > 0 ? " \u00b7 " + card.Since : "");
         // One state only: the card read "Work finished" in green over "Tests failed" in red (owner, 28 December 2026).
-        var unmet = done && ((work.CheckOutcomes ?? ProjectViews.ResolveCheckOutcomes(work.Row)).State is CheckOutcomes.Failed or CheckOutcomes.TimedOut
-            || WorkDetails.OpenProblems((work.Row?["results"] as JsonArray ?? []).OfType<JsonObject>()).Count > 0);
-        var heading = unmet ? Strings.T("Work done, but a check did not pass") : done ? Strings.T("Work finished") : stopped ? Strings.T("Work stopped") : proposal ? Strings.T("The lead proposes this work") : live;
+        var seen = work.CheckOutcomes ?? ProjectViews.ResolveCheckOutcomes(work.Row);
+        var unmet = done && (seen.HasUnmet || seen.State is CheckOutcomes.Failed or CheckOutcomes.TimedOut or CheckOutcomes.DidNotRun
+            || work.Steps.Any(step => step.Role == "Verify" && step.Status is "failed" or "blocked") || WorkDetails.OpenProblems((work.Row?["results"] as JsonArray ?? []).OfType<JsonObject>()).Count > 0);
+        var heading = unmet ? seen.State == CheckOutcomes.DidNotRun ? Strings.T("Work done, but a check did not run")
+            : seen.State is CheckOutcomes.Passed or CheckOutcomes.Unknown && seen.HasUnmet ? Strings.T("Work done, but a check is not confirmed") : Strings.T("Work done, but a check did not pass") : done ? Strings.T("Work finished") : stopped ? Strings.T("Work stopped") : proposal ? Strings.T("The lead proposes this work") : live;
         var (icon, tone, soft) = unmet ? ("alert", Palette.Warn, Palette.WarnSoft) : done ? ("check", Palette.Good, Palette.GoodSoft) : stopped ? ("alert", Palette.Warn, Palette.WarnSoft) : proposal ? ("lead", Palette.Lead, Palette.LeadSoft) : ("rocket", Palette.Accent, Palette.AccentSoft);
         var panel = Look.Section(icon, tone, soft, heading);
         // The thread already contributes its spacing to the gap between card edges.
@@ -716,6 +718,7 @@ public sealed partial class MainWindow : Window
                 doesItWorkColor = Palette.Accent;
             }
             panel.Children.Add(Line(doesItWorkText, doesItWorkColor, 14, FontWeight.SemiBold));
+            foreach (var check in checks.Unmet) if (UnmetRuns(check, rawResults) is { } told) panel.Children.Add(told);
 
             // --- Line 3: What to do now + button ---
             // Only decisions still open in the engine: one the lead or Planwharf already answered is not asked again.
@@ -725,6 +728,7 @@ public sealed partial class MainWindow : Window
             var folder = Str(work.Row?["folder"]);
 
             Button? secondButton = null;
+            string? warning = null;
             Button PushButton(int ahead, Look.Kind kind)
             {
                 var button = Look.Button(Strings.Format(ahead == 1 ? "Push {0} commit to GitHub" : "Push {0} commits to GitHub", ahead), "rocket", kind);
@@ -732,12 +736,23 @@ public sealed partial class MainWindow : Window
                 return button;
             }
 
+            // The owner decides: commits waiting to go to GitHub are offered here too, not only inside the fold
+            // (owner, 13 December 2026: "I pushed with the hidden button"). The fix comes first (30 December 2026).
+            void PushAnyway()
+            {
+                if (card.Repo is not { Git: true, Ahead: > 0 } waiting) return;
+                secondButton = PushButton(waiting.Ahead, Look.Kind.Small);
+                warning = Strings.T("You can push now, but the problem goes to GitHub too.");
+            }
+
             Button TellLeadToFixButton()
             {
-                var button = Look.Button(Strings.T("Tell the lead to fix it"), "alert", Look.Kind.Small);
+                var button = Look.Button(Strings.T("Tell the lead to fix it"), "alert", Look.Kind.Primary);
                 button.Click += (_, _) =>
                 {
-                    input.Text = Strings.T("Fix the failed check.");
+                    var first = checks.Unmet.FirstOrDefault();
+                    input.Text = Strings.T("Fix the failed check.") + (first is null ? "" : " " + first.Command
+                        + (first.Runs.LastOrDefault()?.Exit is { } code ? " (" + Strings.Format("exit code {0}", code) + ")" : ""));
                     input.Focus();
                 };
                 return button;
@@ -745,8 +760,9 @@ public sealed partial class MainWindow : Window
 
             if (problems.Count > 0 || verifyStep?.Status is "failed" or "blocked")
             {
-                whatNowText = Strings.T("Fix the failed check or tell the lead to fix it.");
+                whatNowText = Strings.T("The crew built the work, but the final check found a problem. Press Tell the lead to fix it, then Send.");
                 whatNowButton = TellLeadToFixButton();
+                PushAnyway();
             }
             else if (decisions.Count > 0)
             {
@@ -755,11 +771,15 @@ public sealed partial class MainWindow : Window
             }
             else if (checks.HasUnmet || checks.State is CheckOutcomes.DidNotRun or CheckOutcomes.Failed or CheckOutcomes.TimedOut)
             {
-                whatNowText = Strings.T("Run the required checks so observed results are recorded, or tell the lead to fix it.");
+                whatNowText = checks.State switch
+                {
+                    CheckOutcomes.Failed => Strings.T("The crew built the work, but a check found a problem. Press Tell the lead to fix it, then Send."),
+                    CheckOutcomes.TimedOut => Strings.T("The crew built the work, but a check took too long and was stopped. Press Tell the lead to fix it, then Send."),
+                    CheckOutcomes.DidNotRun => Strings.T("The crew built the work, but a check could not start, so nobody knows yet if it works. Press Tell the lead to fix it, then Send."),
+                    _ => Strings.T("The crew built the work, but Planwharf did not see the check pass. Press Tell the lead to fix it, then Send.")
+                };
                 whatNowButton = TellLeadToFixButton();
-                // The owner decides: commits waiting to go to GitHub are offered here too, not only inside the fold
-                // (owner, 13 December 2026: "I pushed with the hidden button").
-                if (card.Repo is { Git: true } unmetRepo && unmetRepo.Ahead > 0) secondButton = PushButton(unmetRepo.Ahead, Look.Kind.Primary);
+                PushAnyway();
             }
             else if (card.Repo is { Git: true } repo && repo.Ahead > 0)
             {
@@ -793,11 +813,12 @@ public sealed partial class MainWindow : Window
             if (whatNowButton != null) buttons.Children.Add(whatNowButton);
             if (secondButton != null) buttons.Children.Add(secondButton);
             if (buttons.Children.Count > 0) line3.Children.Add(buttons);
+            if (warning != null) line3.Children.Add(Line(warning, Palette.Warn, 13));
             panel.Children.Add(line3);
             // Job 80b: open decisions are rendered inline in the thread as an orange DecisionThreadCard.
             // Work to commit, and what git answered, stay in view (owner, 23 December 2026: "why is commit and push hidden?").
             // Commits that only wait for GitHub have their button above.
-            var git = GitBox(projectId, work, card.Repo);
+            var git = GitBox(projectId, work, card.Repo, unmet);
             var gitInView = card.Repo is { Uncommitted: > 0 } || gitBusy.GetValueOrDefault(projectId) != null || gitSaid.GetValueOrDefault(projectId) != default;
             if (git != null && gitInView) panel.Children.Add(git);
 
@@ -805,6 +826,8 @@ public sealed partial class MainWindow : Window
             var details = new StackPanel { Spacing = 8 };
 
             foreach (var step in work.Steps) details.Children.Add(StepRow(step, team, editable: false));
+            foreach (var (command, exit) in checks.AsExpected)
+                details.Children.Add(Line(Strings.Format("Ended as expected, with exit code {0}: {1}", exit, command), Palette.Muted, 14));
 
             if (work.Results.Count > 0) details.Children.Add(List(Strings.T("What each worker reported"), work.Results));
             else if (card.Summary.Count > 0) details.Children.Add(List(Strings.T("Summary"), card.Summary));
@@ -1044,7 +1067,39 @@ public sealed partial class MainWindow : Window
     }
 
     // Commit and push the finished work, or push commits already made. What git said stays in view.
-    Control? GitBox(string projectId, WorkView? work, RepoView? repo)
+    // Every run of a check that did not pass, and the last lines that the last one printed.
+    static Control? UnmetRuns(UnmetCheck check, IReadOnlyList<JsonObject> results)
+    {
+        if (check.Runs.Count == 0) return null;
+        var box = new StackPanel { Spacing = 4 };
+        for (var at = 0; at < check.Runs.Count; at++)
+        {
+            var run = check.Runs[at];
+            var result = run.Outcome switch
+            {
+                CheckOutcomes.Passed => Strings.T("passed"), CheckOutcomes.DidNotRun => Strings.T("did not run"), CheckOutcomes.TimedOut => Strings.T("took too long"), _ => Strings.T("failed")
+            };
+            // A log without times still says when its step ended.
+            var ended = results.LastOrDefault(row => run.Attempt.Length > 0 && Str(row["attemptId"]) == run.Attempt);
+            string? Clock(string? at) => DateTimeOffset.TryParse(at, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var when)
+                ? when.ToLocalTime().ToString("d MMM HH:mm", Strings.Culture) : null;
+            var parts = new[]
+            {
+                Strings.Format("Run {0} of {1}", at + 1, check.Runs.Count),
+                System.Text.RegularExpressions.Regex.Match(run.Attempt, @"^attempt-(\d+)$") is { Success: true } number ? Strings.Format("attempt {0}", number.Groups[1].Value) : "",
+                Clock(run.At) ?? ((Clock(Str(ended?["processEndedAt"])) ?? Clock(Str(ended?["createdAt"]))) is { } end ? Strings.Format("step ended {0}", end) : Strings.T("time not recorded")),
+                run.Exit is { } exit ? Strings.Format("exit code {0}", exit) : "", result
+            };
+            box.Children.Add(Line(string.Join(" · ", parts.Where(part => part.Length > 0)), run.Outcome == CheckOutcomes.Passed ? Palette.Muted : Palette.Text, 14));
+        }
+        var said = string.Join("\n", check.Runs[^1].Output.Split('\n').Select(line => line.TrimEnd()).Where(line => line.Length > 0).TakeLast(8));
+        if (said.Length > 0)
+            box.Children.Add(new Border { Background = Palette.Surface2, CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 8),
+                Child = new SelectableTextBlock { Text = said, TextWrapping = TextWrapping.Wrap, FontFamily = new FontFamily("Consolas, Menlo, monospace"), FontSize = 13, Foreground = Palette.Text } });
+        return box;
+    }
+
+    Control? GitBox(string projectId, WorkView? work, RepoView? repo, bool unmet = false)
     {
         var busy = gitBusy.GetValueOrDefault(projectId);
         var said = gitSaid.GetValueOrDefault(projectId);
@@ -1069,12 +1124,12 @@ public sealed partial class MainWindow : Window
         {
             panel.Children.Add(Line(Strings.T("Save it in git when you are happy with it"), Palette.Text, 14));
             panel.Children.Add(message);
-            buttons.Children.Add(Git(Strings.T("Commit"), false, false)); buttons.Children.Add(Git(Strings.T("Commit and push"), true, true));
+            buttons.Children.Add(Git(Strings.T("Commit"), false, false)); buttons.Children.Add(Git(Strings.T("Commit and push"), true, !unmet));
         }
         else if (ahead > 0)
         {
             panel.Children.Add(Line(Strings.Format(ahead == 1 ? "{0} commit is not on GitHub yet." : "{0} commits are not on GitHub yet.", ahead), Palette.Text, 14));
-            buttons.Children.Add(Git(Strings.Format(ahead == 1 ? "Push {0} commit to GitHub" : "Push {0} commits to GitHub", ahead), true, true));
+            buttons.Children.Add(Git(Strings.Format(ahead == 1 ? "Push {0} commit to GitHub" : "Push {0} commits to GitHub", ahead), true, !unmet));
         }
         panel.Children.Add(buttons);
         if (busy != null) panel.Children.Add(Line(busy, Palette.Muted, 14));

@@ -463,8 +463,8 @@ public class ProjectViewTests
     [InlineData("did-not-run", "Tests did not run", "attention")]
     [InlineData("failed", "Checks failed", "attention")]
     [InlineData("timed-out", "Checks timed out", "attention")]
-    [InlineData("reported-only", "Finished: check the result", "attention")]
-    [InlineData("unknown", "Finished: check the result", "attention")]
+    [InlineData("reported-only", "A check is not confirmed", "attention")]
+    [InlineData("unknown", "A check is not confirmed", "attention")]
     [InlineData("zero-runtime", "Goal reached", "done")]
     [InlineData("skipped", "Goal reached", "done")]
     [InlineData("passed", "Goal reached", "done")]
@@ -485,7 +485,8 @@ public class ProjectViewTests
         Assert.NotNull(view.Work?.CheckOutcomes);
         Assert.Equal(expectedKind == "done"
             ? "Ready. The crew will plan, build, check and stop when the goal is reached."
-            : "Work finished, but the lead did not confirm the goal. Check the result in the project folder.",
+            : kind == "legacy" ? "Work finished, but the lead did not confirm the goal. Check the result in the project folder."
+            : "The work is built, but a check is missing or did not pass. Tell the lead to fix it.",
             view.Hint);
     }
 
@@ -500,7 +501,7 @@ public class ProjectViewTests
         Assert.Null(cancelledView.Work);
         Assert.Equal("Tests did not run", cancelledView.Status);
         Assert.Equal("attention", cancelledView.StatusKind);
-        Assert.Equal("Work finished, but the lead did not confirm the goal. Check the result in the project folder.", cancelledView.Hint);
+        Assert.Equal("The work is built, but a check is missing or did not pass. Tell the lead to fix it.", cancelledView.Hint);
 
         var legacyNoWork = SampleState.Working();
         legacyNoWork["autonomy"]!["weather"]!["stopReason"] = "GOAL_REACHED";
@@ -516,7 +517,7 @@ public class ProjectViewTests
         resumableUnmet["projects"]![0]!["checkOutcomes"] = BuildCheckOutcomes("failed");
         var resumableView = ProjectViews.Project(resumableUnmet, "weather")!;
         Assert.Equal(CrewAction.Resume, resumableView.Action);
-        Assert.StartsWith("Work finished, but the lead did not confirm the goal. Check the result in the project folder.", resumableView.Hint);
+        Assert.StartsWith("The work is built, but a check is missing or did not pass. Tell the lead to fix it.", resumableView.Hint);
         Assert.Contains("Work was stopped. Resume continues", resumableView.Hint);
 
         var workingView = ProjectViews.Project(SampleState.Working(), "weather")!;

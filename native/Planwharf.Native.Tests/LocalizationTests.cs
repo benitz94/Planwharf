@@ -164,7 +164,6 @@ public sealed class LocalizationTests : IDisposable
             ("All {0} finished, but checks failed: check the result before you rely on it.", "Tutti i {0} sono terminati, ma i controlli non sono riusciti: controlla il risultato prima di farvi affidamento."),
             ("All {0} finished, but checks timed out: check the result before you rely on it.", "Tutti i {0} sono terminati, ma è scaduto il tempo dei controlli: controlla il risultato prima di farvi affidamento."),
             ("All {0} finished, but no observed checks were recorded: check the result before you rely on it.", "Tutti i {0} sono terminati, ma non sono stati registrati controlli osservati: controlla il risultato prima di farvi affidamento."),
-            ("Run the required checks so observed results are recorded, or tell the lead to fix it.", "Esegui i controlli richiesti per registrare i risultati osservati oppure di’ al lead di sistemare."),
             ("Tests passed and verification confirmed the goal.", "I test sono stati superati e la verifica ha confermato l’obiettivo."),
         };
 

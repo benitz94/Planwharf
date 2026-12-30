@@ -460,11 +460,32 @@ public sealed partial class ExecutionBridge
         try { log = Encoding.UTF8.GetString(Options.Files.Read(logPath)); }
         catch { return recent; }
         var checks = StructuredFinal.TestClaims(result).OfType<JsonObject>().Select(claim => Execution.Text(claim["command"]));
-        if (recent is null) return ActivityEvidence.ClaudeCheckEvidence(log, checks);
-        var whole = (JsonArray)(adapter == "codex" ? ActivityEvidence.CodexCheckEvidence(log, checks) : ActivityEvidence.AntigravityCheckEvidence(log, checks))["entries"]!;
+        var when = ReceivedAt(logPath);
+        if (recent is null) return ActivityEvidence.ClaudeCheckEvidence(log, checks, when);
+        var whole = (JsonArray)(adapter == "codex" ? ActivityEvidence.CodexCheckEvidence(log, checks, when) : ActivityEvidence.AntigravityCheckEvidence(log, checks, when))["entries"]!;
         if (recent["entries"] is not JsonArray seen) recent["entries"] = seen = [];
         foreach (var entry in whole) seen.Add(entry!.DeepClone());
         return recent;
+    }
+
+    // When each line of a worker's log came, from the times that Planwharf keeps beside it. Read only when one is asked for.
+    Func<string, string?> ReceivedAt(string logPath)
+    {
+        Dictionary<string, string>? times = null;
+        return line =>
+        {
+            if (times is null)
+            {
+                times = new(StringComparer.Ordinal);
+                try
+                {
+                    foreach (var row in Encoding.UTF8.GetString(Options.Files.Read(LogsReader.ReceiptPathForLog(logPath))).Split('\n'))
+                        if (row.Length > 0 && JsonNode.Parse(row) is JsonObject receipt) times[Execution.Text(receipt["lineHash"])] = Execution.Text(receipt["receivedAt"]);
+                }
+                catch { /* the times read so far, or none */ }
+            }
+            return times.Count > 0 && times.TryGetValue(LogsReader.ComputeLineHash(line), out var at) ? at : null;
+        };
     }
 
     JsonObject? ReadVerifiedExit(JsonObject? sub, JsonObject? part)
@@ -603,7 +624,7 @@ public sealed partial class ExecutionBridge
     }
 
     // One more each time a worker's log is understood better, so checks saved as unmet are read once more.
-    const int CheckReader = 5;
+    const int CheckReader = 6;
 
     JsonObject ResultCheckOutcomes(JsonObject result, JsonObject mega, JsonObject? sub)
     {

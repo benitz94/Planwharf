@@ -93,7 +93,8 @@ public static class CheckOutcomes
         // "Exit 0; both previously timed out cases passed" tells of a run before this one. Read as a timeout, it had the
         // same finished work checked again and again (owner's attempt-296, 23 December 2026). It is still only a
         // claim: without an observed exit it proves nothing.
-        if (!observed && claimed == Passed && SaysExitZero.IsMatch(Text(raw["evidence"]) ?? "") &&
+        // "Expected exit 2: the guard refused and the tests did not run" says what had to happen (owner, 30 December 2026).
+        if (!observed && claimed == Passed && (SaysExitZero.IsMatch(Text(raw["evidence"]) ?? "") || CommandProof.SaysExpected(Text(raw["evidence"]))) &&
             NegativeControl(string.Join("\n", new[] { "status", "state", "output", "summary", "blockers" }.Select(key => raw[key]?.ToString() ?? ""))) is null)
             signal = null;
         var outcome = exit == 127 || Flag(raw, "launchFailed") || signal == DidNotRun ? DidNotRun
@@ -223,6 +224,7 @@ public static class CheckOutcomes
                 CommandProof.LeftForOthers(Text(command["command"]), Text(command["rawEvidence"]?["evidence"]));
             var notProject = !IsObservedPass(command) && (CommandProof.OnlyLooksInPlanwharf(Text(command["command"])) ||
                 (Text(command["provenance"]) == Observed && (CommandProof.FoundNothing(Text(command["command"]), Integer(command["exitCode"]), Text(command["rawEvidence"]?["output"])) ||
+                    CommandProof.NoSearchHere(Text(command["command"]), Integer(command["exitCode"]), Text(command["rawEvidence"]?["output"])) ||
                     CommandProof.NamedNoCommit(Text(command["command"]), Integer(command["exitCode"]), Text(command["rawEvidence"]?["output"])))));
             command["required"] = !notProject && !onlyShown && !onlyReport && !checkedLater && !typedBefore && !forOthers && group.Any(item => Flag(item.Entry, "required"));
             command["runtime"] = group.Any(item => Flag(item.Entry, "runtime"));
@@ -270,11 +272,23 @@ public static class CheckOutcomes
     {
         foreach (var claim in entries.Where(entry => Text(entry["provenance"]) == Reported && Text(entry["outcome"]) == Passed && !string.IsNullOrWhiteSpace(Text(entry["attemptId"]))).ToList())
         {
-            if (CommandProof.ExpectedFailure(Text(claim["command"]), Text(claim["rawEvidence"]?["evidence"])) is not { } code) continue;
-            foreach (var run in entries.Where(entry => Text(entry["provenance"]) == Observed && Text(entry["outcome"]) == Failed &&
+            var said = Text(claim["rawEvidence"]?["evidence"]);
+            var code = CommandProof.ExpectedFailure(Text(claim["command"]), said);
+            // A test may refuse to start on purpose, when a variable turns its guard on: only if the same test, started
+            // the usual way, really ran in this attempt and its last run passed (owner, 30 December 2026).
+            if (code is null && CommandProof.RefusedOnPurpose(Text(claim["command"]), said) is { } refused &&
+                entries.LastOrDefault(entry => Text(entry["provenance"]) == Observed && Text(entry["attemptId"]) == Text(claim["attemptId"]) &&
+                    CommandProof.Relate(Text(entry["command"]), refused.Normal) == CommandProof.Relation.IsCheck) is { } normal && IsObservedPass(normal)) code = refused.Code;
+            if (code is null) continue;
+            // A program that refuses can say "the tests did not run": with the code it had to give, that is the right answer.
+            foreach (var run in entries.Where(entry => Text(entry["provenance"]) == Observed && Text(entry["outcome"]) is Failed or DidNotRun &&
+                !Flag(entry["rawEvidence"] as JsonObject ?? [], "launchFailed") && !ProgramMissing.IsMatch(ActivityEvidence.CommandOutput(Text(entry["rawEvidence"]?["output"]))) &&
                 Integer(entry["exitCode"]) == code && Text(entry["attemptId"]) == Text(claim["attemptId"]) &&
                 CommandProof.Relate(Text(entry["command"]), Text(claim["command"])) == CommandProof.Relation.IsCheck).ToList())
+            {
                 run["outcome"] = Passed;
+                run["expectedExit"] = code;
+            }
         }
     }
 
@@ -538,6 +552,35 @@ public static class CheckOutcomes
         });
         var extra = unresolved.Count > 5 ? $" (+{unresolved.Count - 5} more)" : "";
         return $"Required checks {state} ({string.Join(", ", items)}{extra}). {guidance}";
+    }
+
+    /// <summary>One run of a check: in which attempt, when (null when no log says it), how it ended, and the last lines it printed.</summary>
+    public sealed record CheckRun(string Attempt, string? At, int? Exit, string Outcome, string Output);
+
+    /// <summary>Every run of a check that was really seen, in order (owner, 30 December 2026: the card said only its name).</summary>
+    public static IReadOnlyList<CheckRun> Runs(JsonObject? checkOutcomes, string? command)
+    {
+        var found = new List<CheckRun>();
+        var name = NormalizeCommand(command);
+        foreach (var attempt in (checkOutcomes?["entries"] as JsonArray ?? []).OfType<JsonObject>()
+            .Where(entry => Text(entry["provenance"]) == Observed && NormalizeCommand(Text(entry["command"])) == name).GroupBy(entry => Text(entry["attemptId"]) ?? ""))
+        {
+            // The whole log, where it was read, already holds the runs that its end shows again.
+            var all = attempt.LastOrDefault(entry => entry["rawEvidence"]?["runs"] is JsonArray);
+            var rows = all is null ? attempt.Select(entry => (Raw: entry["rawEvidence"] as JsonObject ?? entry, Outcome: Text(entry["outcome"]) ?? Unknown))
+                : all["rawEvidence"]!["runs"]!.AsArray().OfType<JsonObject>().Select(raw => (Raw: raw, Outcome: Integer(raw["exitCode"]) switch
+                    { 0 => Passed, 127 => DidNotRun, { } code when code == Integer(all["exitCode"]) => Text(all["outcome"]) ?? Failed, _ => Failed }));
+            var own = new List<CheckRun>();
+            foreach (var (raw, outcome) in rows)
+            {
+                var run = new CheckRun(attempt.Key, Text(raw["at"]) ?? Text(raw["sourceTimestamp"]), Integer(raw["exitCode"]), outcome, ActivityEvidence.CommandOutput(Text(raw["output"])).Trim());
+                var twice = all is null ? own.FindIndex(before => before.Exit == run.Exit && (before.Output.EndsWith(run.Output, StringComparison.Ordinal) || run.Output.EndsWith(before.Output, StringComparison.Ordinal))) : -1;
+                if (twice < 0) own.Add(run);
+                else if (own[twice].At is null) own[twice] = own[twice] with { At = run.At };
+            }
+            found.AddRange(own);
+        }
+        return found;
     }
 
     /// <summary>
