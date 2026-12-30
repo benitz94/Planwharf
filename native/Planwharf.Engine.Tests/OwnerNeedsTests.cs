@@ -28,20 +28,24 @@ public class OwnerNeedsTests
     }
 
     // One work of project "a" that ended with a blocked step, as the engine records it.
-    static async Task Stopped(string reply, string[] blockers, int stalls, Func<Orchestrator, Lead, JsonObject, Task<string>, Task> check)
+    static async Task Stopped(string reply, string[] blockers, int stalls, Func<Orchestrator, Lead, JsonObject, Task<string>, Task> check,
+        Action<string>? project = null, string goal = "Build")
     {
         var dir = Path.Combine(ScenarioParityTests.RealRootForTests(Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar)), "planwharf-owner-needs-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         try
         {
+            var folder = project is null ? dir : Path.Combine(dir, "project");
+            Directory.CreateDirectory(folder);
+            project?.Invoke(folder);
             var lead = new Lead(reply);
             var prepared = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             var root = Orchestrator.Create(new OrchestratorOptions
             {
                 Dir = dir, SessionId = "auto-session", Attempts = AttemptEngine.Create(Path.Combine(dir, "attempts")), AskModel = lead,
                 Models = new JsonArray(Obj("""{"id":"claude:lead","provider":"claude","cli":"claude-opus","label":"Lead","plan":"claude","enabled":true,"available":true,"capabilities":{"supervisorEligible":true},"roles":{"orchestrator":true}}""")),
-                ReadPlan = _ => Task.FromResult(new NotebookPlan([new NotebookProject("a", "A", dir, Revisions: [new NotebookRevision("Build")])])),
-                Now = () => "2026-12-29T10:00:00.000Z", IsProcessAlive = _ => false, KillWorker = _ => false, SpawnWorker = _ => new JsonObject(),
+                ReadPlan = _ => Task.FromResult(new NotebookPlan([new NotebookProject("a", "A", folder, Revisions: [new NotebookRevision(goal)])])),
+                Now = () => "2026-12-29T10:00:00.000Z", WorkPlan = project is null ? null : new PlanFile(null), IsProcessAlive = _ => false, KillWorker = _ => false, SpawnWorker = _ => new JsonObject(),
                 PrepareTask = (request, _) => { prepared.TrySetResult(request.Question); return ValueTask.FromResult(new JsonObject { ["ok"] = true }); }
             });
             root.Store["orchestratorId"] = "claude:lead";
@@ -65,7 +69,12 @@ public class OwnerNeedsTests
             await root.AutonomyTickAsync();
             await check(root, lead, (JsonObject)root.Store["autonomy"]!["a"]!, prepared.Task);
         }
-        finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
+        finally
+        {
+            // Git keeps its objects read-only, and Windows does not delete a read-only file.
+            foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories)) File.SetAttributes(file, FileAttributes.Normal);
+            try { Directory.Delete(dir, true); } catch (IOException) { }
+        }
     }
 
     static JsonObject Card(Orchestrator root) => Assert.Single(((JsonArray)root.Store["execution"]!["decisions"]!).OfType<JsonObject>());
@@ -111,6 +120,85 @@ public class OwnerNeedsTests
         Assert.Contains("- The files are not confirmed.\n- cmake is missing.", Text(Card(root)["text"]));
         return Task.CompletedTask;
     });
+
+    static void Git(string folder, params string[] args) =>
+        Assert.True(new ProcessPlanGit().Run(folder, ["-c", "user.name=t", "-c", "user.email=t@example.com", .. args]) is { Ok: true } done, string.Join(" ", args));
+
+    // The work's branch started from main with the roadmap below, and changed its end. Then the owner corrects main.
+    static Action<string> Roadmap(string? corrected, string file = "docs/roadmap.md") => folder =>
+    {
+        var remote = folder + "-remote"; var owner = folder + "-owner";
+        Directory.CreateDirectory(remote); Directory.CreateDirectory(owner);
+        void Write(string root, string path, string text) { Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(root, path))!); File.WriteAllText(Path.Combine(root, path), text); }
+        const string old = "# Plan\n\nCheck: 322 tensors\n\nOther\n\nState: open\n";
+        Git(remote, "init", "-q", "--bare", "-b", "main");
+        Git(folder, "init", "-q", "-b", "main"); Git(folder, "remote", "add", "origin", remote);
+        Write(folder, "docs/roadmap.md", old); Write(folder, "docs/other-notes.md", "a\n");
+        Git(folder, "add", "-A"); Git(folder, "commit", "-q", "-m", "start"); Git(folder, "push", "-q", "origin", "main");
+        Git(folder, "switch", "-q", "-c", "planwharf/work");
+        Write(folder, "docs/roadmap.md", old.Replace("State: open", "State: half")); Git(folder, "commit", "-q", "-am", "work");
+        if (corrected is null) return;
+        Git(owner, "clone", "-q", remote, ".");
+        Write(owner, file, corrected); Git(owner, "add", "-A"); Git(owner, "commit", "-q", "-m", "correct"); Git(owner, "push", "-q", "origin", "main");
+    };
+
+    // AI_COMPANION_3D, 30 December 2026, attempt 550: main said 286 tensors, the crew went on with the 322 of its old copy.
+    [Fact]
+    public Task A_roadmap_corrected_on_main_is_read_again_before_the_next_try() => Stopped("{}", ["The file has 286 tensors, not 322."], 1, (root, lead, settings, _) =>
+    {
+        var question = lead.Asked[0];
+        Assert.Contains("-Check: 322 tensors\n+Check: 286 tensors", question);
+        Assert.Contains("The version on main wins", question);
+        Assert.NotEqual("NO_PROGRESS", Text(settings["stopReason"]));
+        Assert.Equal(0, settings["stalls"]!.GetValue<int>());
+        Assert.Contains("docs/roadmap.md", root.Store["execution"]!["timeline"]!.ToJsonString());
+        // Every worker of the work gets it too, and the folder is left as it was.
+        var item = new JsonObject { ["project"] = new JsonObject { ["id"] = "a" }, ["revisions"] = new JsonArray() };
+        Assert.Contains("+Check: 286 tensors", root.Bridge.Options.OwnerRequest!(item));
+        return Task.CompletedTask;
+    }, Roadmap("# Plan\n\nCheck: 286 tensors\n\nOther\n\nState: open\n"), "Complete step 3 of docs/roadmap.md");
+
+    [Fact]
+    public Task A_change_on_main_to_a_file_the_plan_does_not_name_gives_no_new_chance() => Stopped("{}", ["Same error."], 1, (root, lead, settings, _) =>
+    {
+        Assert.Empty(lead.Asked);
+        Assert.Equal("NO_PROGRESS", Text(settings["stopReason"]));
+        Assert.Null(root.EntryRow("a")["planSources"]);
+        return Task.CompletedTask;
+    }, Roadmap("b\n", "docs/other-notes.md"), "Complete step 3 of docs/roadmap.md");
+
+    [Fact]
+    public Task Main_that_did_not_move_changes_nothing() => Stopped("{}", ["Same error."], 1, (root, _, settings, _) =>
+    {
+        Assert.Equal("NO_PROGRESS", Text(settings["stopReason"]));
+        Assert.Null(root.EntryRow("a")["planSources"]);
+        return Task.CompletedTask;
+    }, Roadmap(null), "Complete step 3 of docs/roadmap.md");
+
+    [Fact]
+    public Task Main_corrected_while_the_work_waits_for_the_owner_is_read_when_the_owner_answers() => Stopped("{}", ["Same error."], 1, async (root, _, settings, prepared) =>
+    {
+        Assert.Equal("NO_PROGRESS", Text(settings["stopReason"]));
+        var folder = (await root.Options.ReadPlan!(default)).Projects![0].Folder!;
+        var owner = folder + "-owner";
+        Git(owner, "clone", "-q", folder + "-remote", ".");
+        File.WriteAllText(Path.Combine(owner, "docs", "roadmap.md"), "# Plan\n\nCheck: 286 tensors\n");
+        Git(owner, "commit", "-q", "-am", "correct"); Git(owner, "push", "-q", "origin", "main");
+        Assert.True(root.AnswerDecision("a", Text(Card(root)["id"]), "Continue")["ok"]!.GetValue<bool>());
+        await prepared.WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.Contains("+Check: 286 tensors", root.EntryRow("a")["planSources"]!.ToJsonString().Replace("\\u002B", "+"));
+    }, Roadmap(null), "Complete step 3 of docs/roadmap.md");
+
+    [Fact]
+    public void The_same_correction_is_news_only_once()
+    {
+        var found = new PlanSources.Found("c1", [new("docs/roadmap.md", "b1", "+new")]);
+        var saved = PlanSources.Save(found);
+        Assert.Equal(["docs/roadmap.md"], PlanSources.News(null, found));
+        Assert.Empty(PlanSources.News(saved, found with { Commit = "c2" }));
+        Assert.Single(PlanSources.News(saved, new("c3", [new("docs/roadmap.md", "b2", "+newer")])));
+        Assert.Equal("", PlanSources.Tell(null));
+    }
 
     [Fact]
     public void Later_workers_get_the_owners_answers_and_the_places_named_in_the_chat()

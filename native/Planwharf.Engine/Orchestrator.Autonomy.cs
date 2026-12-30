@@ -457,6 +457,12 @@ public sealed partial class Orchestrator
     {
         var checkpointReason = Text((row["checkpoint"] as JsonObject)?["reason"]);
         var reason = checkpointReason == "worker failure" ? "a step failed" : "a step stopped blocked or part way";
+        // What main corrected meanwhile may be what stopped the work: it is read first, and it gives a new chance.
+        if (await ReadPlanSourcesAsync(projectId, item, megaTaskId).ConfigureAwait(false))
+        {
+            settings["stalls"] = 0; settings["failed"] = 0; settings["lastStop"] = "";
+            Persist();
+        }
         // A missing permission or program is not a lack of progress: no other plan or model helps, only the owner's answer.
         if (OwnerNeeds.In(results.OfType<JsonObject>()) is { Count: > 0 } needs)
         {
@@ -723,7 +729,7 @@ public sealed partial class Orchestrator
         var files = folderPath is not null ? AutonomyProjectFiles(folderPath) : new JsonArray();
         var documents = folderPath is not null && _options.FileSystem is not null
             ? Autonomy.ReadDocuments(folderPath, Autonomy.NamedDocuments(goal, files.OfType<JsonValue>().Select(v => v.TryGetValue<string>(out var s) ? s : "").Where(s => s.Length > 0)),
-                file => { try { return _options.FileSystem.ReadText(file); } catch { return null; } })
+                file => { try { return PlanSourceText(projectId, folderPath, file) ?? _options.FileSystem.ReadText(file); } catch { return null; } })
             : new JsonArray();
         var builderArr = new JsonArray(builders.Select(m => (JsonNode)Describe(m)).ToArray());
         var verifierArr = new JsonArray(verifiers.Select(m => (JsonNode)Describe(m)).ToArray());
@@ -1020,6 +1026,10 @@ public sealed partial class Orchestrator
         {
             try
             {
+                // The owner may have corrected main while the work was stopped.
+                var plan = await _options.ReadPlan!(CancellationToken.None).ConfigureAwait(false);
+                if ((plan.Projects ?? []).FirstOrDefault(p => p.Id == projectId) is { } project)
+                    await ReadPlanSourcesAsync(projectId, AutonomyItemJson(project), Text(decision["megaTaskId"])).ConfigureAwait(false);
                 var prepared = await _options.PrepareTask(new OrchestratorLeadQuestions.TaskPreparationRequest(
                     projectId, taskQuestion, () => AutonomyActive(projectId)), CancellationToken.None).ConfigureAwait(false);
                 if (!Truthy(prepared?["ok"])) Note(projectId, "The work could not be prepared again: " + (Text(prepared?["reason"]) is { Length: > 0 } r ? r : "unknown reason"));
@@ -1146,8 +1156,52 @@ public sealed partial class Orchestrator
         ["revisions"] = new JsonArray((item.Revisions ?? []).Select(r => (JsonNode?)new JsonObject { ["direction"] = r.Direction }).ToArray())
     };
 
-    string AskedFor(JsonObject item) =>
+    string AskedFor(JsonObject item) => string.Join("\n\n", new[] { AskedInChat(item),
+        PlanSources.Tell(EntryRow(Text(item["project"]?["id"]))["planSources"] as JsonObject) }.Where(part => part.Length > 0));
+
+    string AskedInChat(JsonObject item) =>
         OwnerRequest.For(Store["asks"] as JsonArray, Text(item["project"]?["id"]), item["revisions"] as JsonArray);
+
+    // Before a retry: reads again, from main on GitHub, the files the plan comes from. They are the ones named in the
+    // goal, in the owner's words and in the steps. True when main changed one of them since the last reading.
+    async Task<bool> ReadPlanSourcesAsync(string projectId, JsonObject item, string megaTaskId)
+    {
+        if (_options.WorkPlan is not { } workPlan || ProjectWorkspace.LinkedWorkspace(Text(item["project"]?["folder"])) is not { } folder) return false;
+        var named = PlanSourceNames(projectId, item, megaTaskId);
+        var found = await Task.Run(() => workPlan.ChangedOnMain(folder, named, fetch: true)).ConfigureAwait(false);
+        return KeepPlanSources(projectId, found);
+    }
+
+    string PlanSourceNames(string projectId, JsonObject item, string? megaTaskId)
+    {
+        var execution = Store["execution"];
+        var texts = new List<string> { AutonomyGoal(item) ?? "", AskedInChat(item) };
+        texts.AddRange((execution?["megaTasks"] as JsonArray ?? []).OfType<JsonObject>().Where(mega => Text(mega["id"]) == megaTaskId).Select(mega => Text(mega["goal"])));
+        texts.AddRange((execution?["subTasks"] as JsonArray ?? []).OfType<JsonObject>().Where(sub => Text(sub["megaTaskId"]) == megaTaskId).Select(sub => Text(sub["detail"])));
+        // The lead's next goal may not name the file again: what was found before is still looked at.
+        texts.AddRange(PlanSources.Files(EntryRow(projectId)["planSources"] as JsonObject).Select(file => Text(file["path"])));
+        return string.Join("\n", texts);
+    }
+
+    bool KeepPlanSources(string projectId, PlanSources.Found? found)
+    {
+        if (found is null) return false;
+        var row = EntryRow(projectId);
+        var news = PlanSources.News(row["planSources"] as JsonObject, found);
+        if (PlanSources.Save(found) is { } saved) row["planSources"] = saved; else row.Remove("planSources");
+        if (news.Count > 0)
+            Note(projectId, $"Main changed {string.Join(", ", news)} after this work started. Planwharf read the new version: the lead plans from it and the crew follows it.");
+        Persist();
+        return news.Count > 0;
+    }
+
+    // The text on main of a file the plan comes from, when the copy in the folder is the old one.
+    string? PlanSourceText(string projectId, string folder, string file)
+    {
+        if (_options.WorkPlan is not { } workPlan || EntryRow(projectId)["planSources"] is not JsonObject saved) return null;
+        var path = Path.GetRelativePath(folder, file).Replace('\\', '/');
+        return PlanSources.Files(saved).Any(source => Text(source["path"]) == path) ? workPlan.TextAt(folder, Text(saved["commit"]), path) : null;
+    }
 
     static string? AutonomyGoal(JsonObject item) =>
         (item["revisions"] as JsonArray)?.OfType<JsonObject>().LastOrDefault() is JsonObject rev ? Text(rev["direction"]) : null;

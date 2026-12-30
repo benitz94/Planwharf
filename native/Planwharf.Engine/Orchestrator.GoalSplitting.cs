@@ -300,7 +300,7 @@ public sealed partial class Orchestrator
             var files = GoalSizeFiles(folder);
             var documents = Autonomy.ReadDocuments(folder, Autonomy.NamedDocuments(goal, files), file =>
             {
-                try { return _options.FileSystem is { } injected ? injected.ReadText(file) : File.ReadAllText(file); }
+                try { return PlanSourceText(projectId, folder, file) is { } newer ? newer : _options.FileSystem is { } injected ? injected.ReadText(file) : File.ReadAllText(file); }
                 catch { return null; }
             });
             var measured = GoalSplitting.Measure(documents);
