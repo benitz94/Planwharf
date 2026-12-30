@@ -219,6 +219,185 @@ public sealed class FactoryAndPipelineStringsTests
     static Dictionary<string, string> Italian() =>
         (Dictionary<string, string>)typeof(Strings).GetField("Italian", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
 
+    public static IEnumerable<object[]> FactoryStrings()
+    {
+        yield return ["Close", "Chiudi"];
+        yield return ["Requests", "Richieste"];
+        yield return ["Specification", "Specifica"];
+        yield return ["Builds", "Costruisce"];
+        yield return ["Tests", "Test"];
+        yield return ["Reviews chosen by risk", "Revisioni in base al rischio"];
+        yield return ["Approve", "Approva"];
+        yield return ["You decide", "Decidi tu"];
+        yield return ["Code", "Codice"];
+        yield return ["Interface", "Interfaccia"];
+        yield return ["Security", "Sicurezza"];
+        yield return ["not needed", "non serve"];
+        yield return ["Low risk", "Rischio basso"];
+        yield return ["Medium risk", "Rischio medio"];
+        yield return ["High risk", "Rischio alto"];
+        yield return ["unclear? asks you", "non chiaro? ti chiede"];
+        yield return ["tests failed: back to the builder", "test falliti: torna al costruttore"];
+        yield return ["changes: the same builder corrects", "modifiche: lo stesso costruttore corregge"];
+        yield return ["ok", "ok"];
+        yield return ["doubt", "dubbio"];
+        yield return ["Requests, questions, specification, builds and tests, reviews chosen by risk, approve, pull request or you decide.", "Richieste, domande, specifica, costruzione e test, revisioni in base al rischio, approvazione, pull request oppure decidi tu."];
+        yield return ["Routing not recorded", "Assegnazioni non registrate"];
+        yield return ["Routing unavailable", "Assegnazioni non disponibili"];
+        yield return ["Building job", "Costruzione dell’attività"];
+        yield return ["Testing job", "Test dell’attività"];
+        yield return ["Reviewing job", "Revisione dell’attività"];
+        yield return ["Grill questions", "Domande di chiarimento"];
+        yield return ["No open grill questions.", "Nessuna domanda di chiarimento in attesa."];
+        yield return ["Grill questions are unavailable.", "Le domande di chiarimento non sono disponibili."];
+        yield return ["{0} question", "{0} domanda"];
+        yield return ["{0} questions", "{0} domande"];
+        yield return ["{0} job", "{0} attività"];
+        yield return ["{0} jobs", "{0} attività"];
+        yield return ["Maximum {0} jobs at once", "Massimo {0} attività insieme"];
+        yield return ["Concurrency limit not recorded", "Limite di attività contemporanee non registrato"];
+        yield return ["Click a job chip to open it in Talk.", "Clicca un riquadro per aprire l’attività in Parla."];
+        yield return ["Viewing factory job: {0}", "Attività della fabbrica aperta: {0}"];
+        yield return ["Job {0}, {1}, {2}", "Attività {0}, {1}, {2}"];
+        yield return ["Request rejected", "Richiesta rifiutata"];
+        yield return ["Request withdrawn", "Richiesta ritirata"];
+        yield return ["Invalid risk or part flags", "Rischio o indicatori delle parti non validi"];
+        yield return ["No routing row for {0}", "Nessuna assegnazione configurata per {0}"];
+        yield return ["No eligible model for {0}", "Nessun modello idoneo per {0}"];
+        yield return ["Invalid job branch name", "Nome del ramo dell’attività non valido"];
+        yield return ["Acceptance gate unavailable", "Controllo di accettazione non disponibile"];
+        yield return ["Conflict with main", "Conflitto con main"];
+        yield return ["Checks failed after syncing with main", "Controlli non superati dopo la sincronizzazione con main"];
+        yield return ["An unexpected pull request already exists", "Esiste già una pull request inattesa"];
+        yield return ["Could not open pull request", "Non è stato possibile aprire la pull request"];
+        yield return ["Work folder has unsaved changes", "La cartella di lavoro contiene modifiche non salvate"];
+    }
+
+    [Theory]
+    [MemberData(nameof(FactoryStrings))]
+    public void Factory_strings_have_expected_translations_and_current_language_lookup(string key, string italian)
+    {
+        var saved = Strings.CurrentLanguage;
+        try
+        {
+            var english = English();
+            Assert.True(english.ContainsKey(key), $"Missing English key '{key}'");
+            Assert.Equal(key, english[key]);
+            Assert.Equal(key, Strings.T(key, "en"));
+            Assert.Equal(italian, Strings.T(key, "it"));
+
+            Strings.CurrentLanguage = "en";
+            Assert.Equal(key, Strings.T(key));
+            Strings.CurrentLanguage = "it";
+            Assert.Equal(italian, Strings.T(key));
+        }
+        finally { Strings.CurrentLanguage = saved; }
+    }
+
+    [Fact]
+    public void Factory_strings_have_explicit_Italian_entries_and_preserve_wire_values()
+    {
+        var english = English();
+        var italian = Italian();
+        var changed = FactoryStrings()
+            .Select(data => (Key: (string)data[0], Italian: (string)data[1]))
+            .Where(pair => pair.Key != "ok")
+            .ToArray();
+
+        Assert.Equal(49, changed.Length);
+        foreach (var (key, translated) in changed)
+        {
+            Assert.True(english.ContainsKey(key), $"Missing English key '{key}'");
+            Assert.True(italian.ContainsKey(key), $"Missing Italian entry for '{key}'");
+            Assert.NotEqual(key, translated);
+            Assert.Equal(translated, italian[key]);
+        }
+
+        Assert.True(english.ContainsKey("ok"));
+        Assert.Equal("ok", Strings.T("ok", "en"));
+        Assert.Equal("ok", Strings.T("ok", "it"));
+        Assert.False(italian.ContainsKey("ok"));
+
+        string[] wireValues =
+        [
+            "yes", "no", "accepted", "requests", "questions", "specification", "builds", "tests",
+            "reviews", "approve", "pull-request", "you-decide", "builder", "reviewer-code",
+            "reviewer-interface", "reviewer-security"
+        ];
+        foreach (var wireValue in wireValues)
+        {
+            Assert.False(english.ContainsKey(wireValue), $"Wire value became an English key: '{wireValue}'");
+            Assert.False(italian.ContainsKey(wireValue), $"Wire value became an Italian key: '{wireValue}'");
+        }
+
+        Assert.Equal("Sì", Strings.T("Yes", "it"));
+        Assert.Equal("No", Strings.T("No", "it"));
+        Assert.False(italian.ContainsKey("No"));
+        Assert.Equal("Accetta suggerimento", Strings.T("Accept suggestion", "it"));
+    }
+
+    [Fact]
+    public void Factory_strings_have_matching_placeholders_and_format_in_both_cultures()
+    {
+        var savedLanguage = Strings.CurrentLanguage;
+        var savedCulture = CultureInfo.CurrentCulture;
+        var placeholderRegex = new System.Text.RegularExpressions.Regex(@"(?<!\{)\{(\d+)\}");
+        try
+        {
+            var italian = Italian();
+            foreach (var data in FactoryStrings())
+            {
+                var key = (string)data[0];
+                Assert.True(italian.ContainsKey(key), $"Missing Italian entry for '{key}'");
+                var englishPlaceholders = placeholderRegex.Matches(key)
+                    .Select(match => int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture))
+                    .OrderBy(index => index)
+                    .ToArray();
+                var italianPlaceholders = placeholderRegex.Matches(italian[key])
+                    .Select(match => int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture))
+                    .OrderBy(index => index)
+                    .ToArray();
+                Assert.Equal(englishPlaceholders, italianPlaceholders);
+            }
+
+            string[] formatKeys =
+            [
+                "{0} question",
+                "{0} questions",
+                "{0} job",
+                "{0} jobs",
+                "Maximum {0} jobs at once",
+                "Viewing factory job: {0}",
+                "Job {0}, {1}, {2}",
+                "No routing row for {0}",
+                "No eligible model for {0}"
+            ];
+            object?[] arguments = ["one", "two", "three"];
+            foreach (var (language, culture) in new[]
+            {
+                (Language: "en", Culture: "en-US"),
+                (Language: "it", Culture: "it-IT")
+            })
+            {
+                Strings.CurrentLanguage = language;
+                CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(culture);
+                foreach (var key in formatKeys)
+                {
+                    var formatted = Strings.Format(key, arguments);
+                    Assert.False(string.IsNullOrWhiteSpace(formatted), key);
+                    Assert.DoesNotContain("{0}", formatted, StringComparison.Ordinal);
+                    Assert.DoesNotContain("{1}", formatted, StringComparison.Ordinal);
+                    Assert.DoesNotContain("{2}", formatted, StringComparison.Ordinal);
+                }
+            }
+        }
+        finally
+        {
+            Strings.CurrentLanguage = savedLanguage;
+            CultureInfo.CurrentCulture = savedCulture;
+        }
+    }
+
     [Theory]
     [InlineData("Factory navigation: Talk", "Talk", "Parla")]
     [InlineData("Factory navigation: Factory", "Factory", "Fabbrica")]
