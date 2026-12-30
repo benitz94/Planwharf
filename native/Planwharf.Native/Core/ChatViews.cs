@@ -75,7 +75,7 @@ public static class ChatViews
     }
 
     public static string WorkingText(string who, DateTimeOffset? since, DateTimeOffset now) =>
-        Strings.Format("{0} is working{1}", who, (since is { } start ? " · " + (WorkDetails.Duration((now - start).TotalMilliseconds) is { Length: > 0 } d ? d : "1 s") : ""));
+        Strings.Format("{0} is working{1}", who, (since is { } start ? ", " + (WorkDetails.Duration((now - start).TotalMilliseconds) is { Length: > 0 } d ? d : "1 s") : ""));
 
     // "About 25 minutes left (ends around 17:40) · rough". Empty when the engine has no estimate.
     public static string TimeLeft(JsonNode? node, TimeZoneInfo? zone = null)
@@ -95,9 +95,9 @@ public static class ChatViews
         var ends = PanelViews.Clock(S(obj["endsAt"]), zone);
         var when = ends.Length > 0 ? Strings.Format(" (ends around {0})", ends) : "";
         var sure = S(obj["sure"]);
-        var confidence = sure.Length > 0 ? " · " + Strings.T(sure) : "";
+        var confidence = sure.Length > 0 ? ", " + Strings.T(sure) : "";
         var longer = obj["longerThanUsual"] is JsonValue flag && flag.TryGetValue<bool>(out var on) && on;
-        return longer ? Strings.T("Longer than usual \u00B7 ") + char.ToLowerInvariant(about[0]) + about[1..] + when + confidence : about + when + confidence;
+        return longer ? Strings.T("Longer than usual, ") + char.ToLowerInvariant(about[0]) + about[1..] + when + confidence : about + when + confidence;
     }
 
     static readonly Regex Shown = new("QUOTA_STOPPED|STEP_NOT_SAVED|COMMAND_STOPPED|LEAD_SWITCHED|PLAN_REVISION|MEGATASK_(PROPOSED|APPROVED|ASSIGNED|COMPLETED|FAILED|STOPPED|BLOCKED)|SUBTASK_(STARTED|COMPLETED|FAILED|BLOCKED|REASSIGNED)|CHECKPOINT|GOAL|AUTONOMY");

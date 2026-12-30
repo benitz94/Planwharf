@@ -115,10 +115,10 @@ public class LookSectionTests
         Assert.Equal(16, Look.SectionPadding);
         Assert.Equal(8, Look.SectionSpacing);
         Assert.Equal(16, Look.SectionGap);
-        Assert.Equal(14, Look.SectionRadius);
+        Assert.Equal(8, Look.SectionRadius);
         Assert.Equal(new Thickness(16), section.Padding);
         Assert.Equal(new Thickness(1), section.BorderThickness);
-        Assert.Equal(new CornerRadius(14), section.CornerRadius);
+        Assert.Equal(new CornerRadius(8), section.CornerRadius);
         Assert.Equal(new Thickness(0, 0, 0, 16), section.Margin);
         Assert.Same(Palette.Line, section.BorderBrush);
         var body = Assert.IsType<StackPanel>(section.Child);
@@ -345,13 +345,43 @@ public class LookSectionTests
         finally { Palette.Apply(true, null); }
     }
 
+    [AvaloniaTheory]
+    [InlineData(1, 2)]
+    [InlineData(0, 3)]
+    [InlineData(4, 4)]
+    public void Each_step_of_a_work_is_one_block_filled_when_done(int done, int total)
+    {
+        var blocks = Assert.IsType<Grid>(Look.Cargo(done, total)).Children.OfType<Border>().ToList();
+        Assert.Equal(total, blocks.Count);
+        Assert.Equal(done, blocks.Count(block => ReferenceEquals(block.Background, Palette.Accent)));
+    }
+
+    [AvaloniaFact]
+    public void A_work_with_no_steps_or_with_very_many_keeps_the_bar()
+    {
+        Assert.IsNotType<Grid>(Look.Cargo(0, 0));
+        Assert.IsNotType<Grid>(Look.Cargo(3, 40));
+    }
+
+    // A letter the bundled font lacks would come from whatever the computer has, or show as an empty box.
+    [AvaloniaTheory]
+    [InlineData(FontWeight.Normal)]
+    [InlineData(FontWeight.SemiBold)]
+    [InlineData(FontWeight.Bold)]
+    public void The_letters_of_the_app_are_bundled_with_it(FontWeight weight)
+    {
+        Assert.True(FontManager.Current.TryGetGlyphTypeface(new Typeface(Look.Type, FontStyle.Normal, weight), out var letters));
+        Assert.StartsWith("Barlow", letters.FamilyName, StringComparison.Ordinal);
+        foreach (var letter in "Aaz09àèéìòùç°€…–−’·") Assert.True(letters.TryGetGlyph(letter, out _), letter.ToString());
+    }
+
     static void AssertConsistent(SectionCard card)
     {
         if (card.IsCard)
         {
             Assert.Equal(new Thickness(16), card.Padding);
             Assert.Equal(new Thickness(1), card.BorderThickness);
-            Assert.Equal(new CornerRadius(14), card.CornerRadius);
+            Assert.Equal(new CornerRadius(8), card.CornerRadius);
             Assert.Equal(new Thickness(0, 0, 0, 16), card.Margin);
             Assert.Same(Palette.Card, card.Background);
             Assert.Same(Palette.Line, card.BorderBrush);
@@ -430,7 +460,7 @@ public class LookSectionShotTests
                 var after = Shoot(panel, title, cards: true, dir);
                 Assert.True(new FileInfo(before.Path).Length > 10_000, panel + " before");
                 Assert.True(new FileInfo(after.Path).Length > 10_000, panel + " after");
-                Assert.True(after.CardPixels > before.CardPixels + 2_000, $"{panel}: card pixels before {before.CardPixels}, after {after.CardPixels}, format {after.Format}");
+                Assert.True(Math.Abs(after.CardPixels - before.CardPixels) < 2_000, $"{panel}: card pixels before {before.CardPixels}, after {after.CardPixels}, format {after.Format}");
                 Assert.NotEqual(before.SideHash, after.SideHash);
                 Assert.True(before.Sections > 0 && after.Sections > 0, panel);
                 Assert.Equal(before.Words, after.Words);
@@ -467,8 +497,9 @@ public class LookSectionShotTests
             Assert.All(sections, section =>
             {
                 Assert.Equal(cards, section.IsCard);
-                Assert.Equal(cards ? new Thickness(1) : new Thickness(0), section.BorderThickness);
-                Assert.Equal(cards ? new Thickness(Look.SectionPadding) : new Thickness(0), section.Padding);
+                if (cards) { PanelSection.AssertLook(section); return; }
+                Assert.Equal(new Thickness(0), section.BorderThickness);
+                Assert.Equal(new Thickness(0), section.Padding);
             });
             if (panel == "pulls")
             {

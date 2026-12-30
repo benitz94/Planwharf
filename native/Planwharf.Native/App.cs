@@ -26,6 +26,7 @@ public sealed class App : Application
     {
         Palette.Apply(Prefs.Theme != "light", Prefs.Ink, Prefs.Accent);
         RequestedThemeVariant = Palette.Dark ? ThemeVariant.Dark : ThemeVariant.Light;
+        Resources["ContentControlThemeFontFamily"] = Look.Type;
         // Planwharf's main colour instead of the system blue for selections and switches.
         var accent = Palette.ColorOf(Palette.Accent);
         Resources["SystemAccentColor"] = Palette.Dark ? Palette.Mix(accent, Avalonia.Media.Colors.Black, 0.35) : accent;

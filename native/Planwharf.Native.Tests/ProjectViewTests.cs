@@ -80,7 +80,7 @@ public class ProjectViewTests
         var view = ProjectViews.Project(SampleState.Finished(), "weather")!;
         Assert.Equal(2, view.Messages.Count);
         Assert.Equal("Grok 4.7", view.Messages[1].Who);
-        Assert.Equal(["Build · Opus 5.5", "Verify · GPT-6 Astra"], view.Work!.Steps.Select(s => $"{s.Role} · {s.Model}"));
+        Assert.Equal(["Build, Opus 5.5", "Verify, GPT-6 Astra"], view.Work!.Steps.Select(s => $"{s.Role}, {s.Model}"));
         Assert.Equal(2, view.Work.Done);
         Assert.DoesNotContain("Model changed.", view.Work.Results);
     }
@@ -125,10 +125,10 @@ public class ProjectViewTests
         working["projects"]![0]!["timeLeft"] = JsonNode.Parse("""{ "minutes": 25, "endsAt": "2026-11-12T17:40:00Z", "sure": "rough", "longerThanUsual": false }""");
         var view = ProjectViews.Project(working, "weather", TimeZoneInfo.Utc)!;
         Assert.StartsWith("The crew is working", view.Hint);
-        Assert.Equal("About 25 minutes left (ends around 17:40) · rough", view.TimeLeft);
+        Assert.Equal("About 25 minutes left (ends around 17:40), rough", view.TimeLeft);
 
         working["projects"]![0]!["timeLeft"] = JsonNode.Parse("""{ "minutes": 2, "endsAt": "2026-11-12T17:40:00Z", "sure": "based on 6 past steps", "longerThanUsual": true }""");
-        Assert.Equal("Longer than usual · about 2 minutes left (ends around 17:40) · based on 6 past steps", ProjectViews.Project(working, "weather", TimeZoneInfo.Utc)!.TimeLeft);
+        Assert.Equal("Longer than usual, about 2 minutes left (ends around 17:40), based on 6 past steps", ProjectViews.Project(working, "weather", TimeZoneInfo.Utc)!.TimeLeft);
 
         var finished = SampleState.Finished();
         finished["projects"]![0]!["timeLeft"] = JsonNode.Parse("""{ "minutes": 25, "endsAt": "2026-11-12T17:40:00Z", "sure": "rough" }""");
@@ -138,7 +138,7 @@ public class ProjectViewTests
         quotaState["projects"]![0]!["subTasks"]![1]!["status"] = "PENDING";
         quotaState["projects"]![0]!["subTasks"]![1]!["waitingFor"] = "Waiting for quota: Opus 0%";
         quotaState["projects"]![0]!["timeLeft"] = JsonNode.Parse("""{ "minutes": 15, "endsAt": "2026-11-12T17:30:00Z", "sure": "rough" }""");
-        Assert.Equal("About 15 minutes left (ends around 17:30) · rough", ProjectViews.Project(quotaState, "weather", TimeZoneInfo.Utc)!.TimeLeft);
+        Assert.Equal("About 15 minutes left (ends around 17:30), rough", ProjectViews.Project(quotaState, "weather", TimeZoneInfo.Utc)!.TimeLeft);
 
         // Only a wait for quota is called so (owner, 23 December 2026: a wait for the tools said "waiting for quota").
         Assert.Equal("waiting for quota", ProjectViews.Project(quotaState, "weather", TimeZoneInfo.Utc)!.Work!.Steps[1].Status);

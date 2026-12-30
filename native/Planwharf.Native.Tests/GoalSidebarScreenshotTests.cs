@@ -170,7 +170,7 @@ public sealed class GoalSidebarScreenshotTests
         for (var index = 0; index < team.Length; index++)
         {
             var (name, provider) = team[index];
-            Text($"Member{index}Label", $"{name} · {roles[index]}");
+            Text($"Member{index}Label", $"{name}, {roles[index]}");
             var dot = Find<Ellipse>(sidebar, $"Member{index}Provider");
             AssertInside(dot, viewport);
             Assert.Equal(Palette.ColorOf(Look.ProviderColour(provider)), Palette.ColorOf(dot.Fill!));

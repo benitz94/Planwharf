@@ -456,7 +456,7 @@ public sealed partial class MainWindow
         meta.Children.Add(new TextBlock
         {
             Text = row.TimestampText,
-            FontSize = 12,
+            FontSize = 13,
             Foreground = Palette.Muted,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 0, 2)
@@ -470,7 +470,7 @@ public sealed partial class MainWindow
         if (!string.IsNullOrWhiteSpace(row.ActorLabel)) actorParts.Add(row.ActorLabel);
         if (!string.IsNullOrWhiteSpace(row.AttemptId)) actorParts.Add(row.AttemptId);
         if (actorParts.Count > 0)
-            card.Children.Add(Line(string.Join(" · ", actorParts), Palette.Muted, 12));
+            card.Children.Add(Line(string.Join(", ", actorParts), Palette.Muted, 12));
 
         if (!string.IsNullOrWhiteSpace(row.Message))
             card.Children.Add(Line(row.Message, Palette.Text, 14));
@@ -488,7 +488,7 @@ public sealed partial class MainWindow
                 {
                     Text = Strings.Format("Command: {0}", row.Command),
                     FontFamily = new FontFamily("Consolas, Menlo, Monaco, monospace"),
-                    FontSize = 12,
+                    FontSize = 13,
                     Foreground = Palette.Text,
                     TextWrapping = TextWrapping.Wrap
                 }
@@ -517,7 +517,7 @@ public sealed partial class MainWindow
             card.Children.Add(new SelectableTextBlock
             {
                 Text = row.Output,
-                FontSize = 12,
+                FontSize = 13,
                 Foreground = Palette.Muted,
                 TextWrapping = TextWrapping.Wrap
             });

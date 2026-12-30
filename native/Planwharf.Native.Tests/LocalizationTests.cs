@@ -43,7 +43,7 @@ public sealed class LocalizationTests : IDisposable
         Assert.Equal("Troppo grande per una sola pull request: diviso in {0} parti",
             Strings.T("Too big for one pull request: split into {0} parts", "it"));
         Assert.Equal("Fai tutto in una volta", Strings.T("Do it all at once", "it"));
-        Assert.Equal("Parte {0}: {1} · {2} · branch {3}", Strings.T("Part {0}: {1} · {2} · branch {3}", "it"));
+        Assert.Equal("Parte {0}: {1}, {2}, branch {3}", Strings.T("Part {0}: {1}, {2}, branch {3}", "it"));
         Assert.Equal("Owner's original goal", Strings.T("Owner's original goal", "it"));
         Assert.Equal("Do it all at once", Strings.T("Do it all at once", "en"));
     }

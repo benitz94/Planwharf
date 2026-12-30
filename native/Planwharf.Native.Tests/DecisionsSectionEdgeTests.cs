@@ -59,7 +59,7 @@ public class DecisionsSectionEdgeTests
         group.GetVisualDescendants().OfType<Border>().Where(border => border is not SectionCard
             && border.Padding == new Thickness(12)
             && border.BorderThickness == new Thickness(1)
-            && border.CornerRadius == new CornerRadius(14)).ToList();
+            && border.CornerRadius == new CornerRadius(Look.SectionRadius)).ToList();
 
     const string OpenOnly = """
     { "openCount": 1, "open": [
@@ -198,10 +198,8 @@ public class DecisionsSectionEdgeTests
             var answered = Group(window, "Answered decisions (1)");
             Look.SectionCards = false;
             window.UpdateLayout();
-            Assert.True(open.IsCard);
-            Assert.True(answered.IsCard);
-            Assert.Equal(new Thickness(Look.SectionPadding), open.Padding);
-            Assert.Equal(new Thickness(1), open.BorderThickness);
+            PanelSection.AssertLook(open);
+            PanelSection.AssertLook(answered);
             Assert.Contains("Use Celsius or Fahrenheit by default?", Texts(answered));
         }
         finally { Look.SectionCards = true; window.Close(); }

@@ -96,7 +96,7 @@ public static class PanelViews
         }).ToList();
         static string Time(double? ms) => ms is not { } value ? "—" : value >= 60000 ? Strings.Format("{0} min", Math.Round(value / 60000)) : Strings.Format("{0} s", Math.Round(value / 1000));
         IReadOnlyList<(string, string)> Rows(string key) => (snapshot["aiUsage"]?[key] as JsonArray ?? []).OfType<JsonObject>()
-            .Select(row => (S(row["model"]), $"{N(row["calls"]) ?? 0} · {Time(N(row["durationMs"]))} · {(N(row["outputTokens"]) is { } tokens ? tokens.ToString("#,0", Strings.Culture) + Strings.T(" out") : Strings.T("not reported"))}")).ToList();
+            .Select(row => (S(row["model"]), $"{N(row["calls"]) ?? 0}, {Time(N(row["durationMs"]))}, {(N(row["outputTokens"]) is { } tokens ? tokens.ToString("#,0", Strings.Culture) + Strings.T(" out") : Strings.T("not reported"))}")).ToList();
         IReadOnlyList<(string, string)> OutcomeRows()
         {
             var outcomes = (snapshot["stepOutcomes"] as JsonArray ?? snapshot["aiUsage"]?["stepOutcomes"] as JsonArray ?? []).OfType<JsonObject>();
@@ -106,7 +106,7 @@ public static class PanelViews
                 var steps = (int)(N(row["steps"]) ?? 0);
                 var accepted = (int)(N(row["accepted"]) ?? 0);
                 var fixedCount = (int)(N(row["fixed"]) ?? 0);
-                return (model, Strings.Format("{0} steps · {1} accepted · {2} fixed by Verify", steps, accepted, fixedCount));
+                return (model, Strings.Format("{0} steps, {1} accepted, {2} fixed by Verify", steps, accepted, fixedCount));
             }).ToList();
         }
         return new UsagePanel(plans, Rows("orchestrator"), Rows("workers"), OutcomeRows());

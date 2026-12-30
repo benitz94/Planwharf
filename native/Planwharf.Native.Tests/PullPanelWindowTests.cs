@@ -50,8 +50,8 @@ public class PullPanelWindowTests
                 button.GetVisualDescendants().OfType<TextBlock>().Any(block => block.Text == "Check PRs"));
             Assert.True(Has(window, "#12 Add the chart"));
             Assert.True(Has(window, "feat/chart"));
-            Assert.True(Has(window, "build · Red"));
-            Assert.True(Has(window, "lint · Green"));
+            Assert.True(Has(window, "build, Red"));
+            Assert.True(Has(window, "lint, Green"));
             Assert.True(Has(window, "Conflicts"));
             Assert.True(Has(window, "Fix in the background"));
             Assert.True(Has(window, "Open on GitHub"));
@@ -96,7 +96,7 @@ public class PullPanelWindowTests
             open["fixProgress"] = JsonNode.Parse("{ \"model\": \"Opus 5.5\", \"stage\": \"Working on the fix.\", \"activity\": \"Running npm test\", \"startedAt\": \"" + DateTimeOffset.UtcNow.AddMinutes(-4).ToString("o") + "\" }");
             window.ShowPullRequests(running);
             window.UpdateLayout();
-            Assert.True(Has(window, "Fixing in the background · Opus 5.5 · 4 min"));
+            Assert.True(Has(window, "Fixing in the background, Opus 5.5, 4 min"));
             Assert.True(Has(window, "Working on the fix."));
             Assert.True(Has(window, "Now: Running npm test"));
             Assert.True(Has(window, "Stop the fix"), "a running fix can be stopped");

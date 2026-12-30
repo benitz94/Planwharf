@@ -198,8 +198,8 @@ public sealed partial class MainWindow
             GoalMemberRole.Research => Strings.T("Goal sidebar: Research"),
             _ => ""
         }));
-        var text = roles.Length == 0 ? member.Label : Strings.Format("{0} · {1}", member.Label, roles);
-        var description = member.ProviderLabel.Length == 0 ? text : Strings.Format("{0} · {1}", text, member.ProviderLabel);
+        var text = roles.Length == 0 ? member.Label : Strings.Format("{0}, {1}", member.Label, roles);
+        var description = member.ProviderLabel.Length == 0 ? text : Strings.Format("{0}, {1}", text, member.ProviderLabel);
         var label = GoalSidebarText(text, Palette.Text, automationName: description);
         AutomationProperties.SetAutomationId(label, id + "Label");
         var dot = Look.Dot(Look.ProviderColour(member.ProviderId));
@@ -240,7 +240,7 @@ public sealed partial class MainWindow
         AutomationProperties.SetAutomationId(row, id);
         AutomationProperties.SetName(row, description);
         row.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
-        var caption = GoalSidebarText(status, Palette.Muted, 11);
+        var caption = GoalSidebarText(status, Palette.Muted, 13);
         caption.Margin = new Thickness(6, 0, 0, 0);
         caption.VerticalAlignment = VerticalAlignment.Center;
         AutomationProperties.SetAccessibilityView(caption, AccessibilityView.Raw);
@@ -268,7 +268,7 @@ public sealed partial class MainWindow
 
     static TextBlock GoalSidebarHeading(string id, string text, bool section = false)
     {
-        var heading = GoalSidebarText(text, Palette.Muted, 11);
+        var heading = GoalSidebarText(text, Palette.Muted, 13);
         heading.FontWeight = FontWeight.SemiBold;
         if (section) heading.Margin = new Thickness(0, 7, 0, 0);
         AutomationProperties.SetHeadingLevel(heading, 2);

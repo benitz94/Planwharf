@@ -1002,8 +1002,8 @@ public class ClearerScreensTests
             Assert.Contains("Built, but a check did not pass: Measure the memory.", texts);
             foreach (var other in new[] { "Work finished", "Stopped: checks unmet", "Finished: Measure the memory.", "Goal reached", "Finished: check the result" }) Assert.DoesNotContain(other, texts);
             string At(string utc) => DateTimeOffset.Parse(utc, System.Globalization.CultureInfo.InvariantCulture).ToLocalTime().ToString("d MMM HH:mm", Strings.Culture);
-            Assert.Contains("Run 1 of 2 · attempt 7 · " + At("2026-12-30T11:07:00Z") + " · exit code 2 · failed", texts);
-            Assert.Contains("Run 2 of 2 · attempt 9 · step ended " + At("2026-12-30T12:30:00Z") + " · exit code 1 · failed", texts);
+            Assert.Contains("Run 1 of 2, attempt 7, " + At("2026-12-30T11:07:00Z") + ", exit code 2, failed", texts);
+            Assert.Contains("Run 2 of 2, attempt 9, step ended " + At("2026-12-30T12:30:00Z") + ", exit code 1, failed", texts);
             Assert.Contains(window.GetVisualDescendants().OfType<SelectableTextBlock>(), block => block.Text == "Traceback\nAssertionError: 9120 > 8000");
             ButtonNamed(window, "Tell the lead to fix it")!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             Assert.Contains(window.GetVisualDescendants().OfType<TextBox>(), box => box.Text == "Fix the failed check. " + command + " (exit code 1)");

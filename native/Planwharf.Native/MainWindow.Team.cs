@@ -28,7 +28,7 @@ public sealed partial class MainWindow
         });
         side.Children.Add(modes);
         // Which project this team is for, in a soft green box.
-        side.Children.Add(new Border { Background = Palette.AccentSoft, CornerRadius = new CornerRadius(10), Padding = new Thickness(10, 8), Margin = new Thickness(0, 0, 0, 6),
+        side.Children.Add(new Border { Background = Palette.AccentSoft, CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 8), Margin = new Thickness(0, 0, 0, 6),
             Child = new DockPanel { Children = { Look.Icon("folder", 16).With(i => { i.VerticalAlignment = VerticalAlignment.Top; i.Margin = new Thickness(0, 1, 8, 0); DockPanel.SetDock(i, Dock.Left); }),
                 new TextBlock { FontSize = 13, Foreground = Palette.Text, TextWrapping = TextWrapping.Wrap, Inlines = new Avalonia.Controls.Documents.InlineCollection {
                     new Avalonia.Controls.Documents.Run(Strings.T("Team for ")), new Avalonia.Controls.Documents.Run(name) { FontWeight = FontWeight.Bold },
@@ -37,7 +37,7 @@ public sealed partial class MainWindow
         var lead = Look.Section("lead", Palette.Lead, Palette.LeadSoft, Strings.T("Lead"), Strings.T("Talks with you, plans the work and picks who does what."));
         var leads = TeamViews.Leads(team);
         var leadMenu = new ComboBox { ItemsSource = leads.Select(m => m.Label).ToList(), SelectedIndex = leads.FindIndex(m => m.Id == team.LeadId), PlaceholderText = Strings.T("Choose your lead\u2026"), MinWidth = 180,
-            Background = Palette.Background, BorderBrush = Palette.Line, CornerRadius = new CornerRadius(10), Padding = new Thickness(11, 8), FontSize = 15 };
+            Background = Palette.Background, BorderBrush = Palette.Line, CornerRadius = new CornerRadius(8), Padding = new Thickness(11, 8), FontSize = 15 };
         leadMenu.SelectionChanged += async (_, _) => { if (leadMenu.SelectedIndex >= 0 && leads[leadMenu.SelectedIndex].Id != team.LeadId) await TeamDoAsync(() => api!.SetLeadAsync(projectId!, leads[leadMenu.SelectedIndex].Id, leads[leadMenu.SelectedIndex].Lead),
             Strings.T(LocalModels.IsProvider(leads[leadMenu.SelectedIndex].ProviderId) ? "Lead chosen. A small local model may plan less well and answer slowly." : "Lead chosen.")); };
         lead.Children.Add(leadMenu);
@@ -53,7 +53,7 @@ public sealed partial class MainWindow
         side.Children.Add(FilterBar(team, offered, shown));
         var active = shown.Where(m => !m.Bench).ToList();
         var bench = shown.Where(m => m.Bench).ToList();
-        var onTeam = Look.Section("team", Palette.Accent, Palette.AccentSoft, Strings.Format("On the team \u00B7 {0}", active.Count));
+        var onTeam = Look.Section("team", Palette.Accent, Palette.AccentSoft, Strings.Format("On the team ({0})", active.Count));
         onTeam.Children.Add(new TextBlock { FontSize = 14, Foreground = Palette.Muted, TextWrapping = TextWrapping.Wrap, Inlines = new Avalonia.Controls.Documents.InlineCollection {
             new Avalonia.Controls.Documents.Run(Strings.T("Build")) { Foreground = Palette.Build, FontWeight = FontWeight.Bold }, new Avalonia.Controls.Documents.Run(": " + Strings.T("Writes the code and tests.") + " "),
             new Avalonia.Controls.Documents.Run(Strings.T("Verify")) { Foreground = Palette.Verify, FontWeight = FontWeight.Bold }, new Avalonia.Controls.Documents.Run(": " + Strings.T("Checks the work independently and fixes what fails.")) } });
@@ -61,7 +61,7 @@ public sealed partial class MainWindow
         foreach (var model in active) onTeam.Children.Add(Member(model, team.LeadId));
         side.Children.Add(onTeam);
 
-        var benchSection = Look.Section("pause", Palette.Muted, Palette.Surface2, Strings.Format("Bench \u00B7 {0}", bench.Count), Strings.T("Not working on this project. Press a role to bring a model in."));
+        var benchSection = Look.Section("pause", Palette.Muted, Palette.Surface2, Strings.Format("Bench ({0})", bench.Count), Strings.T("Not working on this project. Press a role to bring a model in."));
         if (bench.Count == 0) benchSection.Children.Add(Explain(Strings.T("The bench is empty.")));
         else
         {
@@ -94,7 +94,7 @@ public sealed partial class MainWindow
             {
                 label.Children.Add(Look.Badge(Strings.T("Not installed"), Palette.Muted, Palette.Surface2).With(b => b.Margin = new Thickness(8, 0, 0, 0)));
                 tools.Children.Add(MemberCard(new StackPanel { Spacing = 4, Children = { label,
-                    new SelectableTextBlock { Text = provider.InstallHint ?? Strings.T("Install it and sign in, then look for models again."), Foreground = Palette.Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap } } }, false));
+                    new SelectableTextBlock { Text = provider.InstallHint ?? Strings.T("Install it and sign in, then look for models again."), Foreground = Palette.Muted, FontSize = 13, TextWrapping = TextWrapping.Wrap } } }, false));
                 continue;
             }
             var onOff = Look.Chip(provider.Enabled ? Strings.T("On") : Strings.T("Off"), null, Palette.Accent, Palette.AccentSoft, provider.Enabled);
@@ -123,7 +123,7 @@ public sealed partial class MainWindow
                 actions.Children.Add(add);
             }
             tools.Children.Add(MemberCard(new StackPanel { Spacing = 6, Children = { new StackPanel { Children = { label,
-                new TextBlock { Text = Strings.Format(provider.Models == 1 ? "{0} model" : "{0} models", provider.Models), Foreground = Palette.Muted, FontSize = 12 } } }, actions } }, false));
+                new TextBlock { Text = Strings.Format(provider.Models == 1 ? "{0} model" : "{0} models", provider.Models), Foreground = Palette.Muted, FontSize = 13 } } }, actions } }, false));
         }
         if (accountSignInCommand.Length > 0) tools.Children.Add(new SelectableTextBlock { Text = accountSignInCommand, TextWrapping = TextWrapping.Wrap, Foreground = Palette.Text });
         side.Children.Add(tools);
@@ -332,7 +332,7 @@ public sealed partial class MainWindow
         var bulk = new WrapPanel();
         foreach (var (role, label) in new[] { ("worker", Strings.T("Build")), ("verifier", Strings.T("Verify")) })
         {
-            bulk.Children.Add(new TextBlock { Text = label, FontSize = 12, FontWeight = FontWeight.Bold, Foreground = Palette.Text, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 4) });
+            bulk.Children.Add(new TextBlock { Text = label, FontSize = 13, FontWeight = FontWeight.Bold, Foreground = Palette.Text, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 4) });
             foreach (var (on, text) in new[] { (true, Strings.T("All")), (false, Strings.T("None")) })
             {
                 var chip = Look.Chip(text, null, Palette.Accent, Palette.AccentSoft, false);
@@ -351,20 +351,9 @@ public sealed partial class MainWindow
         return section;
     }
 
-    // A model or tool card, as .member; one on the team has a green edge on the left.
-    static Border MemberCard(Control content, bool onTeam, bool benched = false)
-    {
-        var inner = new Border { Padding = new Thickness(10), Child = content };
-        Control body = inner;
-        if (onTeam)
-        {
-            var edge = new Border { Width = 4, Background = Palette.Accent };
-            DockPanel.SetDock(edge, Dock.Left);
-            body = new DockPanel { Children = { edge, inner } };
-        }
-        return new Border { Background = benched ? Brushes.Transparent : Palette.Card, BorderBrush = Palette.Line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12),
-            ClipToBounds = true, Child = body, Opacity = benched ? .72 : 1 };
-    }
+    // A model or a tool: a row with a line above it.
+    static Border MemberCard(Control content, bool benched = false) =>
+        new() { BorderBrush = Palette.Line, BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(0, 12, 0, 6), Child = content, Opacity = benched ? .72 : 1 };
 
     Control ConnectionForm()
     {
@@ -374,7 +363,7 @@ public sealed partial class MainWindow
         var env = Look.Field(new TextBox { Watermark = "DEEPSEEK_API_KEY" });
         var ids = Look.Field(new TextBox { Watermark = "deepseek-chat" });
         var tools = new CheckBox { Content = Strings.T("These models can use tools (needed to build code)") };
-        var error = new TextBlock { Foreground = Palette.Danger, TextWrapping = TextWrapping.Wrap, FontSize = 12 };
+        var error = new TextBlock { Foreground = Palette.Danger, TextWrapping = TextWrapping.Wrap, FontSize = 13 };
         var connect = Small(Strings.T("Connect"), primary: true);
         connect.Click += async (_, _) =>
         {
@@ -405,8 +394,8 @@ public sealed partial class MainWindow
         var off = switched && !starting && localState == LocalServer.Off;
         var status = starting ? Strings.T("Starting…") : off ? Strings.T("Off") : model.Available && isLocal ? Strings.T("on this computer, no quota") : !model.Available ? Strings.T("not available now") + (model.UnavailableReason != null ? ": " + model.UnavailableReason[..Math.Min(140, model.UnavailableReason.Length)] : "") + (model.RetrySoon ? Strings.T(" (tried again in a few minutes)") : "")
             : model.FiveHourLeft != null || model.WeeklyLeft != null
-                ? string.Join(" · ", new[] { model.FiveHourLeft is { } f ? Strings.Format("5h {0}%", f) : "", model.WeeklyLeft is { } w ? Strings.Format("week {0}%", w) : "" }.Where(part => part.Length > 0)) + Strings.T(" left") + (model.LowQuota ? Strings.T(" \u00B7 under its limit") : "")
-            : model.QuotaLeft is { } left ? Strings.Format("{0}% quota left", left) + (model.LowQuota ? Strings.T(" \u00B7 under its limit") : "") : Strings.T("quota not reported");
+                ? string.Join(", ", new[] { model.FiveHourLeft is { } f ? Strings.Format("5h {0}%", f) : "", model.WeeklyLeft is { } w ? Strings.Format("week {0}%", w) : "" }.Where(part => part.Length > 0)) + Strings.T(" left") + (model.LowQuota ? Strings.T(", under its limit") : "")
+            : model.QuotaLeft is { } left ? Strings.Format("{0}% quota left", left) + (model.LowQuota ? Strings.T(", under its limit") : "") : Strings.T("quota not reported");
         var chips = new WrapPanel();
         if (model.Bench) chips.Children.Add(new TextBlock { Text = Strings.T("Bring in as:"), Foreground = Palette.Muted, FontSize = 14, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 4) });
         if (model.CanLead)
@@ -435,7 +424,7 @@ public sealed partial class MainWindow
         var named = new DockPanel { Children = { Look.Dot(isLocal && (off || starting || !model.Available) ? Palette.Muted : Look.ProviderColour(model.ProviderId.Length > 0 ? model.ProviderId : model.Provider)), name } };
         if (model.Lead || model.Id == leadId) name.Children.Add(Look.Badge(Strings.T("Lead"), Palette.Lead, Palette.LeadSoft).With(b => b.Margin = new Thickness(8, 0, 0, 0)));
         var info = new StackPanel { Spacing = 2, Children = { named,
-            new TextBlock { Text = string.Join(" · ", new[] { model.Provider, status }.Where(part => part.Length > 0)), Foreground = model.Available || off ? Palette.Muted : Palette.Warn, FontSize = 14, TextWrapping = TextWrapping.Wrap } } };
+            new TextBlock { Text = string.Join(", ", new[] { model.Provider, status }.Where(part => part.Length > 0)), Foreground = model.Available || off ? Palette.Muted : Palette.Warn, FontSize = 14, TextWrapping = TextWrapping.Wrap } } };
         // One bar per quota window, so 5 hours and the week read apart (owner, 15 December 2026).
         if (!model.Bench && (model.FiveHourLeft != null || model.WeeklyLeft != null))
         {
@@ -443,7 +432,7 @@ public sealed partial class MainWindow
             {
                 if (windowValue is not { } windowLeft) continue;
                 var row = new Grid { ColumnDefinitions = new ColumnDefinitions("44,*"), Tag = "quota-window" };
-                row.Children.Add(new TextBlock { Text = label, Foreground = Palette.Muted, FontSize = 12, VerticalAlignment = VerticalAlignment.Center });
+                row.Children.Add(new TextBlock { Text = label, Foreground = Palette.Muted, FontSize = 13, VerticalAlignment = VerticalAlignment.Center });
                 var bar = Look.Bar(windowLeft, model.LowQuota && limit is { } at && windowLeft <= at);
                 Grid.SetColumn(bar, 1);
                 row.Children.Add(bar);
@@ -479,7 +468,7 @@ public sealed partial class MainWindow
         {
             card.Children.Add(tools);
         }
-        return MemberCard(card, !model.Bench, model.Bench);
+        return MemberCard(card, model.Bench);
     }
 
     // The quota limit: the company's (every model of the same quota, such as all the Claude models), or this
@@ -489,7 +478,7 @@ public sealed partial class MainWindow
         var company = model.Provider.Length > 0 ? model.Provider : model.Pool;
         var whose = model.LimitSource switch { "model" => Strings.T("Own limit"), "company" => Strings.Format("{0} limit", company), _ => Strings.T("Limit") };
         var said = model.LimitNone ? Strings.Format("No limit{0}", (model.LimitSource == "company" ? Strings.Format(" for {0}", company) : ""))
-            : $"{whose}: " + (model.LimitFiveHour == model.LimitWeekly ? $"{model.LimitFiveHour}%" : Strings.Format("5h {0}% \u00B7 week {1}%", model.LimitFiveHour, model.LimitWeekly));
+            : $"{whose}: " + (model.LimitFiveHour == model.LimitWeekly ? $"{model.LimitFiveHour}%" : Strings.Format("5h {0}%, week {1}%", model.LimitFiveHour, model.LimitWeekly));
         var five = new NumericUpDown { Minimum = 0, Maximum = 90, Increment = 5, Value = model.LimitFiveHour ?? 35, FormatString = "0", Width = 110 };
         var week = new NumericUpDown { Minimum = 0, Maximum = 90, Increment = 5, Value = model.LimitWeekly ?? 35, FormatString = "0", Width = 110 };
         int Five() => (int)(five.Value ?? 35); int Week() => (int)(week.Value ?? 35);

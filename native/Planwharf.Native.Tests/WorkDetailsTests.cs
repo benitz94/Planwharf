@@ -84,9 +84,9 @@ public class WorkDetailsTests
         """)!;
         var row = JsonNode.Parse("""{ "megaTask": { "id": "MT-1" }, "subTasks": [ { "assignedModelId": "opus" }, { "assignedModelId": "astra" }, { "assignedModelId": "grok" } ] }""")!.AsObject();
         var usage = WorkDetails.Usage(snapshot, row, new Dictionary<string, int?> { ["opus"] = 80 }, Label, id => id == "opus" ? 71 : id == "astra" ? 38 : null);
-        Assert.Equal(("Opus 5.5", "3 min · 13,000 in · 4,000 out · 9,000 from cache · quota 80% → 71%"), usage[0]);
-        Assert.Equal(("GPT-6 Astra", "30 s · 500 in · quota now 38% left"), usage[1]);
-        Assert.Equal(("Grok 4.7", "time not reported · tokens not reported · quota not reported"), usage[2]);
+        Assert.Equal(("Opus 5.5", "3 min, 13,000 in, 4,000 out, 9,000 from cache, quota 80% → 71%"), usage[0]);
+        Assert.Equal(("GPT-6 Astra", "30 s, 500 in, quota now 38% left"), usage[1]);
+        Assert.Equal(("Grok 4.7", "time not reported, tokens not reported, quota not reported"), usage[2]);
     }
 
     [Fact]

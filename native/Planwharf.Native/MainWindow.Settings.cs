@@ -352,7 +352,7 @@ public sealed partial class MainWindow
                     open.Children.Add(button);
                 }
                 content.Children.Add(open);
-                var skillFold = Fold(Strings.Format(list.Count == 1 ? "{0} · {1} skill" : "{0} · {1} skills", Str(program["label"]), list.Count), content);
+                var skillFold = Fold(Strings.Format(list.Count == 1 ? "{0} ({1} skill)" : "{0} ({1} skills)", Str(program["label"]), list.Count), content);
                 skillFold.IsExpanded = false;
                 section.Children.Add(skillFold);
             }

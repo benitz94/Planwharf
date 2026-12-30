@@ -32,8 +32,8 @@ public sealed class ProjectDialog : Window
         Content = new StackPanel { Margin = new Thickness(20), Spacing = 10, Children = {
             new TextBlock { Text = Strings.T("Name"), Foreground = Palette.Text }, name,
             new TextBlock { Text = Strings.T("Folder on your computer"), Foreground = Palette.Text }, folderRow,
-            new TextBlock { Text = Strings.T("An existing folder. Leave it empty and Planwharf creates a new one for this project."), Foreground = Palette.Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap },
-            new TextBlock { Text = Strings.T("Then tell the lead in the chat what to build."), Foreground = Palette.Muted, FontSize = 12 },
+            new TextBlock { Text = Strings.T("An existing folder. Leave it empty and Planwharf creates a new one for this project."), Foreground = Palette.Muted, FontSize = 13, TextWrapping = TextWrapping.Wrap },
+            new TextBlock { Text = Strings.T("Then tell the lead in the chat what to build."), Foreground = Palette.Muted, FontSize = 13 },
             error,
             new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Children = { create, cancel } } } };
     }

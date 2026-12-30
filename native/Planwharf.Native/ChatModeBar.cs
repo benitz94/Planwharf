@@ -27,7 +27,7 @@ public sealed class ChatModeBar : StackPanel
         var row = new WrapPanel { ItemSpacing = 6 };
         foreach (var name in Modes)
         {
-            var button = Look.Tab(LabelOf(name), IconOf(name));
+            var button = Look.Tab(LabelOf(name));
             button.Tag = name;
             button.Click += OnClick;
             buttons[name] = button;
@@ -54,7 +54,7 @@ public sealed class ChatModeBar : StackPanel
         foreach (var (name, button) in buttons)
         {
             button.IsChecked = name == mode;
-            button.Content = Look.Label(LabelOf(name), IconOf(name));
+            button.Content = Look.Label(LabelOf(name), null);
         }
         hint.Text = HintOf(mode);
         applying = false;
@@ -80,6 +80,4 @@ public sealed class ChatModeBar : StackPanel
         Talk => Strings.T("A conversation with the lead. Nothing starts."),
         _ => Strings.T("The lead shapes a goal. You press Let the crew do it.")
     };
-
-    static string IconOf(string name) => name == Talk ? "send" : "check";
 }

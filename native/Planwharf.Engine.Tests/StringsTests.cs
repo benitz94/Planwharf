@@ -78,7 +78,7 @@ public sealed class StringsTests
         string[] splitStopKeys =
         [
             "Too big for one pull request: split into {0} parts",
-            "Part {0}: {1} · {2} · branch {3}",
+            "Part {0}: {1}, {2}, branch {3}",
             "Do it all at once",
             "building",
             "built",

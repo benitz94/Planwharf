@@ -454,19 +454,19 @@ public static class PipelineViews
                 {
                     if (unread)
                     {
-                        quotaDisplay = $"{prov} · {mod} · {Strings.T("unread")}";
+                        quotaDisplay = $"{prov}, {mod}, {Strings.T("unread")}";
                     }
                     else if (quotaObj["remainingPercent"] is JsonValue remV && remV.TryGetValue<int>(out var remPct))
                     {
-                        quotaDisplay = $"{prov} · {mod} · {remPct}%";
+                        quotaDisplay = $"{prov}, {mod}, {remPct}%";
                     }
                     else if (SafeGetInt(quotaObj["remainingPercent"], -1) is var rPct && rPct >= 0)
                     {
-                        quotaDisplay = $"{prov} · {mod} · {rPct}%";
+                        quotaDisplay = $"{prov}, {mod}, {rPct}%";
                     }
                     else
                     {
-                        quotaDisplay = $"{prov} · {mod}";
+                        quotaDisplay = $"{prov}, {mod}";
                     }
                 }
             }
@@ -1247,7 +1247,7 @@ public static class PipelineViews
         headRow.Children.Add(titleBlock);
         cardPanel.Children.Add(headRow);
 
-        var metaText = $"{job.ElapsedTimeDisplay} · {job.TokensDisplay} · {job.QuotaDisplay}";
+        var metaText = $"{job.ElapsedTimeDisplay}, {job.TokensDisplay}, {job.QuotaDisplay}";
         cardPanel.Children.Add(new TextBlock
         {
             Text = metaText,

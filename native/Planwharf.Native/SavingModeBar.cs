@@ -13,7 +13,7 @@ namespace Planwharf.Native;
 public sealed class SavingModeBar : StackPanel
 {
     readonly Dictionary<string, ToggleButton> buttons = new();
-    readonly TextBlock hint = new() { FontSize = 12, Foreground = Palette.Muted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 8) };
+    readonly TextBlock hint = new() { FontSize = 13, Foreground = Palette.Muted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 8) };
     Func<string, Task>? pick;
     string mode = SavingModes.Normal;
     bool applying;
@@ -25,7 +25,7 @@ public sealed class SavingModeBar : StackPanel
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         foreach (var name in SavingModes.All)
         {
-            var button = Look.Tab(SavingModes.Label(name), "clock");
+            var button = Look.Tab(SavingModes.Label(name));
             button.Tag = name;
             button.Click += OnClick;
             buttons[name] = button;
@@ -49,7 +49,7 @@ public sealed class SavingModeBar : StackPanel
         foreach (var (name, button) in buttons)
         {
             button.IsChecked = name == mode;
-            button.Content = Look.Label(SavingModes.Label(name), "clock");
+            button.Content = Look.Label(SavingModes.Label(name), null);
         }
         hint.Text = SavingModes.Hint(mode) + " " + Strings.T("It applies from the next step.");
         applying = false;

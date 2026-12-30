@@ -124,7 +124,7 @@ static class Look
 
     // A section heading with its icon, as h3.head in the side panels.
     public static Control Head(string icon, IBrush color, IBrush _, string text, double size = 15) =>
-        new Grid { ColumnDefinitions = new ColumnDefinitions("20,10,*"), Children = {
+        new Grid { ColumnDefinitions = new ColumnDefinitions("20,10,*,Auto"), Children = {
             Centered(Icon(icon, 20, color)),
             new TextBlock { Text = text, FontSize = size, FontWeight = FontWeight.Bold, Foreground = Palette.Text, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap }.With(t => Grid.SetColumn(t, 2)) } };
 
@@ -155,7 +155,7 @@ static class Look
             _ => (Palette.Card, Palette.Text, Palette.Line, Palette.Surface2),
         };
         button.Background = bg; button.Foreground = fg; button.BorderBrush = border; button.BorderThickness = new Thickness(1);
-        button.CornerRadius = new CornerRadius(kind is Kind.Small or Kind.Quiet ? 8 : 10);
+        button.CornerRadius = new CornerRadius(kind is Kind.Small or Kind.Quiet ? 6 : 8);
         button.Padding = kind switch { Kind.Small => new Thickness(10, 4), Kind.Quiet => new Thickness(8, 3), Kind.Link => new Thickness(0), _ => new Thickness(14, 9) };
         button.FontSize = kind is Kind.Small or Kind.Link or Kind.Quiet ? 14 : 15;
         if (kind == Kind.Primary) button.FontWeight = FontWeight.SemiBold;
@@ -179,11 +179,11 @@ static class Look
         control.PropertyChanged += (_, change) => { if (change.Property == InputElement.IsEnabledProperty) control.Opacity = control.IsEnabled ? 1 : .55; };
     }
 
-    // The tabs at the top (Team, Progress, …) and the small switches. The open one is softly coloured: the full main
+    // The tabs at the top (Team, Progress, …) and the small switches: words only, an icon on each said nothing more. The open one is softly coloured: the full main
     // colour is only for the button to press next (owner, 30 December 2026: the chat looked made by a machine).
-    public static ToggleButton Tab(string text, string icon)
+    public static ToggleButton Tab(string text)
     {
-        var tab = new ToggleButton { Content = Label(text, icon), CornerRadius = new CornerRadius(999), Padding = new Thickness(12, 6), Background = Brushes.Transparent, Foreground = Palette.Muted,
+        var tab = new ToggleButton { Content = Label(text, null), CornerRadius = new CornerRadius(6), Padding = new Thickness(12, 6), Background = Brushes.Transparent, Foreground = Palette.Muted,
             BorderBrush = Brushes.Transparent, BorderThickness = new Thickness(1), FontSize = 15, Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand) };
         foreach (var (key, value) in new (string, IBrush)[] {
             ("ToggleButtonBackgroundPointerOver", Palette.Surface2), ("ToggleButtonBackgroundPressed", Palette.Surface2),
@@ -197,12 +197,12 @@ static class Look
 
     // A small round label, as .badge.
     public static Border Badge(string text, IBrush color, IBrush soft) =>
-        new() { Background = soft, CornerRadius = new CornerRadius(99), Padding = new Thickness(8, 2), VerticalAlignment = VerticalAlignment.Center,
+        new() { Background = soft, CornerRadius = new CornerRadius(4), Padding = new Thickness(7, 2), VerticalAlignment = VerticalAlignment.Center,
             Child = new TextBlock { Text = text, FontSize = 14, Foreground = color } };
 
     // A card, as .card: the surface colour, a thin line and round corners.
     public static Border Card(Control child, IBrush? border = null, double padding = 18) =>
-        new() { Background = Palette.Card, BorderBrush = border ?? Palette.Line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(14), Padding = new Thickness(padding), Child = child };
+        new() { Background = Palette.Card, BorderBrush = border ?? Palette.Line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(SectionRadius), Padding = new Thickness(padding), Child = child };
 
     // Each provider's colour, as the dots of the chat page (PROVIDER_COLOURS).
     public static IBrush ProviderColour(string provider) => Brush.Parse(provider.ToLowerInvariant() switch
@@ -228,10 +228,33 @@ static class Look
         return new Border { Height = 6, CornerRadius = new CornerRadius(99), Background = Palette.Surface2, ClipToBounds = true, Margin = new Thickness(0, 4, 0, 0), Child = grid };
     }
 
+    // The steps of a work as containers on a quay: one for each, coloured once it is done.
+    public static Control Cargo(int done, int total)
+    {
+        if (total is < 1 or > 16) return Bar(total < 1 ? 0 : done * 100 / total);
+        var quay = new Grid { Height = 10, Margin = new Thickness(0, 4, 0, 0), ColumnSpacing = 4 };
+        for (var at = 0; at < total; at++)
+        {
+            quay.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star));
+            var box = new Border { CornerRadius = new CornerRadius(2), Background = at < done ? Palette.Accent : at == done ? Palette.AccentSoft : Palette.Surface2,
+                BorderBrush = at == done ? Palette.Accent : Brushes.Transparent, BorderThickness = new Thickness(1) };
+            Grid.SetColumn(box, at);
+            quay.Children.Add(box);
+        }
+        return quay;
+    }
+
+    // A quiet word at the right end of a section's heading.
+    public static void Aside(SectionCard section, string text)
+    {
+        if (text.Length == 0 || section.Children[0] is not Grid head) return;
+        head.Children.Add(new TextBlock { Text = text, FontSize = 14, Foreground = Palette.Muted, VerticalAlignment = VerticalAlignment.Center }.With(t => Grid.SetColumn(t, 3)));
+    }
+
     // A round chip that can be pressed, as .chip: in its role's colour when on.
     public static ToggleButton Chip(string text, string? icon, IBrush color, IBrush soft, bool on)
     {
-        var chip = new ToggleButton { Content = Label(text, icon, 14, 4), IsChecked = on, CornerRadius = new CornerRadius(999), Padding = new Thickness(10, 4), FontSize = 14,
+        var chip = new ToggleButton { Content = Label(text, icon, 14, 4), IsChecked = on, CornerRadius = new CornerRadius(6), Padding = new Thickness(10, 4), FontSize = 14,
             Background = Palette.Card, Foreground = Palette.Text, BorderBrush = Palette.Line, BorderThickness = new Thickness(1), Margin = new Thickness(0, 0, 4, 4),
             FontWeight = on ? FontWeight.SemiBold : FontWeight.Normal, Cursor = new Cursor(StandardCursorType.Hand) };
         foreach (var (key, value) in new (string, IBrush)[] {
@@ -254,7 +277,11 @@ static class Look
     public const double SectionGap = 16;
     public const double SectionSpacing = 8;
     public const double PlainSectionGap = 14;
-    public const double SectionRadius = 14;
+    public const double SectionRadius = 8;
+
+    // The letters: Barlow, drawn after road signs and freight wagons. Inter, which nearly every generated page uses,
+    // stays for the alphabets Barlow does not have.
+    public static readonly FontFamily Type = new("avares://Planwharf/Assets/Fonts#Barlow, fonts:Inter#Inter");
 
     // A section of a side panel: a card, its title, an optional one-line explanation, then its content.
     public static SectionCard Section(string icon, IBrush color, IBrush soft, string title, string? explain = null)
@@ -268,7 +295,7 @@ static class Look
     // A text box as the chat page's fields: dark inside, round corners.
     public static T Field<T>(T box) where T : TextBox
     {
-        box.Background = Palette.Background; box.BorderBrush = Palette.Line; box.CornerRadius = new CornerRadius(10); box.Padding = new Thickness(12, 9);
+        box.Background = Palette.Background; box.BorderBrush = Palette.Line; box.CornerRadius = new CornerRadius(8); box.Padding = new Thickness(12, 9);
         foreach (var key in new[] { "TextControlBackground", "TextControlBackgroundPointerOver", "TextControlBackgroundFocused" }) box.Resources[key] = Palette.Background;
         box.Resources["TextControlBorderBrush"] = Palette.Line;
         box.Resources["TextControlBorderBrushPointerOver"] = Palette.Muted;
@@ -281,6 +308,18 @@ static class Look
 public sealed class SectionCard : Border
 {
     readonly StackPanel body;
+
+    // In a side panel a line above each heading says where a section starts: a box around every one of them, all alike,
+    // was the look of a page made by a machine (owner, 30 December 2026). One that stands out on purpose keeps its box.
+    internal void InPanel(bool first)
+    {
+        if (!IsCard || BorderThickness.Left > 1) return;
+        Background = Brushes.Transparent;
+        CornerRadius = default;
+        BorderThickness = new Thickness(0, first ? 0 : 1, 0, 0);
+        Padding = new Thickness(0, first ? 0 : Look.SectionPadding, 0, 0);
+        Margin = new Thickness(0, 0, 0, Look.SectionGap);
+    }
 
     internal SectionCard(StackPanel body, bool card)
     {
