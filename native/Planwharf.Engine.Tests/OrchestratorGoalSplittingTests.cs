@@ -2355,6 +2355,55 @@ public sealed class OrchestratorGoalSplittingTests
         Assert.Single(f.Prepared);
     }
 
+    // Owner's Nakama, 31 December 2026: the steps of a part had failed, Let the crew do it said "Crew working", and nothing
+    // ever started again. The part goes back to the crew once; when it fails again, the stop is said again.
+    [Fact]
+    public async Task Let_the_crew_do_it_starts_a_failed_part_again()
+    {
+        using var f = new Fixture(canSplit: true);
+        await SplitByApprovalAsync(f);
+        await f.EnableAutonomyAsync();
+        async Task FailAsync()
+        {
+            for (var i = 0; i < 6 && (bool?)f.Split()!["chainPaused"] != true; i++)
+            {
+                f.Complete(f.Spawned[^1], "FAILED");
+                await f.Root.TickAsync("a");
+                await f.Root.AutonomyTickAsync();
+            }
+            Assert.Equal("PART_FAILED", Text(f.Split()?["pauseReason"]));
+        }
+        await FailAsync();
+        for (var press = 0; press < 2; press++)
+        {
+            var before = f.Spawned.Count;
+            var settings = await f.EnableAutonomyAsync();
+            await f.Root.AutonomyTickAsync();
+            await f.Root.AutonomyTickAsync();
+            Assert.Equal(before + 1, f.Spawned.Count);
+            Assert.Equal("", Text(settings["stopReason"]));
+            await FailAsync();
+            Assert.Equal("GOAL_PART_FAILED", Text(settings["stopReason"]));
+        }
+        Assert.Equal(2, f.Notes("The failed steps start again"));
+    }
+
+    // When it cannot start again, the project says that it stopped, and why.
+    [Fact]
+    public async Task A_failed_part_that_cannot_start_again_is_not_shown_as_working()
+    {
+        using var f = new Fixture(canSplit: true);
+        await SplitByApprovalAsync(f);
+        await f.EnableAutonomyAsync();
+        for (var i = 0; i < 3; i++) { f.Complete(f.Spawned[^1], "FAILED"); await f.Root.TickAsync("a"); await f.Root.AutonomyTickAsync(); }
+        var settings = await f.EnableAutonomyAsync();
+        f.Git.Current = "somewhere-else";
+        f.Git.Dirty = " M engine/size.cs";
+        await f.Root.AutonomyTickAsync();
+        Assert.Equal("GOAL_PART_FAILED", Text(settings["stopReason"]));
+        Assert.Equal(1, f.Notes("The failed work could not start again"));
+    }
+
     // Let the crew do it after a failed part clears the pause; the same failure does not pause it again.
     [Fact]
     public async Task Let_the_crew_do_it_after_a_failed_part_clears_the_pause_without_repausing()
@@ -2376,7 +2425,7 @@ public sealed class OrchestratorGoalSplittingTests
         await f.Root.GoalSplitTickAsync();
         Assert.False((bool)f.Split()!["chainPaused"]!);
         Assert.NotEqual("GOAL_PART_FAILED", Text(settings["stopReason"]));
-        Assert.Equal(mega, Text(f.Split()?["failedMegaTaskId"]));
+        Assert.Equal("RUNNING", f.Status(mega));
         Assert.Equal(1, f.Notes("The split part failed or is blocked"));
         Assert.NotEqual("built", Text(f.Split()?["stage"]));
     }
