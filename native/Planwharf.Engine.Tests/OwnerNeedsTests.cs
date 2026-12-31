@@ -71,9 +71,10 @@ public class OwnerNeedsTests
         }
         finally
         {
-            // Git keeps its objects read-only, and Windows does not delete a read-only file.
-            foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories)) File.SetAttributes(file, FileAttributes.Normal);
-            try { Directory.Delete(dir, true); } catch (IOException) { }
+            // Git keeps its objects read-only, and Windows does not delete a read-only file. Only the project has them:
+            // the engine may still be saving its own state in the folder above.
+            if (project != null) foreach (var file in Directory.EnumerateFiles(Path.Combine(dir, "project"), "*", SearchOption.AllDirectories)) File.SetAttributes(file, FileAttributes.Normal);
+            try { Directory.Delete(dir, true); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         }
     }
 
