@@ -12,7 +12,9 @@ public sealed class FactoryAssemblyLineTests
         string stage,
         string? title = null,
         string elapsed = "2m 5s",
-        FactoryJobFacts? facts = null) =>
+        FactoryJobFacts? facts = null,
+        string? scheduleReason = null,
+        bool needsYourDecision = false) =>
         new(
             JobId: jobId,
             Title: title ?? $"Title for {jobId}",
@@ -21,9 +23,9 @@ public sealed class FactoryAssemblyLineTests
             ElapsedTimeDisplay: elapsed,
             TokensDisplay: "tokens not reported",
             QuotaDisplay: "not reported",
-            NeedsYourDecision: false,
+            NeedsYourDecision: needsYourDecision,
             DecisionLabel: null,
-            ScheduleReason: null,
+            ScheduleReason: scheduleReason,
             CanMerge: false,
             CanRetryMerge: false,
             CanDrop: true,
@@ -36,7 +38,9 @@ public sealed class FactoryAssemblyLineTests
         string jobId,
         string status,
         FactoryRouteView? route = null,
-        int? pullRequestNumber = null) =>
+        int? pullRequestNumber = null,
+        int? taskIndex = null,
+        int? taskCount = null) =>
         new(
             ProjectId: projectId,
             JobId: jobId,
@@ -47,8 +51,8 @@ public sealed class FactoryAssemblyLineTests
             ReportedTimeMs: null,
             Route: route!,
             PullRequestNumber: pullRequestNumber,
-            TaskIndex: null,
-            TaskCount: null,
+            TaskIndex: taskIndex,
+            TaskCount: taskCount,
             CurrentRound: null,
             ReviewReturns: null,
             GateReturns: null);
@@ -276,5 +280,241 @@ public sealed class FactoryAssemblyLineTests
         Assert.Null(plainChip.PullRequestNumber);
         Assert.Equal(FactoryRouteStatus.NotRecorded, plainChip.Route.Status);
         Assert.Empty(plainChip.Route.Lanes);
+    }
+
+    static void AssertInProgress(
+        FactoryJobChip chip,
+        FactoryNodeId node,
+        string words)
+    {
+        Assert.Equal(node, chip.Node);
+        Assert.Equal(FactoryChipState.InProgress, chip.State);
+        Assert.NotEqual(FactoryNodeId.YouDecide, chip.Node);
+        Assert.NotEqual(FactoryChipState.WaitingForYou, chip.State);
+        Assert.NotEqual(FactoryChipState.Done, chip.State);
+        Assert.Equal(words, chip.PlainWords);
+        Assert.Null(chip.OpenQuestionCount);
+    }
+
+    [Theory]
+    [InlineData("routing", "en", FactoryNodeId.Builds, "Routing builder and reviewer")]
+    [InlineData("  RoUtInG  ", "it", FactoryNodeId.Builds, "Assegnazione di costruttore e revisore")]
+    [InlineData("syncing", "en", FactoryNodeId.Approve, "Syncing changes with main")]
+    [InlineData(" SYNCING ", "it", FactoryNodeId.Approve, "Sincronizzazione delle modifiche con main")]
+    [InlineData("approved", "en", FactoryNodeId.Builds, "Approved, waiting to build")]
+    [InlineData(" Approved ", "it", FactoryNodeId.Builds, "Approvato, in attesa di costruzione")]
+    public void AssemblyLine_RoutingSyncingAndPlainApproved_MapInEnglishAndItalian(
+        string rawStatus,
+        string language,
+        FactoryNodeId expectedNode,
+        string expectedWords)
+    {
+        var withFacts = MakeRow(
+            "job-facts",
+            stage: "queued",
+            facts: MakeFacts("proj-1", "job-facts", rawStatus),
+            scheduleReason: "   ");
+        var fromStage = MakeRow("job-stage", stage: rawStatus, scheduleReason: "");
+
+        var result = FactoryViews.AssemblyLine(
+            new PipelineProjectView("proj-1", [withFacts, fromStage]),
+            null,
+            language);
+
+        Assert.Equal(2, result.Jobs.Count);
+        AssertInProgress(result.Jobs[0], expectedNode, expectedWords);
+        AssertInProgress(result.Jobs[1], expectedNode, expectedWords);
+        Assert.Equal(rawStatus, withFacts.FactoryFacts!.Status);
+        Assert.Equal(rawStatus, fromStage.Stage);
+        Assert.Equal("   ", withFacts.ScheduleReason);
+    }
+
+    [Theory]
+    [InlineData("cap", "en", "Approved, waiting to build (cap)")]
+    [InlineData("cap", "it", "Approvato, in attesa di costruzione (cap)")]
+    [InlineData("quota", "en", "Approved, waiting to build (quota)")]
+    [InlineData("quota", "it", "Approvato, in attesa di costruzione (quota)")]
+    [InlineData("model-busy", "en", "Approved, waiting to build (model-busy)")]
+    [InlineData("model-busy", "it", "Approvato, in attesa di costruzione (model-busy)")]
+    [InlineData("worktree-collision", "en", "Approved, waiting to build (worktree-collision)")]
+    [InlineData("worktree-collision", "it", "Approvato, in attesa di costruzione (worktree-collision)")]
+    [InlineData("branch-collision", "en", "Approved, waiting to build (branch-collision)")]
+    [InlineData("branch-collision", "it", "Approvato, in attesa di costruzione (branch-collision)")]
+    [InlineData(" Keep This Reason ", "en", "Approved, waiting to build ( Keep This Reason )")]
+    [InlineData(" Keep This Reason ", "it", "Approvato, in attesa di costruzione ( Keep This Reason )")]
+    public void AssemblyLine_ApprovedScheduleReasons_StayInProgressOnBuilds(
+        string reason,
+        string language,
+        string expectedWords)
+    {
+        var withFacts = MakeRow(
+            "job-facts",
+            stage: "queued",
+            facts: MakeFacts("proj-1", "job-facts", "  Approved "),
+            scheduleReason: reason,
+            needsYourDecision: true);
+        var fromStage = MakeRow(
+            "job-stage",
+            stage: "approved",
+            scheduleReason: reason,
+            needsYourDecision: true);
+
+        var result = FactoryViews.AssemblyLine(
+            new PipelineProjectView("proj-1", [withFacts, fromStage]),
+            null,
+            language);
+
+        AssertInProgress(result.Jobs[0], FactoryNodeId.Builds, expectedWords);
+        AssertInProgress(result.Jobs[1], FactoryNodeId.Builds, expectedWords);
+        Assert.Equal(reason, withFacts.ScheduleReason);
+        Assert.Equal(reason, fromStage.ScheduleReason);
+        Assert.Equal("  Approved ", withFacts.FactoryFacts!.Status);
+    }
+
+    [Theory]
+    [InlineData("building", 2, 3, "en", FactoryNodeId.Builds, "Building task 2 of 3")]
+    [InlineData(" BUILDING ", 2, 3, "it", FactoryNodeId.Builds, "Costruzione dell’attività 2 di 3")]
+    [InlineData("building", 5, 3, "en", FactoryNodeId.Builds, "Building task 5 of 3")]
+    [InlineData("building", 5, 3, "it", FactoryNodeId.Builds, "Costruzione dell’attività 5 di 3")]
+    [InlineData("gating", 1, 4, "en", FactoryNodeId.Tests, "Acceptance gate is checking task 1 of 4")]
+    [InlineData(" Gating ", 1, 4, "it", FactoryNodeId.Tests, "Il controllo di accettazione sta verificando l’attività 1 di 4")]
+    [InlineData("gating", 9, 2, "en", FactoryNodeId.Tests, "Acceptance gate is checking task 9 of 2")]
+    [InlineData("gating", 9, 2, "it", FactoryNodeId.Tests, "Il controllo di accettazione sta verificando l’attività 9 di 2")]
+    [InlineData("reviewing", 2, 4, "en", FactoryNodeId.Reviews, "Reviewing task 2 of 4")]
+    [InlineData(" Reviewing ", 2, 4, "it", FactoryNodeId.Reviews, "Revisione dell’attività 2 di 4")]
+    [InlineData("reviewing", 8, 1, "en", FactoryNodeId.Reviews, "Reviewing task 8 of 1")]
+    [InlineData("reviewing", 8, 1, "it", FactoryNodeId.Reviews, "Revisione dell’attività 8 di 1")]
+    public void AssemblyLine_RecordedTaskCounts_FormatEvenWhenIndexExceedsCount(
+        string rawStatus,
+        int taskIndex,
+        int taskCount,
+        string language,
+        FactoryNodeId expectedNode,
+        string expectedWords)
+    {
+        var row = MakeRow(
+            "job-tasks",
+            stage: "queued",
+            facts: MakeFacts(
+                "proj-1",
+                "job-tasks",
+                rawStatus,
+                taskIndex: taskIndex,
+                taskCount: taskCount));
+
+        var result = FactoryViews.AssemblyLine(
+            new PipelineProjectView("proj-1", [row]),
+            null,
+            language);
+
+        AssertInProgress(Assert.Single(result.Jobs), expectedNode, expectedWords);
+        Assert.Equal(taskIndex, row.FactoryFacts!.TaskIndex);
+        Assert.Equal(taskCount, row.FactoryFacts.TaskCount);
+        Assert.Equal(rawStatus, row.FactoryFacts.Status);
+    }
+
+    [Theory]
+    [InlineData("building", null, null, "en", FactoryNodeId.Builds, "Building job")]
+    [InlineData("building", null, null, "it", FactoryNodeId.Builds, "Costruzione dell’attività")]
+    [InlineData("building", null, 3, "en", FactoryNodeId.Builds, "Building job")]
+    [InlineData("building", 2, null, "it", FactoryNodeId.Builds, "Costruzione dell’attività")]
+    [InlineData("building", 0, 3, "en", FactoryNodeId.Builds, "Building job")]
+    [InlineData("building", 2, 0, "it", FactoryNodeId.Builds, "Costruzione dell’attività")]
+    [InlineData("building", 0, 0, "en", FactoryNodeId.Builds, "Building job")]
+    [InlineData("building", -1, 3, "en", FactoryNodeId.Builds, "Building job")]
+    [InlineData("gating", null, null, "en", FactoryNodeId.Tests, "Testing job")]
+    [InlineData("gating", null, null, "it", FactoryNodeId.Tests, "Test dell’attività")]
+    [InlineData("gating", 0, 4, "en", FactoryNodeId.Tests, "Testing job")]
+    [InlineData("gating", 2, 0, "it", FactoryNodeId.Tests, "Test dell’attività")]
+    [InlineData("gating", null, 4, "en", FactoryNodeId.Tests, "Testing job")]
+    [InlineData("reviewing", null, null, "en", FactoryNodeId.Reviews, "Reviewing job")]
+    [InlineData("reviewing", null, null, "it", FactoryNodeId.Reviews, "Revisione dell’attività")]
+    [InlineData("reviewing", 0, 3, "en", FactoryNodeId.Reviews, "Reviewing job")]
+    [InlineData("reviewing", 2, 0, "it", FactoryNodeId.Reviews, "Revisione dell’attività")]
+    [InlineData("reviewing", 3, null, "en", FactoryNodeId.Reviews, "Reviewing job")]
+    public void AssemblyLine_MissingOrZeroTaskCounts_UseGenericJobWords(
+        string rawStatus,
+        int? taskIndex,
+        int? taskCount,
+        string language,
+        FactoryNodeId expectedNode,
+        string expectedWords)
+    {
+        var row = MakeRow(
+            "job-tasks",
+            stage: "queued",
+            facts: MakeFacts(
+                "proj-1",
+                "job-tasks",
+                rawStatus,
+                taskIndex: taskIndex,
+                taskCount: taskCount));
+
+        var result = FactoryViews.AssemblyLine(
+            new PipelineProjectView("proj-1", [row]),
+            null,
+            language);
+
+        AssertInProgress(Assert.Single(result.Jobs), expectedNode, expectedWords);
+    }
+
+    [Theory]
+    [InlineData("building", "en", FactoryNodeId.Builds, "Building job")]
+    [InlineData(" BUILDING ", "it", FactoryNodeId.Builds, "Costruzione dell’attività")]
+    [InlineData("gating", "en", FactoryNodeId.Tests, "Testing job")]
+    [InlineData(" gating ", "it", FactoryNodeId.Tests, "Test dell’attività")]
+    [InlineData("reviewing", "en", FactoryNodeId.Reviews, "Reviewing job")]
+    [InlineData(" reviewing ", "it", FactoryNodeId.Reviews, "Revisione dell’attività")]
+    public void AssemblyLine_TaskStatusesWithoutFacts_UseGenericJobWords(
+        string rawStatus,
+        string language,
+        FactoryNodeId expectedNode,
+        string expectedWords)
+    {
+        var row = MakeRow("job-stage", stage: rawStatus);
+        var result = FactoryViews.AssemblyLine(
+            new PipelineProjectView("proj-1", [row]),
+            null,
+            language);
+
+        AssertInProgress(Assert.Single(result.Jobs), expectedNode, expectedWords);
+        Assert.Null(row.FactoryFacts);
+        Assert.Equal(rawStatus, row.Stage);
+    }
+
+    [Fact]
+    public void AssemblyLine_Reviewing_DoesNotNameAModelOrInventALane()
+    {
+        var route = new FactoryRouteView(
+            Status: FactoryRouteStatus.Ready,
+            Risk: "high",
+            TouchesInterface: false,
+            TouchesSecurity: true,
+            MaxReviewRounds: 2,
+            MaxGateReturns: 1,
+            Lanes:
+            [
+                new FactoryLaneView("builder", "Builder", FactoryLaneState.Chosen, "claude-opus", "anthropic"),
+                new FactoryLaneView("reviewer-security", "Security", FactoryLaneState.Chosen, "gpt-review", "openai")
+            ]);
+        var row = MakeRow(
+            "job-review",
+            stage: "building",
+            facts: MakeFacts(
+                "proj-1",
+                "job-review",
+                "reviewing",
+                route,
+                taskIndex: 2,
+                taskCount: 4));
+
+        var chip = Assert.Single(
+            FactoryViews.AssemblyLine(new PipelineProjectView("proj-1", [row]), null, "en").Jobs);
+
+        AssertInProgress(chip, FactoryNodeId.Reviews, "Reviewing task 2 of 4");
+        Assert.DoesNotContain("claude", chip.PlainWords, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("gpt", chip.PlainWords, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(route, chip.Route);
+        Assert.Equal("Security", chip.Route.Lanes[1].Label);
     }
 }

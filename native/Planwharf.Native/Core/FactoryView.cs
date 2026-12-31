@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Planwharf.Engine;
@@ -273,9 +274,65 @@ public static class FactoryViews
                 FactoryNodeId.Specification,
                 FactoryChipState.WaitingForYou,
                 Strings.T("Spec and tests ready for approval", lang)),
+            "approved" => (
+                FactoryNodeId.Builds,
+                FactoryChipState.InProgress,
+                ApprovedWords(job.ScheduleReason, lang)),
+            "routing" => (
+                FactoryNodeId.Builds,
+                FactoryChipState.InProgress,
+                Strings.T("Routing builder and reviewer", lang)),
+            "building" => (
+                FactoryNodeId.Builds,
+                FactoryChipState.InProgress,
+                TaskWords(job, lang, "Building task {0} of {1}", "Building job")),
+            "gating" => (
+                FactoryNodeId.Tests,
+                FactoryChipState.InProgress,
+                TaskWords(job, lang, "Acceptance gate is checking task {0} of {1}", "Testing job")),
+            "reviewing" => (
+                FactoryNodeId.Reviews,
+                FactoryChipState.InProgress,
+                TaskWords(job, lang, "Reviewing task {0} of {1}", "Reviewing job")),
+            "syncing" => (
+                FactoryNodeId.Approve,
+                FactoryChipState.InProgress,
+                Strings.T("Syncing changes with main", lang)),
             _ => FallbackUnknown(trimmedRaw, normalized, lang)
         };
     }
+
+    static string ApprovedWords(string? scheduleReason, string lang)
+    {
+        if (string.IsNullOrWhiteSpace(scheduleReason))
+        {
+            return Strings.T("Approved, waiting to build", lang);
+        }
+
+        return string.Format(
+            FormatCulture(lang),
+            Strings.T("Approved, waiting to build ({0})", lang),
+            scheduleReason);
+    }
+
+    static string TaskWords(PipelineJobRow job, string lang, string countedKey, string genericKey)
+    {
+        var facts = job.FactoryFacts;
+        if (facts?.TaskIndex is int taskIndex && taskIndex > 0
+            && facts.TaskCount is int taskCount && taskCount > 0)
+        {
+            return string.Format(
+                FormatCulture(lang),
+                Strings.T(countedKey, lang),
+                taskIndex,
+                taskCount);
+        }
+
+        return Strings.T(genericKey, lang);
+    }
+
+    static CultureInfo FormatCulture(string lang) =>
+        CultureInfo.GetCultureInfo(lang == "it" ? "it-IT" : "en-US");
 
     static (FactoryNodeId Node, FactoryChipState State, string PlainWords) FallbackUnknown(
         string trimmedRaw,
