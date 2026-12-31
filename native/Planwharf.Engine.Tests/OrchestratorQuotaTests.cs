@@ -16,6 +16,7 @@ public sealed class OrchestratorQuotaTests
         public Orchestrator Orchestra { get; }
         public HashSet<int> Live { get; } = [];
         public JsonArray Plans { get; set; } = new();
+        public Action? WhenStopped { get; set; }
         int _nextPid = 100;
 
         public World()
@@ -31,7 +32,7 @@ public sealed class OrchestratorQuotaTests
                 FetchPlans = _ => Task.FromResult((JsonArray)Plans.DeepClone()),
                 PlansTtlMs = 0,
                 IsProcessAlive = pid => Live.Contains(pid),
-                KillWorker = pid => Live.Remove(pid),
+                KillWorker = pid => { var stopped = Live.Remove(pid); WhenStopped?.Invoke(); return stopped; },
                 SpawnWorker = _ => { var pid = _nextPid++; Live.Add(pid); return new JsonObject { ["pid"] = pid }; },
                 Models = new JsonArray(
                     new JsonObject { ["id"] = "low", ["label"] = "Low", ["provider"] = "codex", ["cli"] = "gpt-6-luna", ["plan"] = "low-plan", ["enabled"] = true, ["available"] = true },
@@ -104,6 +105,40 @@ public sealed class OrchestratorQuotaTests
         var note = Assert.Single((world.Orchestra.EntryRow("alpha")["log"] as JsonArray)!.OfType<JsonObject>());
         Assert.Equal("Switched Low to High: Quota of Low is at 20% (switch at 35%).", Text(note["text"]));
         Assert.Equal("RUNNING", Text(beta["status"]));
+    }
+
+    // Owner's log, 31 December 2026: the regular check read the step while its worker was being stopped for the switch.
+    // It took the stop for a worker that ended by itself, and the work was planned again while the new model worked.
+    [Fact]
+    public async Task The_regular_check_waits_while_a_step_changes_model()
+    {
+        using var world = new World();
+        world.Plans = Plans(20, 80);
+        var mega = world.StartWork();
+        var bridge = world.Orchestra.Bridge;
+        var sub = Assert.Single(bridge.Data.SubTasks.OfType<JsonObject>());
+        var item = new JsonObject { ["project"] = new JsonObject { ["id"] = "alpha", ["name"] = "alpha", ["folder"] = world.Dir }, ["revisions"] = new JsonArray() };
+        var job = new JsonObject { ["id"] = "job-alpha", ["title"] = "Task", ["detail"] = "Task detail", ["revision_id"] = "1", ["executionVersion"] = 2 };
+        Task? check = null;
+        var finishedDuringSwitch = false;
+        world.WhenStopped = () =>
+        {
+            world.WhenStopped = null;
+            // The regular check runs on its own, not as a part of the switch.
+            using (ExecutionContext.SuppressFlow()) check = Task.Run(() => bridge.Advance(item, job, []));
+            finishedDuringSwitch = check.Wait(TimeSpan.FromSeconds(1));
+        };
+
+        await world.Orchestra.QuotaWatchTickAsync();
+        await check!;
+
+        Assert.DoesNotContain(bridge.Data.Timeline.OfType<JsonObject>(), entry => Text(entry["type"]) is "MODEL_NO_VERDICT_RETRY" or "CHECKPOINT_SAVED");
+        Assert.Equal("high", Text(sub["assignedModelId"]));
+        Assert.Equal("RUNNING", Text(sub["status"]));
+        Assert.Equal("RUNNING", Text(mega["status"]));
+        Assert.Equal(2, (sub["attemptIds"] as JsonArray)!.Count);
+        Assert.Single(world.Live);
+        Assert.False(finishedDuringSwitch);
     }
 
     [Fact]
