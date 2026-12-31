@@ -520,6 +520,26 @@ public sealed partial class MainWindow
 
     // Job 80b: the orange inline decision box. Shown at the decision's recorded time, inside the thread.
     // Buttons mirror the recorded choices (if any); 'Let the lead decide' and a custom-answer field are always present.
+    // An answer can be long instructions, as a message to the lead: the box keeps every line, grows, then scrolls.
+    static TextBox AnswerBox(string watermark) => Look.Field(new TextBox { Watermark = watermark, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
+        MinHeight = 46, MaxHeight = 220, MinWidth = 140 });
+
+    // As in the chat: Enter sends, Shift+Enter starts a new line.
+    static void EnterPresses(TextBox box, Button button) => box.AddHandler(KeyDownEvent, (_, e) =>
+    {
+        if (e.Key != Avalonia.Input.Key.Enter || e.KeyModifiers.HasFlag(Avalonia.Input.KeyModifiers.Shift)) return;
+        e.Handled = true;
+        if (button.IsEnabled) button.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+    }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+
+    static Grid AnswerRow(TextBox box, Button button)
+    {
+        EnterPresses(box, button);
+        button.VerticalAlignment = VerticalAlignment.Bottom;
+        Grid.SetColumn(button, 1);
+        return new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8, Children = { box, button } };
+    }
+
     internal SectionCard DecisionThreadCard(DecisionThreadItem decision)
     {
         var pid = decision.ProjectId;
@@ -553,7 +573,8 @@ public sealed partial class MainWindow
             card.Children.Add(warn);
         }
 
-        var box = Look.Field(new TextBox { Watermark = Strings.T("Or write your answer"), Text = decisionDraft.GetValueOrDefault(key, ""), Tag = (pid, did, "draft") });
+        var box = AnswerBox(Strings.T("Or write your answer"));
+        box.Text = decisionDraft.GetValueOrDefault(key, ""); box.Tag = (pid, did, "draft");
         Avalonia.Automation.AutomationProperties.SetName(box, Strings.T("Or write your answer"));
         void SaveDraft() { if (!decisionCompleted.ContainsKey(key)) decisionDraft[key] = box.Text ?? ""; }
         box.TextChanged += (_, _) => SaveDraft();
@@ -619,9 +640,7 @@ public sealed partial class MainWindow
             if (text.Length == 0) return;
             await AnswerDecisionAsync(pid, did, text, "send", allControls);
         };
-        var answerRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8, Children = { box, send } };
-        Grid.SetColumn(send, 1);
-        card.Children.Add(answerRow);
+        card.Children.Add(AnswerRow(box, send));
 
         if (decisionError.TryGetValue(key, out var err))
         {

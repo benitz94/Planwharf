@@ -1639,7 +1639,7 @@ public sealed partial class MainWindow : Window
         var yes = Small(Strings.T("Yes"), true);
         var no = Small(Strings.T("No"), false);
         var letLead = Look.Button(Strings.T("Let the lead decide"), "bot", Look.Kind.Small);
-        var customBox = Look.Field(new TextBox { Watermark = Strings.T("Or write your answer"), MinWidth = 140 });
+        var customBox = AnswerBox(Strings.T("Or write your answer"));
         var sendBtn = Small(Strings.T("Send"), false);
 
         void EnableAnswer() => yes.IsEnabled = no.IsEnabled = letLead.IsEnabled = sendBtn.IsEnabled = true;
@@ -1690,7 +1690,7 @@ public sealed partial class MainWindow : Window
         };
 
         var buttonsRow1 = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { yes, no, letLead } };
-        var buttonsRow2 = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { customBox, sendBtn } };
+        var buttonsRow2 = AnswerRow(customBox, sendBtn);
 
         panel.Children.Add(buttonsRow1);
         panel.Children.Add(buttonsRow2);
@@ -1735,7 +1735,7 @@ public sealed partial class MainWindow : Window
 
         if (!dec.StepStarted)
         {
-            var changeBox = Look.Field(new TextBox { Watermark = Strings.T("Change answer"), MinWidth = 140 });
+            var changeBox = AnswerBox(Strings.T("Change answer"));
             var changeBtn = Small(Strings.T("Send"), false);
             changeBtn.Click += async (_, _) =>
             {
@@ -1754,7 +1754,7 @@ public sealed partial class MainWindow : Window
                     changeBtn.IsEnabled = true;
                 }
             };
-            panel.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { changeBox, changeBtn } });
+            panel.Children.Add(AnswerRow(changeBox, changeBtn));
         }
 
         return Look.Card(panel, Palette.Line, padding: 12);

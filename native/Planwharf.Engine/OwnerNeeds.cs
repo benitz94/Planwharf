@@ -13,7 +13,7 @@ public static class OwnerNeeds
     public const string Prefix = "Needs the owner:";
     public const string Kind = "owner-needs";
     public const string Suggestion = "Yes to everything: I allow what is asked, and what I had to install or do is done";
-    const int MaxAnswers = 12, MaxPlaces = 4, MaxText = 2000;
+    const int MaxAnswers = 12, MaxPlaces = 4, MaxText = 2000, MaxLatestAnswer = 12000;
 
     /// <summary>Every request of the steps that did not finish, once each, in the order the workers wrote them.</summary>
     public static List<string> In(IEnumerable<JsonObject> results)
@@ -69,7 +69,7 @@ public static class OwnerNeeds
             var answer = Text(decision["answer"]);
             var suggestion = Text(decision["suggestion"]);
             if (suggestion.Length > 0 && Yes.IsMatch(answer)) answer += $" ({suggestion})";
-            parts.Add($"Asked: {Clip(Text(decision["text"]))}\nThe owner answered: {Clip(answer)}");
+            parts.Add($"Asked: {Clip(Text(decision["text"]))}\nThe owner answered: {Clip(answer, decision == answered[^1] ? MaxLatestAnswer : MaxText)}");
         }
         // Asks are newest first. A long message is a pasted log or a goal, which has its own place in the prompt.
         var places = (asks ?? []).OfType<JsonObject>().Where(ask => Text(ask["projectId"]) == projectId)
@@ -85,6 +85,6 @@ public static class OwnerNeeds
     // A folder on this computer: ~/Tools, /home/me/tools, /opt/x, C:\Tools.
     static readonly Regex Place = new(@"(?:^|[\s""'`(«:])(?:~/|/(?:home|opt|usr|mnt|media|srv|snap)/|[A-Za-z]:\\)\S", RegexOptions.CultureInvariant);
 
-    static string Clip(string text) => text.Length <= MaxText ? text : text[..MaxText] + " [...]";
+    static string Clip(string text, int most = MaxText) => text.Length <= most ? text : text[..most] + " [...]";
     static string Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text.Trim() : "";
 }
