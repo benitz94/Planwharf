@@ -319,15 +319,7 @@ public static class FactoryViews
                 FactoryNodeId.PullRequest,
                 FactoryChipState.Done,
                 Strings.T("Merged into main", lang)),
-            "awaiting-owner" => (
-                FactoryNodeId.YouDecide,
-                FactoryChipState.WaitingForYou,
-                string.IsNullOrWhiteSpace(job.FactoryFacts?.AwaitingOwnerReason)
-                    ? Strings.T("Needs you", lang)
-                    : string.Format(
-                        FormatCulture(lang),
-                        Strings.T("Needs you: {0}", lang),
-                        job.FactoryFacts!.AwaitingOwnerReason)),
+            "awaiting-owner" => AwaitingOwnerChip(job.FactoryFacts, lang),
             "dropped" => Inactive(Strings.T("Job dropped", lang)),
             "stopped" => Inactive(Strings.T("Job stopped", lang)),
             "rejected" => Inactive(Join(
@@ -336,6 +328,82 @@ public static class FactoryViews
             "withdrawn" => Inactive(Strings.T("Request withdrawn", lang)),
             _ => FallbackUnknown(trimmedRaw, normalized, lang)
         };
+    }
+
+    static (FactoryNodeId Node, FactoryChipState State, string PlainWords) AwaitingOwnerChip(
+        FactoryJobFacts? facts,
+        string lang)
+    {
+        if (facts is null || string.IsNullOrWhiteSpace(facts.AwaitingOwnerReason))
+        {
+            return (FactoryNodeId.YouDecide, FactoryChipState.WaitingForYou, Strings.T("Needs you", lang));
+        }
+
+        var trimmed = facts.AwaitingOwnerReason.Trim();
+        var normalized = trimmed.ToLowerInvariant();
+        var culture = FormatCulture(lang);
+        var lane = string.IsNullOrWhiteSpace(facts.AwaitingOwnerLane)
+            ? Strings.T("Unknown", lang)
+            : facts.AwaitingOwnerLane.Trim();
+        var mergeError = string.IsNullOrWhiteSpace(facts.MergeError)
+            ? trimmed
+            : facts.MergeError.Trim();
+
+        string Detail(string key, params object[] args)
+        {
+            var detail = args.Length == 0
+                ? Strings.T(key, lang)
+                : string.Format(culture, Strings.T(key, lang), args);
+            return string.Format(culture, Strings.T("Needs you: {0}", lang), detail);
+        }
+
+        (FactoryNodeId Node, string PlainWords)? match = normalized switch
+        {
+            "invalid risk" => (FactoryNodeId.YouDecide, Detail("Invalid risk or part flags")),
+            "no-row" => (FactoryNodeId.YouDecide, Detail("No routing row for {0}", lane)),
+            "no eligible model" => (FactoryNodeId.YouDecide, Detail("No eligible model for {0}", lane)),
+            "branch-name" => (FactoryNodeId.YouDecide, Detail("Invalid job branch name")),
+            "builder-quota" => (FactoryNodeId.Builds, Strings.T("Needs you: builder quota exhausted", lang)),
+            "reviewer-quota" => (FactoryNodeId.Reviews, Strings.T("Needs you: reviewer quota exhausted", lang)),
+            "gate-not-ported" => (FactoryNodeId.YouDecide, Detail("Acceptance gate unavailable")),
+            "gate-returns" => (FactoryNodeId.Tests, Strings.T("Needs you: acceptance gate failed repeatedly", lang)),
+            "review-rounds" => (FactoryNodeId.Reviews, Strings.T("Needs you: review rounds limit reached", lang)),
+            "merge conflict" => (FactoryNodeId.YouDecide, Detail("Conflict with main")),
+            "post-sync gate failed" => (FactoryNodeId.YouDecide, Detail("Checks failed after syncing with main")),
+            "no linked github repository" => (FactoryNodeId.YouDecide, Strings.T("Needs you: merge locally or push", lang)),
+            "unexpected-pr" => (FactoryNodeId.YouDecide, Detail("An unexpected pull request already exists")),
+            "failed to open pr" => (FactoryNodeId.YouDecide, Detail("Could not open pull request")),
+            "merge-failed" => (FactoryNodeId.PullRequest, string.Format(culture, Strings.T("Needs you: merge failed ({0})", lang), mergeError)),
+            "dirty-worktree" => (FactoryNodeId.YouDecide, Detail("Work folder has unsaved changes")),
+            _ => null
+        };
+
+        if (match is { } matched)
+        {
+            return (matched.Node, FactoryChipState.WaitingForYou, matched.PlainWords);
+        }
+
+        if (normalized.Contains("question", StringComparison.Ordinal))
+        {
+            return (
+                FactoryNodeId.Questions,
+                FactoryChipState.WaitingForYou,
+                Strings.T("Needs you: answer author questions", lang));
+        }
+
+        if (normalized.Contains("spec", StringComparison.Ordinal)
+            || normalized.Contains("approval", StringComparison.Ordinal))
+        {
+            return (
+                FactoryNodeId.Specification,
+                FactoryChipState.WaitingForYou,
+                Strings.T("Needs you: approve spec and tests", lang));
+        }
+
+        return (
+            FactoryNodeId.YouDecide,
+            FactoryChipState.WaitingForYou,
+            string.Format(culture, Strings.T("Needs you: {0}", lang), trimmed));
     }
 
     static (FactoryNodeId, FactoryChipState, string) Inactive(string words) =>
