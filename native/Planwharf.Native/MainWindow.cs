@@ -519,15 +519,15 @@ public sealed partial class MainWindow : Window
         title.Text = SavingModes.Beside(view.Name, view.SavingMode);
         var workingNow = WorkingNow(view.Id);
         badgeText.Text = workingNow is { } work ? ChatViews.WorkingText(work.Who, work.Since, DateTimeOffset.UtcNow) : view.Status;
-        // Green while working or when the goal is reached, as the chat page's badge; warn when attention is needed.
+        // The accent while working, green when all is well; warn when attention is needed.
         var attention = workingNow == null && (view.StatusKind == "attention"
             || (view.StatusKind.Length == 0 && (view.Status == Strings.T("Tests did not run")
                 || view.Status == Strings.T("Checks failed")
                 || view.Status == Strings.T("Checks timed out")
                 || view.Status == Strings.T("Finished: check the result"))));
         var good = workingNow != null || (!attention && (view.StatusKind == "done" || view.Status == Strings.T("Done") || view.Status == Strings.T("Goal reached")));
-        badgeText.Foreground = good ? Palette.Accent : attention ? Palette.Warn : Palette.Muted;
-        if (badge != null) badge.Background = good ? Palette.AccentSoft : attention ? Palette.WarnSoft : Palette.Surface2;
+        badgeText.Foreground = workingNow != null ? Palette.Accent : good ? Palette.Good : attention ? Palette.Warn : Palette.Muted;
+        if (badge != null) badge.Background = workingNow != null ? Palette.AccentSoft : good ? Palette.GoodSoft : attention ? Palette.WarnSoft : Palette.Surface2;
         var currentSplitSig = view.Id + ":" + view.Work?.GoalSplit?.GoalId + ":" + RowOf(view.Id)?["goalSize"]?.ToJsonString() + ":" + RowOf(view.Id)?["goalSplit"]?.ToJsonString();
         if (splitSig != currentSplitSig) { threadSig = null; splitSig = currentSplitSig; }
         RenderThread(view);

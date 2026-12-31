@@ -22,6 +22,25 @@ public class WorkAlertsTests
         "passed" => CheckOutcomes.Aggregate([new JsonObject { ["command"] = "dotnet test", ["provenance"] = CheckOutcomes.Observed, ["exitCode"] = 0 }]),
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null)
     };
+    // A finished part with its checks passed was yellow, "Stopped: goal part built", and its alert said "needs you"
+    // (owner, 31 December 2026: green when all is well).
+    [Theory]
+    [InlineData("passed", "Part 2 done: waiting for merge", "done", true)]
+    [InlineData("failed", "Checks failed", "attention", false)]
+    public void A_built_part_is_green_only_when_its_checks_passed(string checks, string text, string kind, bool done)
+    {
+        var before = SampleState.Working();
+        var after = before.DeepClone();
+        var row = after["projects"]![0]!.AsObject();
+        row["megaTask"]!["status"] = "COMPLETE";
+        row["checkOutcomes"] = CheckOutcomesFor(checks);
+        row["goalSplit"] = new JsonObject { ["partNumber"] = 2, ["stage"] = "built" };
+        after["autonomy"] = new JsonObject { [row["id"]!.GetValue<string>()] = new JsonObject { ["enabled"] = true, ["stopReason"] = "GOAL_PART_BUILT" } };
+
+        Assert.Equal(new ProjectStatusView(text, kind), ChatViews.Status(after, row));
+        Assert.Equal(done, Assert.Single(WorkAlerts.Decide(before, after, new())).Done);
+    }
+
     [Fact]
     public void Resuming_the_same_work_rearms_its_next_pause()
     {

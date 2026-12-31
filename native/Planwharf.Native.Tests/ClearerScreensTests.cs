@@ -1234,9 +1234,9 @@ public class ClearerScreensTests
             Assert.Equal(Palette.ColorOf(Palette.Good), Palette.ColorOf(line!.Foreground!));
 
             var topBadge = window.GetVisualDescendants().OfType<TextBlock>()
-                .FirstOrDefault(tb => tb.Text == "Goal reached" && tb.Parent is Border b && Equals(b.Background, Palette.AccentSoft));
+                .FirstOrDefault(tb => tb.Text == "Goal reached" && tb.Parent is Border b && Equals(b.Background, Palette.GoodSoft));
             Assert.NotNull(topBadge);
-            Assert.Equal(Palette.ColorOf(Palette.Accent), Palette.ColorOf(topBadge!.Foreground!));
+            Assert.Equal(Palette.ColorOf(Palette.Good), Palette.ColorOf(topBadge!.Foreground!));
         }
         finally { window.Close(); }
     }

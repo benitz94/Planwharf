@@ -121,7 +121,7 @@ public sealed partial class MainWindow
                 || (row.project.StatusKind.Length == 0 && Regex.IsMatch(row.sub, Strings.T("^(Done|Goal reached|Finished)"), RegexOptions.IgnoreCase)));
             var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = {
                 new TextBlock { Text = SavingModes.Beside(row.project.Name, row.project.SavingMode), Foreground = Palette.Text, FontSize = 15, FontWeight = open ? FontWeight.SemiBold : FontWeight.Normal, TextTrimming = TextTrimming.CharacterEllipsis },
-                new TextBlock { Text = row.sub, Foreground = row.working ? Palette.Accent : attention ? Palette.Warn : Palette.Muted, FontSize = 14, TextTrimming = TextTrimming.CharacterEllipsis } } };
+                new TextBlock { Text = row.sub, Foreground = row.working ? Palette.Accent : attention ? Palette.Warn : done ? Palette.Good : Palette.Muted, FontSize = 14, TextTrimming = TextTrimming.CharacterEllipsis } } };
             // The folder tile says the state at a glance, as in the chat page.
             // While the crew works, the tile shows the lead's compass turning, as in the chat page.
             var tile = row.working ? Look.Tile("lead", Palette.Accent, Brushes.Transparent, 26, 18, 0).With(t => Look.Spin(t.Child is Panel p ? p.Children[0] : t))

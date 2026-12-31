@@ -58,7 +58,7 @@ public static class WorkAlerts
     {
         var checks = ProjectViews.ResolveCheckOutcomes(row);
         var stop = S(snapshot["autonomy"]?[S(row["id"])]?["stopReason"]);
-        if (stop == "GOAL_REACHED") return !checks.IsLegacy && !checks.HasUnmet ? "done" : "needs you";
+        if (stop is "GOAL_REACHED" or "GOAL_PART_BUILT") return !checks.IsLegacy && !checks.HasUnmet ? "done" : "needs you";
         if (stop.Length > 0) return "needs you";
         var status = S(row["megaTask"]?["status"]).ToUpperInvariant();
         if (status == "COMPLETE") return !checks.IsLegacy && !checks.HasUnmet ? "done" : "needs you";

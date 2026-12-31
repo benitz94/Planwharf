@@ -267,6 +267,7 @@ The crews so far use models from Anthropic, OpenAI, Google and xAI.
 - "Let the crew do it" on a part whose steps had failed showed "Crew working" and started nothing; the failed steps now start again, or the project says why they cannot (#461)
 - Failed work starts again only when the owner presses "Let the crew do it", and a part only on its own branch, as a review of pull request 461 asked (#462)
 - A step added to stopped work after a restart stopped it again and lost its saved point, so neither Resume nor "Drop this work" was shown; the step now starts, and a lost saved point comes back by itself (#463)
+- A finished part whose checks passed was yellow, "Stopped: goal part built"; it is now green, "Part 1 done: waiting for merge", and its alert says it is done (#463)
 
 ## Details of earlier jobs
 
