@@ -222,7 +222,9 @@ public static class CheckOutcomes
             }
             var forOthers = Text(command["outcome"]) == DidNotRun && Text(command["provenance"]) == Reported &&
                 CommandProof.LeftForOthers(Text(command["command"]), Text(command["rawEvidence"]?["evidence"]));
-            var notProject = !IsObservedPass(command) && (CommandProof.OnlyLooksInPlanwharf(Text(command["command"])) ||
+            // Only looking around never makes finished work fail. Planwharf's own run of the project's checks still counts.
+            var notProject = !IsObservedPass(command) && ((Text(command["outcome"]) != Skipped && CommandProof.OnlyExplores(Text(command["command"])) && !Flag(command["rawEvidence"] as JsonObject ?? [], OwnRun)) ||
+                CommandProof.OnlyLooksInPlanwharf(Text(command["command"])) ||
                 (Text(command["provenance"]) == Observed && (CommandProof.FoundNothing(Text(command["command"]), Integer(command["exitCode"]), Text(command["rawEvidence"]?["output"])) ||
                     CommandProof.NoSearchHere(Text(command["command"]), Integer(command["exitCode"]), Text(command["rawEvidence"]?["output"])) ||
                     (Text(command["outcome"]) == Failed && CommandProof.OnlyReadAfterCommit(Text(command["command"]), Text(command["rawEvidence"]?["output"]))) ||
