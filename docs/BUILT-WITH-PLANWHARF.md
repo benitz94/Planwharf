@@ -257,7 +257,7 @@ The crews so far use models from Anthropic, OpenAI, Google and xAI.
 - Job 80a's screenshot step was told to save in docs/images/job80a but its file list left that folder out, so it stopped without saving them, and the lead could not change the list. A step may now always write the screenshot or evidence paths its own instructions name (docs/images, docs/design, image files), also when it is resumed (#?)
 - A failed step showed only the worker's summary, without the reason (#333)
 - The README and the guides still described the old web and Electron apps, Node.js, macOS, Italian menus and buttons that are gone; they now describe the app as it is (#451)
-- A step changed model for its quota while the regular check read it: Planwharf took the work for stopped and planned it again, while the new model was still working (#?)
+- A step changed model for its quota while the regular check read it: Planwharf took the work for stopped and planned it again, while the new model was still working (#452)
 
 ## Details of earlier jobs
 
