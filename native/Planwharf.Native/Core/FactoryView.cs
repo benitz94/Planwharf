@@ -4,6 +4,74 @@ using Planwharf.Engine;
 
 namespace Planwharf.Native.Core;
 
+/// <summary>
+/// State of a factory lane (pipeline stage container).
+/// </summary>
+public enum FactoryLaneState
+{
+    Queued,          // Waiting to start
+    Active,          // Currently being worked on
+    Completed,       // Finished successfully
+    Failed,          // Encountered an error
+    Dropped          // Abandoned/dropped from pipeline
+}
+
+/// <summary>
+/// Status of a factory route (assignment between lanes).
+/// </summary>
+public enum FactoryRouteStatus
+{
+    Pending,         // Route not yet assigned
+    Assigned,        // Lanes selected, waiting for work to start
+    InProgress,      // Active work in both lanes
+    Rejected,        // Route rejected by gate
+    Completed,       // Both lanes done successfully
+    Stalled          // Stuck waiting (quota, approval, etc.)
+}
+
+/// <summary>
+/// View of a single lane within the factory assembly line.
+/// </summary>
+public sealed record FactoryLaneView(
+    string LaneId,
+    string LaneName,
+    FactoryLaneState State,
+    long? SequenceNumber = null,
+    int? OwnerCount = null);
+
+/// <summary>
+/// View of a route connecting two lanes in the factory assembly line.
+/// </summary>
+public sealed record FactoryRouteView(
+    string RouteId,
+    string FromLaneId,
+    string ToLaneId,
+    FactoryRouteStatus Status,
+    string? RejectionReason = null);
+
+/// <summary>
+/// Raw error reasons for a job that was rejected at some stage.
+/// </summary>
+public sealed record FactoryJobFacts(
+    string ProjectId,
+    string JobId,
+    string Status,
+    string AwaitingOwnerReason,
+    string AwaitingOwnerLane,
+    string Risk,
+    long? ReportedTimeMs,
+    FactoryRouteView Route,
+    int? PullRequestNumber,
+    int? TaskIndex,
+    int? TaskCount,
+    int? CurrentRound,
+    int? ReviewReturns,
+    int? GateReturns,
+    string? RejectionReason = null,        // Raw rejection reason from job metadata
+    string? PushError = null,              // Raw error during push to main/remote
+    string? MergeError = null,             // Raw error during merge operation
+    string? WorktreeError = null);         // Raw error in worktree operations
+
 public enum FactoryLoadStatus
 {
     Loading,

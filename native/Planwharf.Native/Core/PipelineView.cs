@@ -101,12 +101,14 @@ public sealed record PipelineJobRow(
     bool CanRetryMerge,
     bool CanDrop,
     IReadOnlyList<PipelineJobStageDetail> StageDetails,
-    PipelineStageStrip? Strip = null);
+    PipelineStageStrip? Strip = null,
+    FactoryJobFacts? FactoryFacts = null);
 
 public sealed record PipelineProjectView(
     string ProjectId,
     IReadOnlyList<PipelineJobRow> Jobs,
-    PipelineExplainerView? Explainer = null);
+    PipelineExplainerView? Explainer = null,
+    int? RecordedMaxConcurrentJobs = null);
 
 public static class PipelineViews
 {
