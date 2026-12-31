@@ -12,8 +12,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # One release per version, with the native app for Windows and Linux. It stays a draft
-  # until the builds are attached. The Electron app, the web ZIP, the ARM PCs and Intel Macs are no longer built
+  # One release per version, with the native app for Linux (Windows is not supported any more: owner, 31 December 2026).
+  # It stays a draft until the build is attached. The Electron app, the web ZIP, the ARM PCs and Intel Macs are no longer built
   # (owner, 10 December 2026): each extra build was one more way for a release to stall.
   release:
     runs-on: ubuntu-latest
@@ -63,14 +63,11 @@ jobs:
           {
             echo "## Download"
             echo
-            echo "Download the zip for your system, extract it and open \`Planwharf\` (\`Planwharf.exe\` on Windows). From then on it is in your app list and updates itself."
+            echo "Download the zip, extract it and open \`Planwharf\`. From then on it is in your app list and updates itself."
             echo
             echo "| System | File |"
             echo "|---|---|"
-            echo "| Windows 10 / 11 (64-bit) | [Planwharf-native-win-x64-$next.zip]($base/Planwharf-native-win-x64-$next.zip) |"
             echo "| Linux (64-bit) | [Planwharf-native-linux-x64-$next.zip]($base/Planwharf-native-linux-x64-$next.zip) |"
-            echo
-            echo "Not code-signed yet: on Windows choose More info > Run anyway."
             echo
             gh api -X POST "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$next" -f target_commitish="$GITHUB_SHA" --jq .body
           } > "$RUNNER_TEMP/notes.md"
@@ -84,8 +81,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
-            rid: win-x64
           - os: ubuntu-latest
             rid: linux-x64
           # No macOS build: its runner queue kept cancelling jobs and failing releases (owner, 21 December 2026).
@@ -115,7 +110,7 @@ jobs:
           # The C# engine is the only engine since job 56: no Node.js and no Node engine files in the zip.
           node native/prepare-app.cjs "$out/app"
           cd "$RUNNER_TEMP"
-          if [ "${{ runner.os }}" = "Windows" ]; then 7z a -tzip "$name.zip" "$name" > /dev/null; else zip -qry "$name.zip" "$name"; fi
+          zip -qry "$name.zip" "$name"
           gh release upload "$tag" "$name.zip" --repo "$GITHUB_REPOSITORY" --clobber
 
   publish:
@@ -129,13 +124,13 @@ jobs:
         run: |
           set -euo pipefail
           tag="${{ needs.release.outputs.tag }}"
-          # The owner uses Windows and Linux. A release without the Windows or the Linux app must not become the latest
+          # A release without the Linux app must not become the latest
           # one: the app would offer it and then say "This release has no Planwharf app for this computer" (v0.2.227).
           # It is published as a prerelease instead, which the native updater skips.
           assets="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
-          if grep -qx "Planwharf-native-win-x64-$tag.zip" <<<"$assets" && grep -qx "Planwharf-native-linux-x64-$tag.zip" <<<"$assets"; then
+          if grep -qx "Planwharf-native-linux-x64-$tag.zip" <<<"$assets"; then
             gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
           else
-            echo "::warning::$tag lacks the Windows or the Linux app; published as a prerelease, not as the latest release."
+            echo "::warning::$tag lacks the Linux app; published as a prerelease, not as the latest release."
             gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease
           fi

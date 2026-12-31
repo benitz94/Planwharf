@@ -4,12 +4,12 @@ This guide takes you from installation to a first result. It takes about fifteen
 
 ## 1. Install
 
-1. Download the zip for your system (Windows or Linux) from the [latest release](https://github.com/benitz94/Planwharf/releases/latest), under **Assets**, and extract the whole archive.
+1. Download the zip from the [latest release](https://github.com/benitz94/Planwharf/releases/latest), under **Assets**, and extract the whole archive.
 2. Install and sign in to at least one AI coding tool: Codex (ChatGPT), Claude Code, Grok CLI or Antigravity (Gemini). Each tool has its own sign-in; Planwharf uses it and never asks for your password.
 
 ## 2. Open Planwharf
 
-Open `Planwharf` (`Planwharf.exe` on Windows) in the extracted folder. A window opens on the chat with **Welcome aboard, captain**.
+Open `Planwharf` in the extracted folder. A window opens on the chat with **Welcome aboard, captain**.
 
 ## 3. Create a project
 

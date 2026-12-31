@@ -4,7 +4,7 @@
 
 <p align="center"><img src="docs/images/planwharf-flow.svg" width="900" alt="What Planwharf does after you press Let the crew do it: a safe start on a new branch, the lead splits the work, the crew builds the parts in parallel while a quota watch hands a step to another model when one runs low, the parts are joined, another model verifies and flags what needs you, and the lead checks whether the goal is reached before the work is finished and you push it."></p>
 
-Planwharf is a free app for Linux and Windows. You tell a lead model what you want built, in plain words. A crew of AI models builds it, a second model checks the work and fixes what fails, and you follow everything in the chat. You can stop it at any time.
+Planwharf is a free app for Linux. You tell a lead model what you want built, in plain words. A crew of AI models builds it, a second model checks the work and fixes what fails, and you follow everything in the chat. You can stop it at any time.
 
 - **You are the captain.** You set the goal and choose the team.
 - **One model builds, another checks.** The checker can come from another company, so mistakes are less likely to slip through.
@@ -31,7 +31,7 @@ is reviewed before it is merged.
 | Where it stands | 31 December 2026 |
 |---|---|
 | Engine | The app runs **only on the C# engine**. The old JavaScript code is still in the repository as a reference, until it is removed |
-| Automatic tests | More than **5,700**, run on Linux and Windows before each merge |
+| Automatic tests | More than **5,700**, run on Linux before each merge |
 | Now in progress | The new look: the factory view, then a home page with every project |
 | Companies in the crew so far | Anthropic, OpenAI, Google and xAI |
 
@@ -75,18 +75,17 @@ On the phone, a Telegram bot keeps you posted, in the voice of a ship's crew ([m
 
 | System | File in the [latest release](https://github.com/benitz94/Planwharf/releases/latest) |
 |---|---|
-| **Windows** (64-bit) | `Planwharf-native-win-x64-vX.Y.Z.zip` |
 | **Linux** (64-bit) | `Planwharf-native-linux-x64-vX.Y.Z.zip` |
 
-1. Download the zip for your system, under **Assets**, and extract it.
-2. Open `Planwharf` (`Planwharf.exe` on Windows). Nothing else to install: the zip carries what the app needs. From its first start it is in your app list (Linux) or Start menu (Windows).
+1. Download the zip, under **Assets**, and extract it.
+2. Open `Planwharf`. Nothing else to install: the zip carries what the app needs. From its first start it is in your app list.
 3. Install and sign in to at least one AI coding tool: [Claude Code](https://github.com/anthropics/claude-code), [Codex](https://github.com/openai/codex), Grok CLI or Antigravity. A chat subscription alone does not include the command-line tool.
 
-The app is not code-signed yet: on Windows choose **More info > Run anyway**, only if you downloaded it from this page. There is no version for macOS or for ARM computers.
+There is no version for Windows, macOS or ARM computers. Windows was supported up to v0.2.412.
 
 **Updates** arrive inside the app: **Settings → Updates → Update now** downloads the new version, checks it and restarts. Your projects and settings are kept.
 
-Something not working on your system? Please [tell us](https://github.com/benitz94/Planwharf/issues).
+Something not working? Please [tell us](https://github.com/benitz94/Planwharf/issues).
 
 ## Commits and pushes
 

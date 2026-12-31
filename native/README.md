@@ -1,6 +1,6 @@
 # The Planwharf app
 
-The code of the app for Windows and Linux: a native window built with [Avalonia](https://avaloniaui.net/) on .NET 10, with its engine, written in C#, running inside it. It needs no browser and no Node.js. How to use it is in the [user guide](../docs/USER-GUIDE.md).
+The code of the app for Linux: a native window built with [Avalonia](https://avaloniaui.net/) on .NET 10, with its engine, written in C#, running inside it. It needs no browser and no Node.js. How to use it is in the [user guide](../docs/USER-GUIDE.md).
 
 | Folder | What it is |
 |---|---|
@@ -22,7 +22,7 @@ dotnet run --project native/Planwharf.Native
 
 The app opens the data folder of the installed one (`%APPDATA%\Planwharf\data`, `~/.config/Planwharf/data`). To try a build without touching your projects, set `PLANWHARF_DATA` to an empty folder first. Use one Planwharf at a time on the same data.
 
-The **Native app** workflow builds and tests the app on Windows and Linux for each pull request, and every merge into `main` publishes a new release.
+The **Native app** workflow builds and tests the app on Linux for each pull request, and every merge into `main` publishes a new release.
 
 ## Alerts on the computer
 
@@ -30,7 +30,6 @@ Alerts follow changes across every project while the app is running. Opening the
 
 | System | Notification | Attention until opened | Short sound |
 |---|---|---|---|
-| Windows | Notification area balloon | Taskbar flash | System information sound |
 | Linux | `notify-send`, when available | X11 urgency hint | X server bell |
 
 The desktop's own permissions, quiet mode and volume decide how alerts appear and sound. A missing desktop facility is skipped; Planwharf installs nothing and changes no desktop setting. **Settings → Look** has a switch for each kind of alert.

@@ -7,8 +7,8 @@ For a two-minute tour of the window, read [the screen](CHAT-VIEW.md); to build s
 ## Install and launch
 
 1. Install and sign in to at least one AI coding tool: Codex (ChatGPT), Claude Code, Grok CLI or Antigravity (Gemini). Planwharf uses those sign-ins and never asks for a password.
-2. Download the zip for your system from the [latest release](https://github.com/benitz94/Planwharf/releases/latest): `Planwharf-native-win-x64-vX.Y.Z.zip` for Windows or `Planwharf-native-linux-x64-vX.Y.Z.zip` for Linux.
-3. Extract the zip anywhere and open `Planwharf` (`Planwharf.exe` on Windows). Nothing else to install: the zip carries what it needs.
+2. Download the zip from the [latest release](https://github.com/benitz94/Planwharf/releases/latest): `Planwharf-native-linux-x64-vX.Y.Z.zip`.
+3. Extract the zip anywhere and open `Planwharf`. Nothing else to install: the zip carries what it needs.
 
 Your projects and settings are kept in your user folder (`%APPDATA%\Planwharf\data`, `~/.config/Planwharf/data`), never in the app folder, so updating or moving the app does not touch them. Use one Planwharf at a time on the same data.
 
