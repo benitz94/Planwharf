@@ -58,6 +58,93 @@ public class CheckOutcomesTests
 
     static string Exec(string command) => "exec\n/bin/bash -lc '" + command + "' in /home/me/First_project/prova-qwen-2\n";
 
+    const string EngineSuite = "dotnet test native/Planwharf.Engine.Tests";
+    const string EnginePassed = "Passed!  - Failed: 0, Passed: 4591, Skipped: 0, Total: 4591";
+    const string EngineFailed = "Failed!  - Failed: 1";
+
+    [Fact]
+    public void A_codex_check_that_succeeds_after_progress_settles_its_earlier_failure()
+    {
+        var log = Exec(EngineSuite) + " exited 1 in 2s:\n" + EngineFailed + "\n\n" +
+            Exec(EngineSuite) + "codex\nThe tests are still running.\n\n" +
+            " succeeded in 30s:\n" + EnginePassed + "\n\ncodex\nAll tests passed.\n";
+
+        var outcome = CodexOutcome(log, (EngineSuite, "4,591 tests passed."));
+
+        Assert.False(CheckOutcomes.HasUnmetRequiredChecks(outcome));
+        var latest = Ran(outcome, EngineSuite);
+        Assert.Equal(CheckOutcomes.Observed, latest["provenance"]!.GetValue<string>());
+        Assert.Equal(0, latest["exitCode"]!.GetValue<int>());
+        Assert.Equal(EnginePassed, latest["rawEvidence"]!["output"]!.GetValue<string>());
+        var entries = outcome["entries"]!.AsArray().OfType<JsonObject>();
+        Assert.Contains(entries, entry => entry["exitCode"]?.GetValue<int>() == 1);
+        Assert.Contains(entries, entry => entry["rawEvidence"]?["runs"] is JsonArray { Count: 2 });
+        Assert.Collection(CheckOutcomes.Runs(outcome, EngineSuite),
+            first => { Assert.Equal(1, first.Exit); Assert.Equal(EngineFailed, first.Output); },
+            second => { Assert.Equal(0, second.Exit); Assert.Equal(EnginePassed, second.Output); });
+    }
+
+    [Fact]
+    public void A_codex_check_that_exits_nonzero_after_progress_is_an_observed_failure()
+    {
+        var log = Exec(EngineSuite) + "codex\nThe tests are still running.\n\n" +
+            " exited 1 in 30s:\n" + EngineFailed + "\n\ncodex\nAll tests passed.\n";
+
+        var outcome = CodexOutcome(log, (EngineSuite, "All tests passed."));
+
+        var failed = Ran(outcome, EngineSuite);
+        Assert.Equal(CheckOutcomes.Observed, failed["provenance"]!.GetValue<string>());
+        Assert.Equal(1, failed["exitCode"]!.GetValue<int>());
+        Assert.Equal(CheckOutcomes.Failed, failed["outcome"]!.GetValue<string>());
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(outcome));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("tokens used\n123\n succeeded in 30s:\n")]
+    public void A_codex_rerun_without_a_completion_in_its_log_keeps_the_earlier_failure(string boundary)
+    {
+        var log = Exec(EngineSuite) + " exited 1 in 2s:\n" + EngineFailed + "\n\n" +
+            Exec(EngineSuite) + "codex\nI saw all tests pass.\n" + boundary + EnginePassed + "\n";
+
+        var outcome = CodexOutcome(log, (EngineSuite, "All tests passed, exit 0."));
+
+        Assert.Equal(CheckOutcomes.Failed, Ran(outcome, EngineSuite)["outcome"]!.GetValue<string>());
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(outcome));
+        Assert.Equal(1, Assert.Single(CheckOutcomes.Runs(outcome, EngineSuite)).Exit);
+    }
+
+    [Fact]
+    public void An_unrelated_codex_command_after_progress_cannot_settle_a_failed_check()
+    {
+        const string status = "git status --short";
+        var log = Exec(EngineSuite) + " exited 1 in 2s:\n" + EngineFailed + "\n\n" +
+            Exec(EngineSuite) + "codex\nI will also check the working tree.\n" +
+            Exec(status) + " succeeded in 2ms:\n M a.cs\n";
+
+        var outcome = CodexOutcome(log, (EngineSuite, "All tests passed."), (status, "One changed file."));
+
+        Assert.Equal(0, Ran(outcome, status)["exitCode"]!.GetValue<int>());
+        Assert.Equal(CheckOutcomes.Failed, Ran(outcome, EngineSuite)["outcome"]!.GetValue<string>());
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(outcome));
+        Assert.Equal(1, Assert.Single(CheckOutcomes.Runs(outcome, EngineSuite)).Exit);
+    }
+
+    [Fact]
+    public void Overlapping_codex_commands_complete_in_order_after_progress()
+    {
+        const string build = "dotnet build", status = "git status --short";
+        var log = Exec(EngineSuite) + Exec(build) + "thinking\nWaiting for the tests.\n" +
+            " exited 1 in 3s:\n" + EngineFailed + "\n\n" + Exec(status) +
+            " succeeded in 5s:\nBuild succeeded.\n succeeded in 5ms:\n M a.cs\n\ncodex\nDone.\n";
+
+        var outcome = CodexOutcome(log, (EngineSuite, "One test failed."), (build, "Built."), (status, "One changed file."));
+
+        Assert.Equal(1, Ran(outcome, EngineSuite)["exitCode"]!.GetValue<int>());
+        Assert.Equal("Build succeeded.", Ran(outcome, build)["rawEvidence"]!["output"]!.GetValue<string>());
+        Assert.Equal(" M a.cs", Ran(outcome, status)["rawEvidence"]!["output"]!.GetValue<string>());
+    }
+
     // The owner's attempt-261, 22 December 2026, in the order of its log: Codex started commands before the last one ended.
     [Fact]
     public void Commands_that_overlap_keep_their_own_exit_code_and_a_refused_input_is_not_a_failed_test()
