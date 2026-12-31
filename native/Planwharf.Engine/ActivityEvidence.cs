@@ -328,6 +328,22 @@ public static class ActivityEvidence
         // The commands that started and have not ended. One written on several lines keeps its place as null, unless asked for:
         // it counts only as a check that the worker names, because first tries that failed and were rewritten are not checks.
         var open = new Queue<string?>();
+        var afterProgress = false;
+
+        void AbandonOpenCommands()
+        {
+            rest.AddRange(open.OfType<string>());
+            open.Clear();
+            afterProgress = false;
+        }
+
+        void StartCommand(string? command)
+        {
+            // If a new command starts after progress without an intervening completion, the earlier commands have no end line.
+            if (afterProgress) AbandonOpenCommands();
+            open.Enqueue(command);
+        }
+
         for (var i = 0; i < lines.Length; i++)
         {
             var line = lines[i].TrimEnd('\r');
@@ -336,17 +352,15 @@ public static class ActivityEvidence
                 var ran = CodexRan.Match(lines[i + 1].TrimEnd('\r'));
                 // A check written on several lines was not read: the final check had really run two of them and passed, and
                 // finished work stopped (owner's attempt-345, 24 December 2026).
-                if ((!ran.Success || !Closed(ran.Groups[1].Value)) && LongCommand(lines, i + 1) is { } whole) { open.Enqueue(several ? whole.Command : null); i = whole.Last; continue; }
-                if (ran.Success) { open.Enqueue(ran.Groups[1].Value); i++; continue; }
-                if (ShellStart.IsMatch(lines[i + 1])) open.Enqueue(null);
+                if ((!ran.Success || !Closed(ran.Groups[1].Value)) && LongCommand(lines, i + 1) is { } whole) { StartCommand(several ? whole.Command : null); i = whole.Last; continue; }
+                if (ran.Success) { StartCommand(ran.Groups[1].Value); i++; continue; }
+                if (ShellStart.IsMatch(lines[i + 1])) StartCommand(null);
             }
-            // The model speaks again when its commands have ended: one with no end line must not take the next one's.
-            else if (line.TrimEnd() is "codex" or "thinking" or "tokens used")
-            {
-                rest.AddRange(open.OfType<string>());
-                open.Clear();
-            }
+            // Codex can send progress while commands are still running. Its token summary ends the stream.
+            else if (line.TrimEnd() is "codex" or "thinking") afterProgress = true;
+            else if (line.TrimEnd() == "tokens used") AbandonOpenCommands();
             var status = open.Count > 0 ? CodexStatus.Match(line) : Match.Empty;
+            if (status.Success) afterProgress = false;
             if (!status.Success || open.Dequeue() is not { } command) { rest.Add(lines[i]); continue; }
             var output = new List<string>();
             var next = i + 1;
@@ -368,7 +382,7 @@ public static class ActivityEvidence
             }.ToJsonString());
             i = next - 1;
         }
-        rest.AddRange(open.OfType<string>());
+        AbandonOpenCommands();
         return commands.Count == 0 ? log : string.Join("\n", rest.Concat(commands));
     }
 
