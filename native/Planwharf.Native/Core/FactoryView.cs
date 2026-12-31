@@ -192,16 +192,96 @@ public static class FactoryViews
 
         var lang = NormalizeLanguage(language);
         var projectId = view.ProjectId ?? "";
+        var open = (snapshot as JsonObject)?["decisionsInbox"] is JsonObject inbox
+            ? inbox["open"] as JsonArray
+            : null;
+        var questions = ProjectQuestions(view, open);
+        var questionCounts = questions.GroupBy(question => question.JobId, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal);
         var jobs = view.Jobs is null || view.Jobs.Count == 0
             ? ReadOnlyCollection<FactoryJobChip>.Empty
-            : Array.AsReadOnly(view.Jobs.Select(job => ProjectChip(projectId, job, lang, mergeLowRisk)).ToArray());
+            : Array.AsReadOnly(view.Jobs.Select(job => ProjectChip(projectId, job, lang, mergeLowRisk) with
+            {
+                OpenQuestionCount = open is null ? null : questionCounts.GetValueOrDefault(job.JobId ?? "")
+            }).ToArray());
 
         return new FactoryAssemblyLineView(
             ProjectId: projectId,
             Jobs: jobs,
-            Questions: ReadOnlyCollection<FactoryQuestionView>.Empty,
-            QuestionsAvailable: false,
+            Questions: questions,
+            QuestionsAvailable: open is not null,
             MaxConcurrentJobs: view.RecordedMaxConcurrentJobs);
+    }
+
+    static IReadOnlyList<FactoryQuestionView> ProjectQuestions(PipelineProjectView view, JsonArray? open)
+    {
+        var questions = new List<FactoryQuestionView>();
+        var projectId = (view.ProjectId ?? "").Trim();
+        if (open is null) return questions.AsReadOnly();
+
+        foreach (var node in open)
+        {
+            if (node is not JsonObject row) continue;
+            var decisionId = QuestionString(row["id"])?.Trim();
+            var text = QuestionString(row["text"])?.Trim();
+            var rowProjectId = QuestionString(row["projectId"])?.Trim();
+            if (string.IsNullOrEmpty(decisionId) || string.IsNullOrEmpty(text) ||
+                string.IsNullOrEmpty(rowProjectId) ||
+                !string.Equals(rowProjectId, projectId, StringComparison.Ordinal)) continue;
+
+            var segments = decisionId.Split(':');
+            if (segments.Length != 3 || segments[0] != "pipeline" ||
+                segments.Any(string.IsNullOrWhiteSpace)) continue;
+            var jobId = segments[1];
+            if (!string.IsNullOrWhiteSpace(QuestionString(row["answer"]))) continue;
+            if (row.TryGetPropertyValue("workId", out var workIdNode))
+            {
+                var workId = QuestionString(workIdNode)?.Trim();
+                if (workId is null || (workId.Length > 0 &&
+                    !string.Equals(workId, jobId, StringComparison.Ordinal))) continue;
+            }
+
+            var title = QuestionString(row["workTitle"]);
+            if (string.IsNullOrWhiteSpace(title))
+                title = view.Jobs?.FirstOrDefault(job =>
+                    string.Equals(job.JobId, jobId, StringComparison.Ordinal))?.Title;
+            if (string.IsNullOrWhiteSpace(title)) title = jobId;
+            var suggestion = QuestionString(row["suggestion"]);
+            var choices = QuestionChoices(row["options"]);
+            if (choices.Count == 0) choices = QuestionChoices(row["choices"]);
+
+            questions.Add(new FactoryQuestionView(
+                ProjectId: projectId,
+                JobId: jobId,
+                DecisionId: decisionId,
+                JobTitle: title,
+                Text: text,
+                Suggestion: string.IsNullOrWhiteSpace(suggestion) ? "" : suggestion,
+                Breaks: row["breaks"] is JsonValue breaks && breaks.TryGetValue<bool>(out var value) && value,
+                At: DateTimeOffset.TryParse(QuestionString(row["at"]), CultureInfo.InvariantCulture,
+                    DateTimeStyles.None, out var at) ? at : null,
+                Choices: choices));
+        }
+
+        return questions.AsReadOnly();
+    }
+
+    static string? QuestionString(JsonNode? node) =>
+        node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+
+    static IReadOnlyList<string> QuestionChoices(JsonNode? node)
+    {
+        var choices = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (node is JsonArray array)
+        {
+            foreach (var item in array)
+            {
+                var choice = QuestionString(item)?.Trim();
+                if (!string.IsNullOrEmpty(choice) && seen.Add(choice)) choices.Add(choice);
+            }
+        }
+        return choices.AsReadOnly();
     }
 
     static string NormalizeLanguage(string? language) =>
@@ -222,10 +302,10 @@ public static class FactoryViews
             ElapsedTimeDisplay: job.ElapsedTimeDisplay ?? "",
             OpenQuestionCount: null,
             PullRequestNumber: facts?.PullRequestNumber,
-            Route: CopyRoute(facts?.Route));
+            Route: CopyRoute(facts?.Route, lang));
     }
 
-    static FactoryRouteView CopyRoute(FactoryRouteView? route)
+    static FactoryRouteView CopyRoute(FactoryRouteView? route, string lang)
     {
         if (route is null)
         {
@@ -239,9 +319,22 @@ public static class FactoryViews
                 ReadOnlyCollection<FactoryLaneView>.Empty);
         }
 
-        return route.Lanes is null
-            ? route with { Lanes = ReadOnlyCollection<FactoryLaneView>.Empty }
-            : route;
+        if (route.Lanes is null) return route with { Lanes = ReadOnlyCollection<FactoryLaneView>.Empty };
+        if (lang != "it") return route;
+
+        return route with
+        {
+            Lanes = Array.AsReadOnly(route.Lanes.Select(lane => lane with
+            {
+                Label = lane.LaneId switch
+                {
+                    "reviewer-code" => Strings.T("Code", lang),
+                    "reviewer-interface" => Strings.T("Interface", lang),
+                    "reviewer-security" => Strings.T("Security", lang),
+                    _ => lane.Label
+                }
+            }).ToArray())
+        };
     }
 
     static (FactoryNodeId Node, FactoryChipState State, string PlainWords) MapStatus(

@@ -205,8 +205,17 @@ public sealed class FactoryAssemblyLineTests
             Assert.Equal(beforeSnapshot, snapshot.ToJsonString());
             Assert.Equal("proj-order", enResult.ProjectId);
             Assert.Equal(2, enResult.MaxConcurrentJobs);
-            Assert.Empty(enResult.Questions);
-            Assert.False(enResult.QuestionsAvailable);
+            Assert.True(enResult.QuestionsAvailable);
+            var question = Assert.Single(enResult.Questions);
+            Assert.Equal("proj-order", question.ProjectId);
+            Assert.Equal("job-2", question.JobId);
+            Assert.Equal("pipeline:job-2:q1", question.DecisionId);
+            Assert.Equal("Second created", question.JobTitle);
+            Assert.Equal("Pick one", question.Text);
+            Assert.Empty(question.Suggestion);
+            Assert.False(question.Breaks);
+            Assert.Empty(question.Choices);
+            Assert.Null(question.At);
 
             Assert.Collection(
                 enResult.Jobs,
@@ -216,21 +225,21 @@ public sealed class FactoryAssemblyLineTests
                     Assert.Equal("job-3", first.JobId);
                     Assert.Equal("Third created", first.Title);
                     Assert.Equal("10s", first.ElapsedTimeDisplay);
-                    Assert.Null(first.OpenQuestionCount);
+                    Assert.Equal(0, first.OpenQuestionCount);
                 },
                 second =>
                 {
                     Assert.Equal("job-1", second.JobId);
                     Assert.Equal("First created", second.Title);
                     Assert.Equal("time not reported", second.ElapsedTimeDisplay);
-                    Assert.Null(second.OpenQuestionCount);
+                    Assert.Equal(0, second.OpenQuestionCount);
                 },
                 third =>
                 {
                     Assert.Equal("job-2", third.JobId);
                     Assert.Equal("Second created", third.Title);
                     Assert.Equal("1m 30s", third.ElapsedTimeDisplay);
-                    Assert.Null(third.OpenQuestionCount);
+                    Assert.Equal(1, third.OpenQuestionCount);
                 });
 
             Strings.CurrentLanguage = "en";
@@ -281,6 +290,190 @@ public sealed class FactoryAssemblyLineTests
         Assert.Null(plainChip.PullRequestNumber);
         Assert.Equal(FactoryRouteStatus.NotRecorded, plainChip.Route.Status);
         Assert.Empty(plainChip.Route.Lanes);
+    }
+
+    [Fact]
+    public void AssemblyLine_ItalianCopiesReviewerLabelsAndPreservesInputRoute()
+    {
+        var route = new FactoryRouteView(FactoryRouteStatus.Ready, "high", true, true, 3, 2,
+        [
+            new("builder", "Recorded builder", FactoryLaneState.Chosen, "build-model", "openai"),
+            new("reviewer-code", "Recorded code", FactoryLaneState.Chosen, "code-model", "anthropic"),
+            new("reviewer-interface", "Recorded interface", FactoryLaneState.Unknown, "ui-model", "google"),
+            new("reviewer-security", "Recorded security", FactoryLaneState.Skipped, "security-model", "openai")
+        ]);
+        var row = MakeRow("job", "reviewing", facts: MakeFacts("project", "job", "reviewing", route));
+        var view = new PipelineProjectView("project", [row]);
+
+        var translated = Assert.Single(FactoryViews.AssemblyLine(view, null, " it ").Jobs).Route;
+
+        Assert.Equal(["Recorded builder", "Codice", "Interfaccia", "Sicurezza"],
+            translated.Lanes.Select(lane => lane.Label));
+        Assert.Equal(["Recorded builder", "Recorded code", "Recorded interface", "Recorded security"],
+            route.Lanes.Select(lane => lane.Label));
+        Assert.Equal(route, translated with { Lanes = route.Lanes });
+        for (var index = 0; index < route.Lanes.Count; index++)
+        {
+            Assert.NotSame(route.Lanes[index], translated.Lanes[index]);
+            Assert.Equal(route.Lanes[index], translated.Lanes[index] with { Label = route.Lanes[index].Label });
+        }
+        Assert.Equal(route, Assert.Single(FactoryViews.AssemblyLine(view, null, "en").Jobs).Route);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("[]")]
+    [InlineData("true")]
+    [InlineData("{}")]
+    [InlineData("{\"decisionsInbox\":null}")]
+    [InlineData("{\"decisionsInbox\":[]}")]
+    [InlineData("{\"decisionsInbox\":{}}")]
+    [InlineData("{\"decisionsInbox\":{\"open\":null}}")]
+    [InlineData("{\"decisionsInbox\":{\"open\":{}}}")]
+    [InlineData("{\"decisionsInbox\":{\"open\":\"unknown\"}}")]
+    public void AssemblyLine_UnavailableInboxLeavesCountsUnknown(string? json)
+    {
+        var snapshot = json is null ? null : Snap(json);
+        var before = snapshot?.ToJsonString();
+        var view = new PipelineProjectView("project", [MakeRow("job", "building")]);
+
+        var result = FactoryViews.AssemblyLine(view, snapshot, "en");
+
+        Assert.False(result.QuestionsAvailable);
+        Assert.Empty(result.Questions);
+        Assert.Null(Assert.Single(result.Jobs).OpenQuestionCount);
+        Assert.Equal(before, snapshot?.ToJsonString());
+        Assert.Throws<NotSupportedException>(() => ((IList<FactoryQuestionView>)result.Questions).Clear());
+    }
+
+    [Theory]
+    [InlineData("[]")]
+    [InlineData("[null,1,false,\"question\",{}]")]
+    public void AssemblyLine_UsableInboxRemainsAvailableWithoutValidQuestions(string rows)
+    {
+        var snapshot = new JsonObject
+        {
+            ["decisionsInbox"] = new JsonObject
+            {
+                ["open"] = Snap(rows),
+                ["answered"] = new JsonArray(new JsonObject
+                {
+                    ["id"] = "pipeline:job:q", ["projectId"] = "project", ["text"] = "Answered only"
+                })
+            }
+        };
+        var view = new PipelineProjectView("project", [MakeRow("job", "building"), MakeRow("other", "queued")]);
+
+        var result = FactoryViews.AssemblyLine(view, snapshot, "en");
+
+        Assert.True(result.QuestionsAvailable);
+        Assert.Empty(result.Questions);
+        Assert.All(result.Jobs, chip => Assert.Equal(0, chip.OpenQuestionCount));
+        Assert.Equal(FactoryNodeId.Builds, result.Jobs[0].Node);
+        Assert.Equal(FactoryNodeId.Requests, result.Jobs[1].Node);
+        Assert.Throws<NotSupportedException>(() => ((IList<FactoryQuestionView>)result.Questions).Clear());
+    }
+
+    [Theory]
+    [InlineData("projectId", "\"other\"", false)]
+    [InlineData("projectId", "\"PROJECT\"", false)]
+    [InlineData("projectId", "\" \"", false)]
+    [InlineData("projectId", "4", false)]
+    [InlineData("projectId", "\" project \"", true)]
+    [InlineData("id", "\" \"", false)]
+    [InlineData("id", "4", false)]
+    [InlineData("id", "null", false)]
+    [InlineData("id", "\"chat:job:q\"", false)]
+    [InlineData("id", "\"Pipeline:job:q\"", false)]
+    [InlineData("id", "\"pipeline:job\"", false)]
+    [InlineData("id", "\"pipeline:job:q:extra\"", false)]
+    [InlineData("id", "\"pipeline::q\"", false)]
+    [InlineData("id", "\"pipeline:job:\"", false)]
+    [InlineData("text", "\" \"", false)]
+    [InlineData("text", "false", false)]
+    [InlineData("text", "null", false)]
+    [InlineData("answer", "\"answered\"", false)]
+    [InlineData("answer", "\" \"", true)]
+    [InlineData("answer", "false", true)]
+    [InlineData("workId", "\"other\"", false)]
+    [InlineData("workId", "\"JOB\"", false)]
+    [InlineData("workId", "null", false)]
+    [InlineData("workId", "42", false)]
+    [InlineData("workId", "\" job \"", true)]
+    [InlineData("workId", "\" \"", true)]
+    [InlineData("isPipeline", "false", true)]
+    public void AssemblyLine_QuestionRowsRequireMatchingProjectAndPipelineIdentity(
+        string property, string value, bool keep)
+    {
+        var question = Snap("""{"id":"pipeline:job:q","projectId":"project","text":"Pick one"}""");
+        question[property] = JsonNode.Parse(value);
+        var snapshot = new JsonObject { ["decisionsInbox"] = new JsonObject { ["open"] = new JsonArray(question) } };
+        var before = snapshot.ToJsonString();
+        var view = new PipelineProjectView(" project ", [MakeRow("job", "building")]);
+
+        var result = FactoryViews.AssemblyLine(view, snapshot, "en");
+
+        Assert.True(result.QuestionsAvailable);
+        Assert.Equal(keep ? 1 : 0, result.Questions.Count);
+        Assert.Equal(keep ? 1 : 0, Assert.Single(result.Jobs).OpenQuestionCount);
+        Assert.Equal(FactoryNodeId.Builds, result.Jobs[0].Node);
+        Assert.Equal(before, snapshot.ToJsonString());
+    }
+
+    [Fact]
+    public void AssemblyLine_QuestionsAreOrderedReadOnlyCopiesWithRecordedContent()
+    {
+        var snapshot = Snap("""
+            {"decisionsInbox":{"open":[
+              {"id":"pipeline:job:q2","projectId":"project","text":"Choose a route",
+               "suggestion":"  Keep this; or that  ","breaks":true,"at":"2026-12-31T12:15:00+02:00",
+               "options":[" First ",7,"FIRST","","Second",null],"choices":["Ignored"]},
+              {"id":"pipeline:absent:q1","projectId":"project","text":"Keep English",
+               "suggestion":"  ","breaks":"true","at":"bad","options":[false," "],
+               "choices":[" Fallback ","fallback","Other"]},
+              {"id":"pipeline:job:q3","projectId":"project","text":"Last question",
+               "workTitle":"Recorded title","suggestion":"One; two or three","breaks":1}
+            ]}}
+            """);
+        var view = new PipelineProjectView("project", [MakeRow("job", "building", title: "View title")]);
+        var before = snapshot.ToJsonString();
+        var language = Strings.CurrentLanguage;
+
+        var result = FactoryViews.AssemblyLine(view, snapshot, "it");
+
+        Assert.Equal(language, Strings.CurrentLanguage);
+        Assert.Equal(before, snapshot.ToJsonString());
+        Assert.Equal(["pipeline:job:q2", "pipeline:absent:q1", "pipeline:job:q3"],
+            result.Questions.Select(question => question.DecisionId));
+        Assert.Equal(2, Assert.Single(result.Jobs).OpenQuestionCount);
+        Assert.Equal(FactoryNodeId.Builds, result.Jobs[0].Node);
+        var first = result.Questions[0];
+        Assert.Equal("View title", first.JobTitle);
+        Assert.Equal("Choose a route", first.Text);
+        Assert.Equal("  Keep this; or that  ", first.Suggestion);
+        Assert.True(first.Breaks);
+        Assert.Equal(new DateTimeOffset(2026, 12, 31, 12, 15, 0, TimeSpan.FromHours(2)), first.At);
+        Assert.Equal(["First", "Second"], first.Choices);
+        var absent = result.Questions[1];
+        Assert.Equal("absent", absent.JobTitle);
+        Assert.Equal("Keep English", absent.Text);
+        Assert.Empty(absent.Suggestion);
+        Assert.False(absent.Breaks);
+        Assert.Null(absent.At);
+        Assert.Equal(["Fallback", "Other"], absent.Choices);
+        Assert.Equal("Recorded title", result.Questions[2].JobTitle);
+        Assert.Empty(result.Questions[2].Choices);
+        Assert.False(result.Questions[2].Breaks);
+        Assert.Throws<NotSupportedException>(() => ((IList<FactoryQuestionView>)result.Questions).Clear());
+        Assert.All(result.Questions, question =>
+            Assert.Throws<NotSupportedException>(() => ((IList<string>)question.Choices).Clear()));
+
+        snapshot["decisionsInbox"]!["open"]![0]!["text"] = "Changed";
+        snapshot["decisionsInbox"]!["open"]![0]!["options"]![0] = "Changed";
+        ((JsonArray)snapshot["decisionsInbox"]!["open"]!).Clear();
+        Assert.Equal(3, result.Questions.Count);
+        Assert.Equal("Choose a route", first.Text);
+        Assert.Equal(["First", "Second"], first.Choices);
     }
 
     static void AssertInProgress(
