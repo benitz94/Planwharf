@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json.Nodes;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
@@ -10,7 +11,7 @@ namespace Planwharf.Native.Tests;
 
 public sealed class PipelineViewTests : IDisposable
 {
-    readonly string root = Directory.CreateTempSubdirectory("pw view é ").FullName;
+    readonly string root = RealRoot(Directory.CreateTempSubdirectory("pw view é ").FullName);
     const string ProjectAlpha = "proj-alpha";
     const string ProjectBeta = "proj-beta";
     const string Job1 = "job-1";
@@ -1386,5 +1387,1198 @@ public sealed class PipelineViewTests : IDisposable
         var factoryState = FactoryViews.Project(projectView);
         Assert.Same(projectView, factoryState.PipelineView);
         Assert.Equal(3, factoryState.PipelineView!.RecordedMaxConcurrentJobs);
+    }
+
+    static string RealRoot(string path)
+    {
+        var full = Path.GetFullPath(path);
+        var current = Path.GetPathRoot(full) ?? "";
+        foreach (var part in full[current.Length..].Split(
+                     [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+                     StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = Path.Combine(current, part);
+            var info = new DirectoryInfo(current);
+            if (info.Exists && info.LinkTarget is not null && info.ResolveLinkTarget(true) is { } target)
+            {
+                current = target.FullName;
+            }
+        }
+        return current;
+    }
+
+    void WriteJsonFile(string path, JsonNode node)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, node.ToJsonString());
+    }
+
+    static JsonObject BuildRoutingSnapshot(
+        string jobId,
+        string risk,
+        bool touchesInterface,
+        bool touchesSecurity,
+        string? projectId = null,
+        int? maxReviewRounds = 2,
+        int? maxGateReturns = 2,
+        string builderProvider = "anthropic",
+        string builderModel = "claude-sonnet-4",
+        string codeProvider = "openai",
+        string codeModel = "gpt-5",
+        string interfaceProvider = "google",
+        string interfaceModel = "gemini-2.5-pro",
+        string securityProvider = "custom-sec",
+        string securityModel = "sec-audit-v9")
+    {
+        var chosen = new JsonObject
+        {
+            ["builder"] = new JsonObject { ["providerId"] = builderProvider, ["modelId"] = builderModel, ["weight"] = 10 },
+            ["reviewer-code"] = new JsonObject { ["providerId"] = codeProvider, ["modelId"] = codeModel, ["weight"] = 8 }
+        };
+        var skipped = new JsonArray();
+        if (touchesInterface)
+            chosen["reviewer-interface"] = new JsonObject { ["providerId"] = interfaceProvider, ["modelId"] = interfaceModel, ["weight"] = 6 };
+        else
+            skipped.Add("reviewer-interface");
+
+        if (touchesSecurity)
+            chosen["reviewer-security"] = new JsonObject { ["providerId"] = securityProvider, ["modelId"] = securityModel, ["weight"] = 7 };
+        else
+            skipped.Add("reviewer-security");
+
+        var obj = new JsonObject
+        {
+            ["summary"] = $"Routing for {jobId}",
+            ["jobId"] = jobId,
+            ["risk"] = risk,
+            ["touchesInterface"] = touchesInterface,
+            ["touchesSecurity"] = touchesSecurity,
+            ["chosen"] = chosen,
+            ["skippedLanes"] = skipped
+        };
+        if (projectId is not null) obj["projectId"] = projectId;
+        if (maxReviewRounds is not null) obj["maxReviewRounds"] = maxReviewRounds.Value;
+        if (maxGateReturns is not null) obj["maxGateReturns"] = maxGateReturns.Value;
+        return obj;
+    }
+
+    static readonly string[] ExpectedLaneOrder = ["builder", "reviewer-code", "reviewer-interface", "reviewer-security"];
+
+    [Theory]
+    [InlineData("low", false, false)]
+    [InlineData("low", false, true)]
+    [InlineData("low", true, false)]
+    [InlineData("low", true, true)]
+    [InlineData("medium", false, false)]
+    [InlineData("medium", false, true)]
+    [InlineData("medium", true, false)]
+    [InlineData("medium", true, true)]
+    [InlineData("high", false, false)]
+    [InlineData("high", false, true)]
+    [InlineData("high", true, false)]
+    [InlineData("high", true, true)]
+    public void RecordedRoute_AllTouchFlagCombinationsAcrossAllRisks_PreservesExactIdsOrderAndSkippedLanes(
+        string risk, bool touchesInterface, bool touchesSecurity)
+    {
+        var jobId = $"job-{risk}-{(touchesInterface ? "i" : "n")}{(touchesSecurity ? "s" : "n")}";
+        WriteJob(ProjectAlpha, jobId, "reviewing", risk: risk);
+        var snapshot = BuildRoutingSnapshot(
+            jobId, risk, touchesInterface, touchesSecurity,
+            projectId: ProjectAlpha,
+            maxReviewRounds: 4,
+            maxGateReturns: 3,
+            builderProvider: "vendor-builder",
+            builderModel: "builder-exact/1.2",
+            codeProvider: "vendor-code",
+            codeModel: "code-exact/3.4",
+            interfaceProvider: "vendor-ui",
+            interfaceModel: "ui-exact/5.6",
+            securityProvider: "unknown-sec-provider",
+            securityModel: "sec-exact/7.8");
+        WriteJsonFile(Path.Combine(JobDir(ProjectAlpha, jobId), "routing.json"), snapshot);
+
+        var view = PipelineViews.ReadProjectView(Attempts(), ProjectAlpha);
+        var row = Assert.Single(view.Jobs);
+        var route = row.RecordedRoute;
+        Assert.NotNull(route);
+        Assert.Equal(RecordedRouteStatus.Ready, route!.Status);
+        Assert.Equal(risk, route.Risk);
+        Assert.Equal(touchesInterface, route.TouchesInterface);
+        Assert.Equal(touchesSecurity, route.TouchesSecurity);
+        Assert.Equal(4, route.MaxReviewRounds);
+        Assert.Equal(3, route.MaxGateReturns);
+        Assert.Equal(FactoryRouteStatus.Assigned, row.FactoryFacts!.Route.Status);
+
+        Assert.Equal(ExpectedLaneOrder, route.Lanes.Select(l => l.LaneId).ToArray());
+
+        Assert.Equal(RecordedLaneState.Chosen, route.Lanes[0].State);
+        Assert.Equal("vendor-builder", route.Lanes[0].ProviderId);
+        Assert.Equal("builder-exact/1.2", route.Lanes[0].ModelId);
+
+        Assert.Equal(RecordedLaneState.Chosen, route.Lanes[1].State);
+        Assert.Equal("vendor-code", route.Lanes[1].ProviderId);
+        Assert.Equal("code-exact/3.4", route.Lanes[1].ModelId);
+
+        if (touchesInterface)
+        {
+            Assert.Equal(RecordedLaneState.Chosen, route.Lanes[2].State);
+            Assert.Equal("vendor-ui", route.Lanes[2].ProviderId);
+            Assert.Equal("ui-exact/5.6", route.Lanes[2].ModelId);
+        }
+        else
+        {
+            Assert.Equal(RecordedLaneState.Skipped, route.Lanes[2].State);
+            Assert.Equal("", route.Lanes[2].ProviderId);
+            Assert.Equal("", route.Lanes[2].ModelId);
+        }
+
+        if (touchesSecurity)
+        {
+            Assert.Equal(RecordedLaneState.Chosen, route.Lanes[3].State);
+            Assert.Equal("unknown-sec-provider", route.Lanes[3].ProviderId);
+            Assert.Equal("sec-exact/7.8", route.Lanes[3].ModelId);
+        }
+        else
+        {
+            Assert.Equal(RecordedLaneState.Skipped, route.Lanes[3].State);
+            Assert.Equal("", route.Lanes[3].ProviderId);
+            Assert.Equal("", route.Lanes[3].ModelId);
+        }
+    }
+
+    [Fact]
+    public void RecordedRoute_IgnoresUnknownLanes_NeverPromotesDroppedOrRowsUsed_AndKeepsUnknownProvider()
+    {
+        WriteJob(ProjectAlpha, Job1, "reviewing", risk: "low");
+        var snapshot = BuildRoutingSnapshot(
+            Job1, "low", touchesInterface: false, touchesSecurity: true,
+            builderProvider: "mystery-prov", builderModel: "mystery-model-9",
+            securityProvider: "acme-sec", securityModel: "acme-guard-2");
+        snapshot["chosen"]!.AsObject()["reviewer-future-perf"] = new JsonObject
+        {
+            ["providerId"] = "future-prov",
+            ["modelId"] = "future-model"
+        };
+        snapshot["skippedLanes"]!.AsArray().Add("reviewer-future-docs");
+        snapshot["dropped"] = new JsonObject
+        {
+            ["reviewer-interface"] = new JsonArray
+            {
+                new JsonObject { ["providerId"] = "dropped-prov", ["modelId"] = "dropped-ui", ["reason"] = "quota" }
+            },
+            ["builder"] = new JsonArray
+            {
+                new JsonObject { ["providerId"] = "dropped-b-prov", ["modelId"] = "dropped-builder", ["reason"] = "busy" }
+            }
+        };
+        snapshot["rowsUsed"] = new JsonArray
+        {
+            new JsonObject
+            {
+                ["risk"] = "high",
+                ["lane"] = "reviewer-interface",
+                ["candidates"] = new JsonArray
+                {
+                    new JsonObject { ["providerId"] = "row-prov", ["modelId"] = "row-ui-model", ["weight"] = 99 }
+                }
+            }
+        };
+        WriteJsonFile(Path.Combine(JobDir(ProjectAlpha, Job1), "routing.json"), snapshot);
+
+        var row = Assert.Single(PipelineViews.ReadProjectView(Attempts(), ProjectAlpha).Jobs);
+        var route = row.RecordedRoute!;
+        Assert.Equal(RecordedRouteStatus.Ready, route.Status);
+        Assert.Equal(ExpectedLaneOrder, route.Lanes.Select(l => l.LaneId).ToArray());
+        Assert.Equal("mystery-prov", route.Lanes[0].ProviderId);
+        Assert.Equal("mystery-model-9", route.Lanes[0].ModelId);
+        Assert.Equal(RecordedLaneState.Skipped, route.Lanes[2].State);
+        Assert.Equal("", route.Lanes[2].ModelId);
+        Assert.Equal(RecordedLaneState.Chosen, route.Lanes[3].State);
+        Assert.Equal("acme-sec", route.Lanes[3].ProviderId);
+        Assert.DoesNotContain(route.Lanes, l => l.ModelId is "dropped-ui" or "dropped-builder" or "row-ui-model" or "future-model");
+    }
+
+    [Fact]
+    public void RecordedRoute_RereadsUpdatedChoicesAndLimits_AndKeepsIndependentJobRostersSeparate()
+    {
+        WriteJob(ProjectAlpha, "job-a", "building", risk: "low");
+        WriteJob(ProjectAlpha, "job-b", "reviewing", risk: "high");
+
+        var routingA = BuildRoutingSnapshot(
+            "job-a", "low", touchesInterface: false, touchesSecurity: false,
+            maxReviewRounds: 2, maxGateReturns: 2,
+            builderProvider: "prov-a1", builderModel: "model-a1",
+            codeProvider: "prov-a2", codeModel: "model-a2");
+        var routingB = BuildRoutingSnapshot(
+            "job-b", "high", touchesInterface: true, touchesSecurity: true,
+            maxReviewRounds: 5, maxGateReturns: 4,
+            builderProvider: "prov-b1", builderModel: "model-b1",
+            codeProvider: "prov-b2", codeModel: "model-b2",
+            interfaceProvider: "prov-b3", interfaceModel: "model-b3",
+            securityProvider: "prov-b4", securityModel: "model-b4");
+
+        var pathA = Path.Combine(JobDir(ProjectAlpha, "job-a"), "routing.json");
+        var pathB = Path.Combine(JobDir(ProjectAlpha, "job-b"), "routing.json");
+        WriteJsonFile(pathA, routingA);
+        WriteJsonFile(pathB, routingB);
+
+        var first = PipelineViews.ReadProjectView(Attempts(), ProjectAlpha).Jobs.ToDictionary(j => j.JobId);
+        var earlierRouteA = first["job-a"].RecordedRoute!;
+        Assert.Equal("model-a1", earlierRouteA.Lanes[0].ModelId);
+        Assert.Equal(2, earlierRouteA.MaxReviewRounds);
+        Assert.Equal(RecordedLaneState.Skipped, earlierRouteA.Lanes[2].State);
+        Assert.Equal(RecordedLaneState.Chosen, first["job-b"].RecordedRoute!.Lanes[2].State);
+        Assert.Equal("model-b3", first["job-b"].RecordedRoute!.Lanes[2].ModelId);
+        Assert.Equal(5, first["job-b"].RecordedRoute!.MaxReviewRounds);
+
+        // Update job-a after a quota switch and extra review round limit
+        var updatedA = BuildRoutingSnapshot(
+            "job-a", "low", touchesInterface: true, touchesSecurity: false,
+            maxReviewRounds: 6, maxGateReturns: 3,
+            builderProvider: "prov-a1-switch", builderModel: "model-a1-switch",
+            codeProvider: "prov-a2", codeModel: "model-a2",
+            interfaceProvider: "prov-a3-new", interfaceModel: "model-a3-new");
+        WriteJsonFile(pathA, updatedA);
+
+        var second = PipelineViews.ReadProjectView(Attempts(), ProjectAlpha).Jobs.ToDictionary(j => j.JobId);
+        var laterRouteA = second["job-a"].RecordedRoute!;
+        Assert.Equal("model-a1-switch", laterRouteA.Lanes[0].ModelId);
+        Assert.Equal("prov-a1-switch", laterRouteA.Lanes[0].ProviderId);
+        Assert.Equal(RecordedLaneState.Chosen, laterRouteA.Lanes[2].State);
+        Assert.Equal("model-a3-new", laterRouteA.Lanes[2].ModelId);
+        Assert.Equal(6, laterRouteA.MaxReviewRounds);
+        Assert.Equal(3, laterRouteA.MaxGateReturns);
+
+        // job-b remains completely independent; earlier snapshot of job-a stays unchanged
+        Assert.Equal("model-b1", second["job-b"].RecordedRoute!.Lanes[0].ModelId);
+        Assert.Equal("model-a1", earlierRouteA.Lanes[0].ModelId);
+        Assert.Equal(2, earlierRouteA.MaxReviewRounds);
+        Assert.Equal(RecordedLaneState.Skipped, earlierRouteA.Lanes[2].State);
+    }
+
+    [Theory]
+    [InlineData("queued")]
+    [InlineData("intake")]
+    [InlineData("waiting")]
+    [InlineData("waiting-questions")]
+    [InlineData("questions")]
+    [InlineData("specifying")]
+    [InlineData("awaiting-approval")]
+    [InlineData("approved")]
+    [InlineData("routing")]
+    [InlineData("dropped")]
+    [InlineData("stopped")]
+    [InlineData("rejected")]
+    [InlineData("withdrawn")]
+    public void RecordedRoute_MissingBeforeRouting_IsNotRecordedWithNoLanes(string status)
+    {
+        WriteJob(ProjectAlpha, Job1, status, risk: "medium", timeMs: 12_000);
+
+        var row = Assert.Single(PipelineViews.ReadProjectView(Attempts(), ProjectAlpha).Jobs);
+        Assert.NotNull(row.RecordedRoute);
+        Assert.Equal(RecordedRouteStatus.NotRecorded, row.RecordedRoute!.Status);
+        Assert.Null(row.RecordedRoute.Risk);
+        Assert.Null(row.RecordedRoute.TouchesInterface);
+        Assert.Null(row.RecordedRoute.TouchesSecurity);
+        Assert.Null(row.RecordedRoute.MaxReviewRounds);
+        Assert.Null(row.RecordedRoute.MaxGateReturns);
+        Assert.Empty(row.RecordedRoute.Lanes);
+        Assert.Equal(FactoryRouteStatus.Pending, row.FactoryFacts!.Route.Status);
+        Assert.Equal(status, row.FactoryFacts.Status);
+        Assert.Equal(12_000L, row.FactoryFacts.ReportedTimeMs);
+    }
+
+    [Theory]
+    [InlineData("building")]
+    [InlineData("gating")]
+    [InlineData("reviewing")]
+    [InlineData("syncing")]
+    [InlineData("ready-local")]
+    [InlineData("opening-pr")]
+    [InlineData("pull-request")]
+    [InlineData("merging")]
+    [InlineData("merged")]
+    public void RecordedRoute_MissingAfterRouting_IsUnavailableWithUnknownLanesAndJobSurvives(string status)
+    {
+        WriteRawJobJson(ProjectAlpha, Job1, new JsonObject
+        {
+            ["summary"] = "Post-routing without routing.json",
+            ["id"] = Job1,
+            ["projectId"] = ProjectAlpha,
+            ["status"] = status,
+            ["risk"] = "high",
+            ["reportedTimeMs"] = 34_000,
+            ["pullRequestNumber"] = 19
+        });
+
+        var row = Assert.Single(PipelineViews.ReadProjectView(Attempts(), ProjectAlpha).Jobs);
+        Assert.NotNull(row.RecordedRoute);
+        Assert.Equal(RecordedRouteStatus.Unavailable, row.RecordedRoute!.Status);
+        Assert.Equal(ExpectedLaneOrder, row.RecordedRoute.Lanes.Select(l => l.LaneId).ToArray());
+        Assert.All(row.RecordedRoute.Lanes, lane =>
+        {
+            Assert.Equal(RecordedLaneState.Unknown, lane.State);
+            Assert.Equal("", lane.ProviderId);
+            Assert.Equal("", lane.ModelId);
+        });
+        Assert.Equal(FactoryRouteStatus.Rejected, row.FactoryFacts!.Route.Status);
+        Assert.Equal(status, row.FactoryFacts.Status);
+        Assert.Equal("high", row.FactoryFacts.Risk);
+        Assert.Equal(34_000L, row.FactoryFacts.ReportedTimeMs);
+        Assert.Equal(19, row.FactoryFacts.PullRequestNumber);
+    }
+
+    [Fact]
+    public void RecordedRoute_MissingWithFirstBuilderStartedTrue_IsUnavailable()
+    {
+        WriteRawJobJson(ProjectAlpha, Job1, new JsonObject
+        {
+            ["summary"] = "Approved but builder already started",
+            ["id"] = Job1,
+            ["projectId"] = ProjectAlpha,
+            ["status"] = "approved",
+            ["firstBuilderStarted"] = true
+        });
+
+        var row = Assert.Single(PipelineViews.ReadProjectView(Attempts(), ProjectAlpha).Jobs);
+        Assert.Equal(RecordedRouteStatus.Unavailable, row.RecordedRoute!.Status);
+        Assert.Equal(4, row.RecordedRoute.Lanes.Count);
+        Assert.All(row.RecordedRoute.Lanes, l => Assert.Equal(RecordedLaneState.Unknown, l.State));
+    }
+
+    [Theory]
+    [InlineData("{invalid-json")]
+    [InlineData("[]")]
+    [InlineData("null")]
+    [InlineData("\"routing\"")]
+    [InlineData("42")]
+    [InlineData("true")]
+    public void RecordedRoute_MalformedJsonAndInvalidRoots_AreUnavailableAndJobSurvives(string rawJson)
+    {
+        WriteJob(ProjectAlpha, Job1, "building", risk: "medium", timeMs: 5_000);
+        File.WriteAllText(Path.Combine(JobDir(ProjectAlpha, Job1), "routing.json"), rawJson);
+
+        var row = Assert.Single(PipelineViews.ReadProjectView(Attempts(), ProjectAlpha).Jobs);
+        Assert.Equal(RecordedRouteStatus.Unavailable, row.RecordedRoute!.Status);
+        Assert.Equal(ExpectedLaneOrder, row.RecordedRoute.Lanes.Select(l => l.LaneId).ToArray());
+        Assert.All(row.RecordedRoute.Lanes, l => Assert.Equal(RecordedLaneState.Unknown, l.State));
+        Assert.Equal(FactoryRouteStatus.Rejected, row.FactoryFacts!.Route.Status);
+        Assert.Equal("building", row.FactoryFacts.Status);
+        Assert.Equal(5_000L, row.FactoryFacts.ReportedTimeMs);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RecordedRoute_DeniedOrIoFailureThroughReaderSeam_IsUnavailableWhileFactsSurvive(bool unauthorized)
+    {
+        WriteRawJobJson(ProjectAlpha, Job1, new JsonObject
+        {
+            ["summary"] = "Denied routing read",
+            ["id"] = Job1,
+            ["projectId"] = ProjectAlpha,
+            ["status"] = "reviewing",
+            ["risk"] = "medium",
+            ["reportedTimeMs"] = 90_000,
+            ["currentTaskId"] = "T1",
+            ["currentRound_T1"] = 2,
+            ["reviewReturns_T1"] = 1,
+            ["gateReturns_T1"] = 0
+        });
+        var dir = JobDir(ProjectAlpha, Job1);
+        WriteJsonFile(Path.Combine(dir, "routing.json"),
+            BuildRoutingSnapshot(Job1, "medium", touchesInterface: true, touchesSecurity: false));
+        WriteJsonFile(Path.Combine(dir, "pull-request.json"), new JsonObject
+        {
+            ["jobId"] = Job1,
+            ["number"] = 77
+        });
+        WriteJsonFile(Path.Combine(dir, "spec.json"), new JsonObject
+        {
+            ["tasks"] = new JsonArray { new JsonObject { ["id"] = "T1", ["title"] = "Task 1" } }
+        });
+
+        var routingPath = RealRoot(Path.GetFullPath(Path.Combine(dir, "routing.json")));
+        var seamCalls = 0;
+        var view = PipelineViews.ReadProjectView(
+            Attempts(), ProjectAlpha, settings: null,
+            readText: path =>
+            {
+                if (string.Equals(Path.GetFullPath(path), routingPath,
+                        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                {
+                    seamCalls++;
+                    throw unauthorized
+                        ? new UnauthorizedAccessException("Simulated denied read")
+                        : new IOException("Simulated I/O failure");
+                }
+                return File.ReadAllText(path);
+            });
+
+        Assert.Equal(1, seamCalls);
+        var row = Assert.Single(view.Jobs);
+        Assert.Equal(RecordedRouteStatus.Unavailable, row.RecordedRoute!.Status);
+        Assert.All(row.RecordedRoute.Lanes, l => Assert.Equal(RecordedLaneState.Unknown, l.State));
+        Assert.Equal(FactoryRouteStatus.Rejected, row.FactoryFacts!.Route.Status);
+        Assert.Equal("reviewing", row.FactoryFacts.Status);
+        Assert.Equal("medium", row.FactoryFacts.Risk);
+        Assert.Equal(90_000L, row.FactoryFacts.ReportedTimeMs);
+        Assert.Equal(77, row.FactoryFacts.PullRequestNumber);
+        Assert.Equal(1, row.FactoryFacts.TaskIndex);
+        Assert.Equal(1, row.FactoryFacts.TaskCount);
+        Assert.Equal(2, row.FactoryFacts.CurrentRound);
+        Assert.Equal(1, row.FactoryFacts.ReviewReturns);
+        Assert.Equal(0, row.FactoryFacts.GateReturns);
+    }
+
+    [Fact]
+    public void RecordedRoute_InvalidRisksFlagsModelsLimitsAndMismatchedIds_ProduceTruthfulUnavailableStates()
+    {
+        void AddCase(string jobId, Action<JsonObject> mutate)
+        {
+            WriteJob(ProjectAlpha, jobId, "reviewing", risk: "low");
+            var snap = BuildRoutingSnapshot(jobId, "low", touchesInterface: true, touchesSecurity: false, projectId: ProjectAlpha);
+            mutate(snap);
+            WriteJsonFile(Path.Combine(JobDir(ProjectAlpha, jobId), "routing.json"), snap);
+        }
+
+        AddCase("bad-risk-word", s => s["risk"] = "critical");
+        AddCase("bad-risk-empty", s => s["risk"] = "");
+        AddCase("bad-risk-num", s => s["risk"] = 1);
+        AddCase("bad-risk-missing", s => s.Remove("risk"));
+        AddCase("bad-flag-str-false", s => s["touchesInterface"] = "false");
+        AddCase("bad-flag-str-true", s => s["touchesSecurity"] = "true");
+        AddCase("bad-flag-num", s => s["touchesInterface"] = 1);
+        AddCase("bad-flag-null", s => s["touchesSecurity"] = null);
+        AddCase("missing-builder", s => s["chosen"]!.AsObject().Remove("builder"));
+        AddCase("missing-code", s => s["chosen"]!.AsObject().Remove("reviewer-code"));
+        AddCase("bad-builder-model", s => s["chosen"]!.AsObject()["builder"]!.AsObject()["modelId"] = "   ");
+        AddCase("bad-code-provider", s => s["chosen"]!.AsObject()["reviewer-code"]!.AsObject()["providerId"] = 123);
+        AddCase("bad-chosen-array", s => s["chosen"] = new JsonArray());
+        AddCase("bad-skipped-string", s => s["skippedLanes"] = "reviewer-security");
+        AddCase("mismatch-jobid", s => s["jobId"] = "other-job");
+        AddCase("mismatch-id", s => s["id"] = "other-job");
+        AddCase("mismatch-projectid", s => s["projectId"] = ProjectBeta);
+        AddCase("bad-limits", s =>
+        {
+            s["maxReviewRounds"] = 0;
+            s["maxGateReturns"] = "2";
+        });
+        AddCase("bad-limits-float", s =>
+        {
+            s["maxReviewRounds"] = 2.5;
+            s["maxGateReturns"] = true;
+        });
+
+        var map = PipelineViews.ReadProjectView(Attempts(), ProjectAlpha).Jobs.ToDictionary(j => j.JobId);
+
+        foreach (var id in new[]
+                 {
+                     "bad-risk-word", "bad-risk-empty", "bad-risk-num", "bad-risk-missing",
+                     "bad-flag-str-false", "bad-flag-str-true", "bad-flag-num", "bad-flag-null",
+                     "missing-builder", "missing-code", "bad-builder-model", "bad-code-provider",
+                     "bad-chosen-array", "bad-skipped-string",
+                     "mismatch-jobid", "mismatch-id", "mismatch-projectid"
+                 })
+        {
+            Assert.Equal(RecordedRouteStatus.Unavailable, map[id].RecordedRoute!.Status);
+            Assert.Equal(FactoryRouteStatus.Rejected, map[id].FactoryFacts!.Route.Status);
+        }
+
+        // Independent valid lanes stay Chosen while only bad/missing lanes become Unknown
+        Assert.Equal(RecordedLaneState.Unknown, map["missing-builder"].RecordedRoute!.Lanes[0].State);
+        Assert.Equal(RecordedLaneState.Chosen, map["missing-builder"].RecordedRoute!.Lanes[1].State);
+        Assert.Equal(RecordedLaneState.Chosen, map["missing-code"].RecordedRoute!.Lanes[0].State);
+        Assert.Equal(RecordedLaneState.Unknown, map["missing-code"].RecordedRoute!.Lanes[1].State);
+        Assert.Equal(RecordedLaneState.Unknown, map["bad-builder-model"].RecordedRoute!.Lanes[0].State);
+        Assert.Equal(RecordedLaneState.Unknown, map["bad-code-provider"].RecordedRoute!.Lanes[1].State);
+
+        // Mismatched identities reject the entire snapshot (never borrow a foreign roster)
+        foreach (var id in new[] { "mismatch-jobid", "mismatch-id", "mismatch-projectid" })
+        {
+            Assert.All(map[id].RecordedRoute!.Lanes, l => Assert.Equal(RecordedLaneState.Unknown, l.State));
+        }
+
+        // Invalid limits become null without fabricating defaults or rejecting coherent lanes
+        foreach (var id in new[] { "bad-limits", "bad-limits-float" })
+        {
+            var route = map[id].RecordedRoute!;
+            Assert.Equal(RecordedRouteStatus.Ready, route.Status);
+            Assert.Null(route.MaxReviewRounds);
+            Assert.Null(route.MaxGateReturns);
+        }
+    }
+
+    [Fact]
+    public void RecordedRoute_ChosenSkippedConflicts_MarkConflictingLanesUnknown()
+    {
+        void AddConflict(string jobId, bool touchesInterface, bool touchesSecurity, Action<JsonObject> mutate)
+        {
+            WriteJob(ProjectAlpha, jobId, "reviewing", risk: "medium");
+            var snap = BuildRoutingSnapshot(jobId, "medium", touchesInterface, touchesSecurity);
+            mutate(snap);
+            WriteJsonFile(Path.Combine(JobDir(ProjectAlpha, jobId), "routing.json"), snap);
+        }
+
+        AddConflict("if-true-skip", true, false, s =>
+        {
+            s["chosen"]!.AsObject().Remove("reviewer-interface");
+            s["skippedLanes"]!.AsArray().Add("reviewer-interface");
+        });
+        AddConflict("if-true-both", true, false, s =>
+            s["skippedLanes"]!.AsArray().Add("reviewer-interface"));
+        AddConflict("if-false-chosen", false, false, s =>
+        {
+            s["skippedLanes"] = new JsonArray { "reviewer-security" };
+            s["chosen"]!.AsObject()["reviewer-interface"] = new JsonObject
+            {
+                ["providerId"] = "p", ["modelId"] = "m"
+            };
+        });
+        AddConflict("sec-true-both", false, true, s =>
+            s["skippedLanes"]!.AsArray().Add("reviewer-security"));
+        AddConflict("builder-skipped", false, false, s =>
+            s["skippedLanes"]!.AsArray().Add("builder"));
+        AddConflict("code-skipped", false, false, s =>
+            s["skippedLanes"]!.AsArray().Add("reviewer-code"));
+
+        var map = PipelineViews.ReadProjectView(Attempts(), ProjectAlpha).Jobs.ToDictionary(j => j.JobId);
+
+        Assert.Equal(RecordedLaneState.Unknown, map["if-true-skip"].RecordedRoute!.Lanes[2].State);
+        Assert.Equal(RecordedLaneState.Unknown, map["if-true-both"].RecordedRoute!.Lanes[2].State);
+        Assert.Equal(RecordedLaneState.Unknown, map["if-false-chosen"].RecordedRoute!.Lanes[2].State);
+        Assert.Equal(RecordedLaneState.Unknown, map["sec-true-both"].RecordedRoute!.Lanes[3].State);
+        Assert.Equal(RecordedLaneState.Unknown, map["builder-skipped"].RecordedRoute!.Lanes[0].State);
+        Assert.Equal(RecordedLaneState.Unknown, map["code-skipped"].RecordedRoute!.Lanes[1].State);
+
+        foreach (var pair in map)
+        {
+            Assert.Equal(RecordedRouteStatus.Unavailable, pair.Value.RecordedRoute!.Status);
+        }
+    }
+
+    [Fact]
+    public void RecordedRoute_LaneCollections_AreDetachedAndReadOnly()
+    {
+        WriteJob(ProjectAlpha, "job-ready", "reviewing", risk: "low");
+        WriteJsonFile(Path.Combine(JobDir(ProjectAlpha, "job-ready"), "routing.json"),
+            BuildRoutingSnapshot("job-ready", "low", touchesInterface: true, touchesSecurity: false));
+        WriteJob(ProjectAlpha, "job-pre", "queued");
+        WriteJob(ProjectAlpha, "job-unavail", "building");
+
+        var first = PipelineViews.ReadProjectView(Attempts(), ProjectAlpha).Jobs.ToDictionary(j => j.JobId);
+        var second = PipelineViews.ReadProjectView(Attempts(), ProjectAlpha).Jobs.ToDictionary(j => j.JobId);
+
+        foreach (var id in new[] { "job-ready", "job-pre", "job-unavail" })
+        {
+            var lanes1 = first[id].RecordedRoute!.Lanes;
+            var lanes2 = second[id].RecordedRoute!.Lanes;
+            Assert.NotSame(lanes1, lanes2);
+
+            var asList = Assert.IsAssignableFrom<IList<RecordedLaneView>>(lanes1);
+            Assert.True(asList.IsReadOnly);
+            Assert.Throws<NotSupportedException>(() =>
+                asList.Add(new RecordedLaneView("x", "X", RecordedLaneState.Unknown, "", "")));
+            Assert.Throws<NotSupportedException>(() => asList.Clear());
+            if (asList.Count > 0)
+            {
+                Assert.Throws<NotSupportedException>(() =>
+                    asList[0] = new RecordedLaneView("x", "X", RecordedLaneState.Unknown, "", ""));
+            }
+        }
+    }
+
+    [Fact]
+    public void Containment_CollidingJobIdsInSeparateProjects_StayCompletelyIsolated()
+    {
+        const string sharedId = "job-shared";
+
+        WriteRawJobJson(ProjectAlpha, sharedId, new JsonObject
+        {
+            ["summary"] = "Alpha shared",
+            ["id"] = sharedId,
+            ["projectId"] = ProjectAlpha,
+            ["status"] = "reviewing",
+            ["risk"] = "low",
+            ["reportedTimeMs"] = 10_000,
+            ["currentTaskId"] = "T1",
+            ["currentRound_T1"] = 1
+        });
+        WriteJsonFile(Path.Combine(JobDir(ProjectAlpha, sharedId), "routing.json"),
+            BuildRoutingSnapshot(sharedId, "low", false, false, ProjectAlpha,
+                maxReviewRounds: 2, maxGateReturns: 2,
+                builderProvider: "prov-alpha", builderModel: "model-alpha"));
+        WriteJsonFile(Path.Combine(JobDir(ProjectAlpha, sharedId), "pull-request.json"),
+            new JsonObject { ["jobId"] = sharedId, ["number"] = 101 });
+        WriteJsonFile(Path.Combine(JobDir(ProjectAlpha, sharedId), "spec.json"),
+            new JsonObject
+            {
+                ["tasks"] = new JsonArray
+                {
+                    new JsonObject { ["id"] = "T1" },
+                    new JsonObject { ["id"] = "T2" }
+                }
+            });
+        WriteJsonFile(PipelineRun.ScheduleFile(Attempts(), ProjectAlpha), new JsonObject
+        {
+            ["projectId"] = ProjectAlpha,
+            ["maxConcurrentJobs"] = 2
+        });
+
+        WriteRawJobJson(ProjectBeta, sharedId, new JsonObject
+        {
+            ["summary"] = "Beta shared",
+            ["id"] = sharedId,
+            ["projectId"] = ProjectBeta,
+            ["status"] = "building",
+            ["risk"] = "high",
+            ["reportedTimeMs"] = 50_000,
+            ["currentTaskId"] = "T1",
+            ["currentRound_T1"] = 3
+        });
+        WriteJsonFile(Path.Combine(JobDir(ProjectBeta, sharedId), "routing.json"),
+            BuildRoutingSnapshot(sharedId, "high", true, true, ProjectBeta,
+                maxReviewRounds: 5, maxGateReturns: 4,
+                builderProvider: "prov-beta", builderModel: "model-beta"));
+        WriteJsonFile(Path.Combine(JobDir(ProjectBeta, sharedId), "pull-request.json"),
+            new JsonObject { ["jobId"] = sharedId, ["number"] = 202 });
+        WriteJsonFile(Path.Combine(JobDir(ProjectBeta, sharedId), "spec.json"),
+            new JsonObject
+            {
+                ["tasks"] = new JsonArray
+                {
+                    new JsonObject { ["id"] = "T1" },
+                    new JsonObject { ["id"] = "T2" },
+                    new JsonObject { ["id"] = "T3" },
+                    new JsonObject { ["id"] = "T4" }
+                }
+            });
+        WriteJsonFile(PipelineRun.ScheduleFile(Attempts(), ProjectBeta), new JsonObject
+        {
+            ["projectId"] = ProjectBeta,
+            ["maxConcurrentJobs"] = 7
+        });
+
+        // Cross-project file planted under alpha must be ignored
+        WriteRawJobJson(ProjectAlpha, "job-mismatched-proj", new JsonObject
+        {
+            ["summary"] = "Should not appear in alpha",
+            ["id"] = "job-mismatched-proj",
+            ["projectId"] = ProjectBeta,
+            ["status"] = "building"
+        });
+
+        var alpha = PipelineViews.ReadProjectView(Attempts(), ProjectAlpha);
+        var beta = PipelineViews.ReadProjectView(Attempts(), ProjectBeta);
+
+        Assert.Equal(2, alpha.RecordedMaxConcurrentJobs);
+        var alphaRow = Assert.Single(alpha.Jobs);
+        Assert.Equal("model-alpha", alphaRow.RecordedRoute!.Lanes[0].ModelId);
+        Assert.Equal(RecordedLaneState.Skipped, alphaRow.RecordedRoute.Lanes[2].State);
+        Assert.Equal(101, alphaRow.FactoryFacts!.PullRequestNumber);
+        Assert.Equal(2, alphaRow.FactoryFacts.TaskCount);
+        Assert.Equal(1, alphaRow.FactoryFacts.CurrentRound);
+
+        Assert.Equal(7, beta.RecordedMaxConcurrentJobs);
+        var betaRow = Assert.Single(beta.Jobs);
+        Assert.Equal("model-beta", betaRow.RecordedRoute!.Lanes[0].ModelId);
+        Assert.Equal(RecordedLaneState.Chosen, betaRow.RecordedRoute.Lanes[2].State);
+        Assert.Equal(202, betaRow.FactoryFacts!.PullRequestNumber);
+        Assert.Equal(4, betaRow.FactoryFacts.TaskCount);
+        Assert.Equal(3, betaRow.FactoryFacts.CurrentRound);
+    }
+
+    [Fact]
+    public void Containment_SiblingPrefixEscapes_AreRejectedForPathsAndLinks()
+    {
+        WriteJob(ProjectAlpha, Job1, "reviewing", risk: "low");
+        WriteJsonFile(Path.Combine(JobDir(ProjectAlpha, Job1), "routing.json"),
+            BuildRoutingSnapshot(Job1, "low", false, false, builderModel: "safe-model"));
+
+        var siblingAttempts = Path.Combine(root, "attempts-evil");
+        var siblingProj = Path.Combine(Attempts(), "pipeline", ProjectAlpha + "-evil");
+        var siblingJob = JobDir(ProjectAlpha, Job1 + "-evil");
+        WriteJsonFile(Path.Combine(siblingAttempts, "pipeline", ProjectAlpha, "jobs", Job1, "job.json"),
+            new JsonObject { ["id"] = Job1, ["projectId"] = ProjectAlpha, ["status"] = "building" });
+        WriteJsonFile(Path.Combine(siblingProj, "jobs", Job1, "job.json"),
+            new JsonObject { ["id"] = Job1, ["projectId"] = ProjectAlpha, ["status"] = "building" });
+        var siblingRouting = Path.Combine(siblingJob, "routing.json");
+        WriteJsonFile(siblingRouting,
+            BuildRoutingSnapshot(Job1, "high", true, true, builderModel: "sibling-escape-model"));
+
+        Assert.False(PipelineViews.IsPathInside(Attempts(), siblingAttempts));
+        Assert.False(PipelineViews.IsPathInside(Path.Combine(Attempts(), "pipeline", ProjectAlpha), siblingProj));
+        Assert.False(PipelineViews.IsPathInside(JobDir(ProjectAlpha, Job1), siblingJob));
+
+        var escapeJobDir = JobDir(ProjectAlpha, "job-sibling-link");
+        Directory.CreateDirectory(escapeJobDir);
+        WriteRawJobJson(ProjectAlpha, "job-sibling-link", new JsonObject
+        {
+            ["summary"] = "Sibling escape attempt",
+            ["id"] = "job-sibling-link",
+            ["projectId"] = ProjectAlpha,
+            ["status"] = "reviewing",
+            ["risk"] = "low"
+        });
+
+        if (!TryCreateLinkForTest(Path.Combine(escapeJobDir, "routing.json"), siblingRouting, isDirectory: false) ||
+            !TryCreateLinkForTest(JobDir(ProjectAlpha, "job-prefix-dir-link"), siblingProj, isDirectory: true))
+        {
+            return;
+        }
+
+        var map = PipelineViews.ReadProjectView(Attempts(), ProjectAlpha).Jobs.ToDictionary(j => j.JobId);
+        Assert.DoesNotContain("job-prefix-dir-link", map.Keys);
+        Assert.Equal("safe-model", map[Job1].RecordedRoute!.Lanes[0].ModelId);
+        Assert.Equal(RecordedRouteStatus.Unavailable, map["job-sibling-link"].RecordedRoute!.Status);
+        Assert.DoesNotContain(map["job-sibling-link"].RecordedRoute!.Lanes, l => l.ModelId == "sibling-escape-model");
+    }
+
+    [Fact]
+    public void Containment_ReadContainedJson_RejectsTraversalAndReportsDistinctStatuses()
+    {
+        var container = Path.Combine(root, "contained-unit");
+        var outside = Path.Combine(root, "outside-unit");
+        Directory.CreateDirectory(container);
+        Directory.CreateDirectory(outside);
+
+        WriteJsonFile(Path.Combine(container, "valid.json"), new JsonObject { ["sentinel"] = "contained-ok" });
+        File.WriteAllText(Path.Combine(container, "null.json"), "null");
+        File.WriteAllText(Path.Combine(container, "array.json"), "[]");
+        File.WriteAllText(Path.Combine(container, "bad.json"), "{nope");
+        WriteJsonFile(Path.Combine(outside, "secret.json"), new JsonObject { ["sentinel"] = "EXTERNAL_NO" });
+
+        Assert.Equal(PipelineViews.ContainedReadStatus.Rejected,
+            PipelineViews.ReadContainedJson(container, ["..", "outside-unit", "secret.json"]).Status);
+        Assert.Equal(PipelineViews.ContainedReadStatus.Rejected,
+            PipelineViews.ReadContainedJson(container, ["sub/valid.json"]).Status);
+        Assert.Equal(PipelineViews.ContainedReadStatus.Missing,
+            PipelineViews.ReadContainedJson(container, ["absent.json"]).Status);
+        var nullRead = PipelineViews.ReadContainedJson(container, ["null.json"]);
+        Assert.Equal(PipelineViews.ContainedReadStatus.Success, nullRead.Status);
+        Assert.Null(nullRead.Value);
+        Assert.Equal(PipelineViews.ContainedReadStatus.Malformed,
+            PipelineViews.ReadContainedJson(container, ["array.json"]).Status);
+        Assert.Equal(PipelineViews.ContainedReadStatus.Malformed,
+            PipelineViews.ReadContainedJson(container, ["bad.json"]).Status);
+        Assert.Equal(PipelineViews.ContainedReadStatus.Unreadable,
+            PipelineViews.ReadContainedJson(container, ["valid.json"],
+                _ => throw new UnauthorizedAccessException("denied")).Status);
+
+        var okSub = Path.Combine(container, "real-sub");
+        WriteJsonFile(Path.Combine(okSub, "routing.json"), new JsonObject { ["sentinel"] = "contained-dir-link" });
+        if (!TryCreateLinkForTest(Path.Combine(container, "good-link-sub"), okSub, isDirectory: true) ||
+            !TryCreateLinkForTest(Path.Combine(container, "bad-link-sub"), outside, isDirectory: true) ||
+            !TryCreateLinkForTest(Path.Combine(container, "bad-file.json"), Path.Combine(outside, "secret.json"), isDirectory: false))
+        {
+            return;
+        }
+
+        var goodLink = PipelineViews.ReadContainedJson(container, ["good-link-sub", "routing.json"]);
+        Assert.Equal(PipelineViews.ContainedReadStatus.Success, goodLink.Status);
+        Assert.Equal("contained-dir-link", goodLink.Value!["sentinel"]!.GetValue<string>());
+
+        Assert.Equal(PipelineViews.ContainedReadStatus.Rejected,
+            PipelineViews.ReadContainedJson(container, ["bad-link-sub", "secret.json"]).Status);
+        Assert.Equal(PipelineViews.ContainedReadStatus.Rejected,
+            PipelineViews.ReadContainedJson(container, ["bad-file.json"]).Status);
+    }
+
+    [Fact]
+    public void Containment_MetadataLinks_AllowsContainedSentinels_AndRejectsExternalSentinels()
+    {
+        var external = Path.Combine(root, "external-sentinels");
+        WriteJsonFile(Path.Combine(external, "schedule.json"),
+            new JsonObject { ["projectId"] = ProjectAlpha, ["maxConcurrentJobs"] = 99 });
+        WriteJsonFile(Path.Combine(external, "routing.json"),
+            BuildRoutingSnapshot("job-ext-route", "high", true, true, builderModel: "EXTERNAL_ROUTE_SENTINEL"));
+        WriteJsonFile(Path.Combine(external, "pull-request.json"),
+            new JsonObject { ["number"] = 999 });
+        WriteJsonFile(Path.Combine(external, "merge.json"),
+            new JsonObject { ["pullRequestNumber"] = 888 });
+        WriteJsonFile(Path.Combine(external, "spec-final.json"),
+            MakeSpec(7));
+        WriteJsonFile(Path.Combine(external, "revs-ext", "1", "spec.json"),
+            MakeSpec(8));
+        WriteJsonFile(Path.Combine(external, "rev1-ext", "spec.json"),
+            MakeSpec(6));
+        WriteJsonFile(Path.Combine(external, "rev2-ext", "spec.json"),
+            MakeSpec(11));
+        WriteJsonFile(Path.Combine(external, "spec-fallback.json"),
+            MakeSpec(4));
+
+        // Project-level allowed contained schedule link
+        var projectDir = Path.Combine(Attempts(), "pipeline", ProjectAlpha);
+        var localSchedule = Path.Combine(projectDir, "local-schedules", "real-schedule.json");
+        WriteJsonFile(localSchedule, new JsonObject { ["projectId"] = ProjectAlpha, ["maxConcurrentJobs"] = 9 });
+        if (!TryCreateLinkForTest(Path.Combine(projectDir, "schedule.json"), localSchedule, isDirectory: false))
+            return;
+
+        // Allowed contained job with links for routing, PR, merge, and intermediate/final spec.json
+        const string allowedJob = "job-allowed-links";
+        var allowedDir = JobDir(ProjectAlpha, allowedJob);
+        WriteRawJobJson(ProjectAlpha, allowedJob, new JsonObject
+        {
+            ["summary"] = "Allowed contained links",
+            ["id"] = allowedJob,
+            ["projectId"] = ProjectAlpha,
+            ["status"] = "reviewing",
+            ["risk"] = "low"
+        });
+        var localRoute = Path.Combine(allowedDir, "local-r", "real-routing.json");
+        var localPr = Path.Combine(allowedDir, "local-p", "real-pr.json");
+        var localMerge = Path.Combine(allowedDir, "local-m", "real-merge.json");
+        var localRevDir = Path.Combine(allowedDir, "local-revs");
+        var localSpec = Path.Combine(allowedDir, "local-s", "real-spec.json");
+        WriteJsonFile(localRoute, BuildRoutingSnapshot(allowedJob, "low", false, false, builderModel: "contained-route-sentinel"));
+        WriteJsonFile(localPr, new JsonObject { ["jobId"] = allowedJob, ["number"] = 321 });
+        WriteJsonFile(localMerge, new JsonObject { ["jobId"] = allowedJob, ["pullRequestNumber"] = 654 });
+        Directory.CreateDirectory(Path.Combine(localRevDir, "1"));
+        WriteJsonFile(localSpec, MakeSpec(5));
+
+        Assert.True(TryCreateLinkForTest(Path.Combine(allowedDir, "routing.json"), localRoute, isDirectory: false));
+        Assert.True(TryCreateLinkForTest(Path.Combine(allowedDir, "pull-request.json"), localPr, isDirectory: false));
+        Assert.True(TryCreateLinkForTest(Path.Combine(allowedDir, "revisions"), localRevDir, isDirectory: true));
+        Assert.True(TryCreateLinkForTest(Path.Combine(localRevDir, "1", "spec.json"), localSpec, isDirectory: false));
+
+        const string allowedMergeJob = "job-allowed-merge-link";
+        var allowedMergeDir = JobDir(ProjectAlpha, allowedMergeJob);
+        WriteJob(ProjectAlpha, allowedMergeJob, "merged");
+        var localMerge2 = Path.Combine(allowedMergeDir, "local-m", "real-merge.json");
+        WriteJsonFile(localMerge2, new JsonObject { ["jobId"] = allowedMergeJob, ["pullRequestNumber"] = 654 });
+        Assert.True(TryCreateLinkForTest(Path.Combine(allowedMergeDir, "merge.json"), localMerge2, isDirectory: false));
+
+        // Rejected external links for routing, PR, merge, and intermediate/final task metadata
+        WriteJob(ProjectAlpha, "job-ext-route", "reviewing");
+        Assert.True(TryCreateLinkForTest(Path.Combine(JobDir(ProjectAlpha, "job-ext-route"), "routing.json"),
+            Path.Combine(external, "routing.json"), isDirectory: false));
+
+        WriteJob(ProjectAlpha, "job-ext-pr", "pull-request");
+        Assert.True(TryCreateLinkForTest(Path.Combine(JobDir(ProjectAlpha, "job-ext-pr"), "pull-request.json"),
+            Path.Combine(external, "pull-request.json"), isDirectory: false));
+
+        WriteJob(ProjectAlpha, "job-ext-merge", "merged");
+        Assert.True(TryCreateLinkForTest(Path.Combine(JobDir(ProjectAlpha, "job-ext-merge"), "merge.json"),
+            Path.Combine(external, "merge.json"), isDirectory: false));
+
+        WriteJob(ProjectAlpha, "job-ext-spec-final", "building");
+        Directory.CreateDirectory(Path.Combine(JobDir(ProjectAlpha, "job-ext-spec-final"), "revisions", "1"));
+        Assert.True(TryCreateLinkForTest(
+            Path.Combine(JobDir(ProjectAlpha, "job-ext-spec-final"), "revisions", "1", "spec.json"),
+            Path.Combine(external, "spec-final.json"), isDirectory: false));
+
+        WriteJob(ProjectAlpha, "job-ext-revs-dir", "building");
+        Assert.True(TryCreateLinkForTest(
+            Path.Combine(JobDir(ProjectAlpha, "job-ext-revs-dir"), "revisions"),
+            Path.Combine(external, "revs-ext"), isDirectory: true));
+
+        WriteJob(ProjectAlpha, "job-ext-rev1-dir", "building");
+        Directory.CreateDirectory(Path.Combine(JobDir(ProjectAlpha, "job-ext-rev1-dir"), "revisions"));
+        Assert.True(TryCreateLinkForTest(
+            Path.Combine(JobDir(ProjectAlpha, "job-ext-rev1-dir"), "revisions", "1"),
+            Path.Combine(external, "rev1-ext"), isDirectory: true));
+
+        WriteRawJobJson(ProjectAlpha, "job-ext-rev2-dir", new JsonObject
+        {
+            ["summary"] = "External rev 2",
+            ["id"] = "job-ext-rev2-dir",
+            ["projectId"] = ProjectAlpha,
+            ["status"] = "building",
+            ["specRevision"] = 2
+        });
+        Directory.CreateDirectory(Path.Combine(JobDir(ProjectAlpha, "job-ext-rev2-dir"), "revisions"));
+        Assert.True(TryCreateLinkForTest(
+            Path.Combine(JobDir(ProjectAlpha, "job-ext-rev2-dir"), "revisions", "2"),
+            Path.Combine(external, "rev2-ext"), isDirectory: true));
+
+        WriteJob(ProjectAlpha, "job-ext-spec-fallback", "building");
+        Assert.True(TryCreateLinkForTest(
+            Path.Combine(JobDir(ProjectAlpha, "job-ext-spec-fallback"), "spec.json"),
+            Path.Combine(external, "spec-fallback.json"), isDirectory: false));
+
+        var view = PipelineViews.ReadProjectView(Attempts(), ProjectAlpha);
+        Assert.Equal(9, view.RecordedMaxConcurrentJobs);
+        var map = view.Jobs.ToDictionary(j => j.JobId);
+
+        Assert.Equal("contained-route-sentinel", map[allowedJob].RecordedRoute!.Lanes[0].ModelId);
+        Assert.Equal(321, map[allowedJob].FactoryFacts!.PullRequestNumber);
+        Assert.Equal(5, map[allowedJob].FactoryFacts!.TaskCount);
+        Assert.Equal(654, map[allowedMergeJob].FactoryFacts!.PullRequestNumber);
+
+        Assert.Equal(RecordedRouteStatus.Unavailable, map["job-ext-route"].RecordedRoute!.Status);
+        Assert.DoesNotContain(map["job-ext-route"].RecordedRoute!.Lanes, l => l.ModelId == "EXTERNAL_ROUTE_SENTINEL");
+        Assert.Null(map["job-ext-pr"].FactoryFacts!.PullRequestNumber);
+        Assert.Null(map["job-ext-merge"].FactoryFacts!.PullRequestNumber);
+        Assert.Null(map["job-ext-spec-final"].FactoryFacts!.TaskCount);
+        Assert.Null(map["job-ext-revs-dir"].FactoryFacts!.TaskCount);
+        Assert.Null(map["job-ext-rev1-dir"].FactoryFacts!.TaskCount);
+        Assert.Null(map["job-ext-rev2-dir"].FactoryFacts!.TaskCount);
+        Assert.Null(map["job-ext-spec-fallback"].FactoryFacts!.TaskCount);
+
+        // Now replace schedule.json with an external link and verify 99 is rejected
+        File.Delete(Path.Combine(projectDir, "schedule.json"));
+        Assert.True(TryCreateLinkForTest(Path.Combine(projectDir, "schedule.json"),
+            Path.Combine(external, "schedule.json"), isDirectory: false));
+        Assert.Null(PipelineViews.ReadProjectView(Attempts(), ProjectAlpha).RecordedMaxConcurrentJobs);
+    }
+
+    static JsonObject MakeSpec(int count)
+    {
+        var tasks = new JsonArray();
+        for (var i = 1; i <= count; i++)
+            tasks.Add(new JsonObject { ["id"] = $"T{i}" });
+        return new JsonObject { ["tasks"] = tasks };
+    }
+
+    static bool TryCreateLinkForTest(string linkPath, string targetPath, bool isDirectory)
+    {
+        var created = isDirectory
+            ? TryCreateDirectoryLink(linkPath, targetPath)
+            : TryCreateFileLink(linkPath, targetPath);
+        if (!created && !OperatingSystem.IsWindows())
+        {
+            Assert.Fail($"Expected symbolic link creation to succeed on non-Windows host: {linkPath} -> {targetPath}");
+        }
+        return created;
+    }
+
+    [Fact]
+    public void Containment_ExternalIntermediateProjectAndJobsDirLinks_RejectScheduleAndJobs()
+    {
+        var extProj = Path.Combine(root, "ext-proj");
+        WriteJsonFile(Path.Combine(extProj, "schedule.json"),
+            new JsonObject { ["projectId"] = ProjectAlpha, ["maxConcurrentJobs"] = 77 });
+        WriteJsonFile(Path.Combine(extProj, "jobs", Job1, "job.json"),
+            new JsonObject { ["id"] = Job1, ["projectId"] = ProjectAlpha, ["status"] = "building" });
+
+        var pipelineDir = Path.Combine(Attempts(), "pipeline");
+        Directory.CreateDirectory(pipelineDir);
+        if (!TryCreateLinkForTest(Path.Combine(pipelineDir, ProjectAlpha), extProj, isDirectory: true))
+            return;
+
+        var escapedProjView = PipelineViews.ReadProjectView(Attempts(), ProjectAlpha);
+        Assert.Null(escapedProjView.RecordedMaxConcurrentJobs);
+        Assert.Empty(escapedProjView.Jobs);
+
+        // External jobs dir symlink under a valid project dir
+        var extJobs = Path.Combine(root, "ext-jobs");
+        WriteJsonFile(Path.Combine(extJobs, "job-ext", "job.json"),
+            new JsonObject { ["id"] = "job-ext", ["projectId"] = ProjectBeta, ["status"] = "building" });
+        var betaDir = Path.Combine(pipelineDir, ProjectBeta);
+        WriteJsonFile(Path.Combine(betaDir, "schedule.json"),
+            new JsonObject { ["projectId"] = ProjectBeta, ["maxConcurrentJobs"] = 3 });
+        if (!TryCreateLinkForTest(Path.Combine(betaDir, "jobs"), extJobs, isDirectory: true))
+            return;
+
+        var escapedJobsView = PipelineViews.ReadProjectView(Attempts(), ProjectBeta);
+        Assert.Equal(3, escapedJobsView.RecordedMaxConcurrentJobs);
+        Assert.Empty(escapedJobsView.Jobs);
+    }
+
+    static string[] SnapshotInventory(string baseDir)
+    {
+        return Directory.EnumerateFiles(baseDir, "*", SearchOption.AllDirectories)
+            .OrderBy(p => Path.GetRelativePath(baseDir, p), StringComparer.Ordinal)
+            .Select(path =>
+            {
+                var rel = Path.GetRelativePath(baseDir, path);
+                var bytes = File.ReadAllBytes(path);
+                var hash = Convert.ToHexString(SHA256.HashData(bytes));
+                return $"{rel}|{bytes.Length}|{hash}";
+            })
+            .ToArray();
+    }
+
+    [Fact]
+    public void ReadOnly_PreservesFileInventoryAndHashes_AcrossOrdinaryRepeatedMalformedAndUnavailableReads()
+    {
+        // Schedule with unknown raw fields
+        WriteJsonFile(PipelineRun.ScheduleFile(Attempts(), ProjectAlpha), new JsonObject
+        {
+            ["summary"] = "Schedule",
+            ["schema"] = 1,
+            ["projectId"] = ProjectAlpha,
+            ["maxConcurrentJobs"] = 4,
+            ["unknownScheduleField"] = new JsonObject { ["preserve"] = true, ["items"] = new JsonArray(1, 2, 3) },
+            ["waiting"] = new JsonArray
+            {
+                new JsonObject { ["jobId"] = "job-valid", ["reason"] = PipelineRun.ReasonCap, ["extra"] = "keep" }
+            }
+        });
+
+        // 1. Valid job with unknown raw fields across all metadata files
+        var validDir = JobDir(ProjectAlpha, "job-valid");
+        WriteRawJobJson(ProjectAlpha, "job-valid", new JsonObject
+        {
+            ["summary"] = "Valid read-only job",
+            ["id"] = "job-valid",
+            ["projectId"] = ProjectAlpha,
+            ["status"] = "reviewing",
+            ["risk"] = "medium",
+            ["reportedTimeMs"] = 42_000,
+            ["unknownJobField"] = "raw-bytes-unchanged"
+        });
+        var validRouting = BuildRoutingSnapshot("job-valid", "medium", true, false, ProjectAlpha);
+        validRouting["futureMetadata"] = new JsonObject { ["nested"] = "keep-me" };
+        validRouting["dropped"] = new JsonObject
+        {
+            ["builder"] = new JsonArray { new JsonObject { ["providerId"] = "p", ["modelId"] = "m", ["reason"] = "quota" } }
+        };
+        validRouting["rowsUsed"] = new JsonArray { new JsonObject { ["risk"] = "medium", ["lane"] = "builder" } };
+        WriteJsonFile(Path.Combine(validDir, "routing.json"), validRouting);
+        WriteJsonFile(Path.Combine(validDir, "intake.json"), new JsonObject { ["summary"] = "Intake", ["rawNote"] = "x" });
+        WriteJsonFile(Path.Combine(validDir, "pull-request.json"), new JsonObject { ["jobId"] = "job-valid", ["number"] = 51, ["rawPr"] = 1 });
+        WriteJsonFile(Path.Combine(validDir, "merge.json"), new JsonObject { ["jobId"] = "job-valid", ["pullRequestNumber"] = 51, ["rawMerge"] = true });
+        WriteJsonFile(Path.Combine(validDir, "revisions", "1", "spec.json"), new JsonObject
+        {
+            ["tasks"] = new JsonArray { new JsonObject { ["id"] = "T1", ["unknownTaskField"] = "untouched" } },
+            ["unknownSpecField"] = "untouched"
+        });
+
+        // 2. Malformed metadata job
+        WriteJob(ProjectAlpha, "job-malformed", "reviewing", risk: "low");
+        File.WriteAllText(Path.Combine(JobDir(ProjectAlpha, "job-malformed"), "routing.json"), "{broken-json");
+        File.WriteAllText(Path.Combine(JobDir(ProjectAlpha, "job-malformed"), "pull-request.json"), "[]");
+        File.WriteAllText(Path.Combine(JobDir(ProjectAlpha, "job-malformed"), "spec.json"), "\"not-an-object\"");
+
+        // 3. Unavailable post-routing job (missing routing.json)
+        WriteJob(ProjectAlpha, "job-missing-route", "building", risk: "high");
+
+        // 4. Conflicting routing job with unknown raw field
+        WriteJob(ProjectAlpha, "job-conflict-route", "reviewing", risk: "low");
+        var conflict = BuildRoutingSnapshot("job-conflict-route", "low", false, false, ProjectAlpha);
+        conflict["skippedLanes"]!.AsArray().Add("builder");
+        conflict["unknownConflictField"] = "must-stay-intact";
+        WriteJsonFile(Path.Combine(JobDir(ProjectAlpha, "job-conflict-route"), "routing.json"), conflict);
+
+        var before = SnapshotInventory(Attempts());
+        Assert.True(before.Length >= 10);
+
+        // Ordinary, repeated, settings-varied, and denied-seam reads
+        var v1 = PipelineViews.ReadProjectView(Attempts(), ProjectAlpha);
+        var v2 = PipelineViews.ReadProjectView(Attempts(), ProjectAlpha);
+        var v3 = PipelineViews.ReadProjectView(Attempts(), ProjectAlpha, new PipelineRun.PipelineRunSettings { MergeLowRisk = true });
+        var deniedTarget = RealRoot(Path.GetFullPath(Path.Combine(validDir, "routing.json")));
+        var vDenied = PipelineViews.ReadProjectView(
+            Attempts(), ProjectAlpha, settings: null,
+            readText: p => string.Equals(Path.GetFullPath(p), deniedTarget,
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)
+                ? throw new UnauthorizedAccessException("denied")
+                : File.ReadAllText(p));
+
+        Assert.Equal(4, v1.Jobs.Count);
+        Assert.Equal(4, v2.Jobs.Count);
+        Assert.Equal(4, v3.Jobs.Count);
+        Assert.Equal(4, vDenied.Jobs.Count);
+        Assert.Equal(RecordedRouteStatus.Unavailable,
+            vDenied.Jobs.Single(j => j.JobId == "job-valid").RecordedRoute!.Status);
+        Assert.Equal(RecordedRouteStatus.Ready,
+            v1.Jobs.Single(j => j.JobId == "job-valid").RecordedRoute!.Status);
+
+        var after = SnapshotInventory(Attempts());
+        Assert.Equal(before, after);
+    }
+
+    [Fact]
+    public void ReadOnly_EarlierProjectedResultsRemainUnchanged_AfterFixtureUpdates()
+    {
+        var dir = JobDir(ProjectAlpha, Job1);
+        var schedulePath = PipelineRun.ScheduleFile(Attempts(), ProjectAlpha);
+        WriteJsonFile(schedulePath, new JsonObject
+        {
+            ["projectId"] = ProjectAlpha,
+            ["maxConcurrentJobs"] = 2,
+            ["waiting"] = new JsonArray()
+        });
+        WriteRawJobJson(ProjectAlpha, Job1, new JsonObject
+        {
+            ["summary"] = "Initial summary",
+            ["id"] = Job1,
+            ["projectId"] = ProjectAlpha,
+            ["status"] = "building",
+            ["risk"] = "low",
+            ["reportedTimeMs"] = 10_000,
+            ["currentTaskId"] = "T1",
+            ["currentRound_T1"] = 1,
+            ["reviewReturns_T1"] = 0,
+            ["gateReturns_T1"] = 0
+        });
+        WriteJsonFile(Path.Combine(dir, "routing.json"),
+            BuildRoutingSnapshot(Job1, "low", false, false, ProjectAlpha,
+                maxReviewRounds: 2, maxGateReturns: 2,
+                builderProvider: "prov-1", builderModel: "model-1"));
+        WriteJsonFile(Path.Combine(dir, "pull-request.json"),
+            new JsonObject { ["jobId"] = Job1, ["number"] = 10 });
+        WriteJsonFile(Path.Combine(dir, "spec.json"), MakeSpec(2));
+
+        var earlierView = PipelineViews.ReadProjectView(Attempts(), ProjectAlpha);
+        var earlierRow = Assert.Single(earlierView.Jobs);
+        var earlierFacts = earlierRow.FactoryFacts!;
+        var earlierRoute = earlierRow.RecordedRoute!;
+        var earlierLanes = earlierRoute.Lanes.ToArray();
+
+        // Mutate every fixture file on disk
+        WriteJsonFile(schedulePath, new JsonObject
+        {
+            ["projectId"] = ProjectAlpha,
+            ["maxConcurrentJobs"] = 6,
+            ["waiting"] = new JsonArray()
+        });
+        WriteRawJobJson(ProjectAlpha, Job1, new JsonObject
+        {
+            ["summary"] = "Updated summary",
+            ["id"] = Job1,
+            ["projectId"] = ProjectAlpha,
+            ["status"] = "reviewing",
+            ["risk"] = "high",
+            ["reportedTimeMs"] = 75_000,
+            ["currentTaskId"] = "T2",
+            ["currentRound_T2"] = 4,
+            ["reviewReturns_T2"] = 3,
+            ["gateReturns_T2"] = 2
+        });
+        WriteJsonFile(Path.Combine(dir, "routing.json"),
+            BuildRoutingSnapshot(Job1, "high", true, true, ProjectAlpha,
+                maxReviewRounds: 5, maxGateReturns: 4,
+                builderProvider: "prov-2", builderModel: "model-2"));
+        WriteJsonFile(Path.Combine(dir, "pull-request.json"),
+            new JsonObject { ["jobId"] = Job1, ["number"] = 99 });
+        WriteJsonFile(Path.Combine(dir, "spec.json"), MakeSpec(4));
+
+        var laterView = PipelineViews.ReadProjectView(Attempts(), ProjectAlpha);
+        var laterRow = Assert.Single(laterView.Jobs);
+
+        // Later view sees all updates
+        Assert.Equal(6, laterView.RecordedMaxConcurrentJobs);
+        Assert.Equal("Updated summary", laterRow.Title);
+        Assert.Equal("reviewing", laterRow.FactoryFacts!.Status);
+        Assert.Equal("high", laterRow.FactoryFacts.Risk);
+        Assert.Equal(75_000L, laterRow.FactoryFacts.ReportedTimeMs);
+        Assert.Equal(99, laterRow.FactoryFacts.PullRequestNumber);
+        Assert.Equal(2, laterRow.FactoryFacts.TaskIndex);
+        Assert.Equal(4, laterRow.FactoryFacts.TaskCount);
+        Assert.Equal(4, laterRow.FactoryFacts.CurrentRound);
+        Assert.Equal(3, laterRow.FactoryFacts.ReviewReturns);
+        Assert.Equal(2, laterRow.FactoryFacts.GateReturns);
+        Assert.Equal("model-2", laterRow.RecordedRoute!.Lanes[0].ModelId);
+        Assert.Equal(RecordedLaneState.Chosen, laterRow.RecordedRoute.Lanes[2].State);
+        Assert.Equal(5, laterRow.RecordedRoute.MaxReviewRounds);
+
+        // Earlier view remains completely unchanged
+        Assert.Equal(2, earlierView.RecordedMaxConcurrentJobs);
+        Assert.Equal("Initial summary", earlierRow.Title);
+        Assert.Equal("building", earlierFacts.Status);
+        Assert.Equal("low", earlierFacts.Risk);
+        Assert.Equal(10_000L, earlierFacts.ReportedTimeMs);
+        Assert.Equal(10, earlierFacts.PullRequestNumber);
+        Assert.Equal(1, earlierFacts.TaskIndex);
+        Assert.Equal(2, earlierFacts.TaskCount);
+        Assert.Equal(1, earlierFacts.CurrentRound);
+        Assert.Equal(0, earlierFacts.ReviewReturns);
+        Assert.Equal(0, earlierFacts.GateReturns);
+        Assert.Equal("model-1", earlierRoute.Lanes[0].ModelId);
+        Assert.Equal(RecordedLaneState.Skipped, earlierRoute.Lanes[2].State);
+        Assert.Equal(2, earlierRoute.MaxReviewRounds);
+        Assert.Equal(earlierLanes, earlierRoute.Lanes.ToArray());
     }
 }
