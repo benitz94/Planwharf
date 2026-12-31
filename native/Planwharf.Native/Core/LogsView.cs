@@ -286,7 +286,8 @@ public static class LogsView
         IReadOnlyCollection<string>? selectedIds,
         out int copiedCount,
         out bool usedSelection,
-        string? projectName = null)
+        string? projectName = null,
+        string state = "")
     {
         if (visibleEntries.Count == 0)
         {
@@ -307,7 +308,27 @@ public static class LogsView
         // Pasted logs say which project they belong to (owner, 18 December 2026).
         return string.IsNullOrWhiteSpace(projectName) || text.Length == 0
             ? text
-            : Strings.Format("Project: {0}", projectName.Trim()) + "\n\n" + text;
+            : Strings.Format("Project: {0}", projectName.Trim()) + "\n" + (state.Length > 0 ? state + "\n" : "") + "\n" + text;
+    }
+
+    // How the project stands now, above the copied entries: the entries say what happened, and a stopped project has
+    // none that say why it does not go on (owner's Nakama, 31 December 2026).
+    public static string ProjectState(ProjectView project, string version)
+    {
+        static string Short(string text) => PlainLines.Flat(text) is { Length: > 600 } flat ? flat[..600] + "\u2026" : PlainLines.Flat(text);
+        var lines = new List<string> { "Planwharf " + version, Strings.Format("Now: {0}", project.Status) };
+        void Add(string label, string? text) { if (!string.IsNullOrWhiteSpace(text)) lines.Add(Strings.Format(label, Short(text))); }
+        Add("Button: {0}", project.ActionText);
+        Add("Hint: {0}", project.Hint);
+        if (project.Work is { } work)
+        {
+            Add("Work: {0}", $"{work.Title} ({work.Status}, {work.Done}/{work.Total})");
+            Add("Next: {0}", work.NextAction);
+            Add("Waiting: {0}", work.Waiting);
+            lines.AddRange(work.Steps.Select(step => $"- {step.Status}: {Short(step.Title)} ({step.Role}, {step.Model})"));
+        }
+        if (project.Messages.LastOrDefault() is { } last) Add("Last message: {0}", last.Who + ": " + last.Text);
+        return LogRedaction.Redact(string.Join("\n", lines)) ?? "";
     }
 
     public static string CopyButtonLabel(int visibleCount, int selectedCount)

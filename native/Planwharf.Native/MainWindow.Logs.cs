@@ -530,8 +530,9 @@ public sealed partial class MainWindow
     {
         var generation = logsGeneration;
         var currentProject = projectId;
-        var projectName = snapshot is not null && currentProject is not null ? ProjectViews.Project(snapshot, currentProject)?.Name : null;
-        var payload = LogsView.BuildCopyPayload(state.Entries, logsSelectedIds, out var copiedCount, out var usedSelection, projectName);
+        var project = snapshot is not null && currentProject is not null ? ProjectViews.Project(snapshot, currentProject) : null;
+        var payload = LogsView.BuildCopyPayload(state.Entries, logsSelectedIds, out var copiedCount, out var usedSelection, project?.Name,
+            project is null ? "" : LogsView.ProjectState(project, App.Version));
         if (copiedCount == 0 || string.IsNullOrEmpty(payload)) return;
 
         bool ok;

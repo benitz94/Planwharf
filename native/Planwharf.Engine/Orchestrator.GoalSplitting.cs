@@ -797,7 +797,7 @@ public sealed partial class Orchestrator
         if (CheckOutcomes.HasUnmetRequiredChecks(checkOutcomes))
         {
             // Planwharf runs the project's tests itself before it stops the work; the next tick does that.
-            if (OwnTestsDue(projectId, mega)) return false;
+            if (_ownTestsRunning.ContainsKey(megaId) || OwnTestsDue(projectId, mega)) return false;
             // One pause per part, as for a failure: after Let the crew do it the owner's choice stands,
             // so a new goal can start instead of the same unmet checks stopping it again.
             if (Text(record["uncheckedMegaTaskId"]) == megaId) return false;
@@ -915,6 +915,10 @@ public sealed partial class Orchestrator
 
     readonly ConcurrentDictionary<string, byte> _checksReadAgain = new(StringComparer.Ordinal);
 
+    // The parts whose tests Planwharf is running now: a tick that came meanwhile stopped the part without their result
+    // (owner's project Planwharf, 31 December 2026).
+    readonly ConcurrentDictionary<string, byte> _ownTestsRunning = new(StringComparer.Ordinal);
+
     // The tests of a finished split part whose checks could not be confirmed have not been run by Planwharf yet.
     bool OwnTestsDue(string projectId, JsonObject mega) =>
         !Truthy(mega["ownRunTried"]) && Text(mega["status"]) == "COMPLETE" && Text(GoalSplitRecord(projectId)?["replacementMegaTaskId"]) == Text(mega["id"])
@@ -930,13 +934,18 @@ public sealed partial class Orchestrator
         var mega = megaId.Length == 0 ? null : (Store["execution"]?["megaTasks"] as JsonArray ?? []).OfType<JsonObject>()
             .FirstOrDefault(candidate => Text(candidate["id"]) == megaId && Text(candidate["projectId"]) == projectId);
         if (mega is null || !OwnTestsDue(projectId, mega)) return;
-        mega["ownRunTried"] = true;
-        JsonObject? checks;
-        Note(projectId, RunsTestsNow);
-        try { checks = await AutonomyRunChecksAsync(Text(GoalSplitRecord(projectId)!["folder"]), cancellationToken).ConfigureAwait(false); }
-        catch (OperationCanceledException) { mega.Remove("ownRunTried"); throw; }
-        catch { checks = null; }
-        if (checks is not null) NoteOwnRun(projectId, megaId, checks);
+        if (!_ownTestsRunning.TryAdd(megaId, 0)) return;
+        try
+        {
+            mega["ownRunTried"] = true;
+            JsonObject? checks;
+            Note(projectId, RunsTestsNow);
+            try { checks = await AutonomyRunChecksAsync(Text(GoalSplitRecord(projectId)!["folder"]), cancellationToken).ConfigureAwait(false); }
+            catch (OperationCanceledException) { mega.Remove("ownRunTried"); throw; }
+            catch (Exception error) { Diary.Log("the project's own tests: " + error); checks = null; }
+            if (checks is not null) NoteOwnRun(projectId, megaId, checks);
+        }
+        finally { _ownTestsRunning.TryRemove(megaId, out _); }
     }
 
     // Finished work whose checks were unmet is read once more after every start: a later version may understand its log

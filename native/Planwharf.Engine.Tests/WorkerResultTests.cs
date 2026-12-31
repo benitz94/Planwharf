@@ -311,6 +311,20 @@ public sealed class WorkerResultTests : IDisposable
 
     static string Outcome(JsonObject checks) => checks["outcome"]!.GetValue<string>();
 
+    // The owner's attempts 630 and 636, 31 December 2026: Planwharf asks for this list, then read it as tests that did not run.
+    [Theory]
+    [InlineData("Added tests.\n\nFor the owner to check:\n- The full suite, app, and GitHub CI were not run.", "PASSED", false)]
+    [InlineData("Verified.\n\n**For the owner to check:**\n- GitHub CI on other systems, a hand run of the app, push, and merge were not executed here.", "PASSED", false)]
+    [InlineData("The tests were not run.\n\nFor the owner to check:\n- GitHub CI.", "PASSED", true)]
+    [InlineData("Added tests.\n\nFor the owner to check:\n- The tests were not run.", "NOT_RUN", true)]
+    public void What_is_left_for_the_owner_is_not_a_check_that_did_not_run(string summary, string status, bool unmet)
+    {
+        var stream = status == "PASSED" ? JsonNode.Parse("""{"entries":[{"command":"dotnet test","exitCode":0,"output":"ok"}]}""")!.AsObject() : null;
+        var checks = WorkerResult.ClassifyChecks(Claiming(status, "Exit 0.", summary: summary), 0, stream);
+        Assert.Equal(unmet, CheckOutcomes.HasUnmetRequiredChecks(checks));
+        Assert.Equal(unmet, checks.ToJsonString().Contains("(worker report summary)", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void PassedClaimWithoutRecordedExitIsReportedOnly()
     {

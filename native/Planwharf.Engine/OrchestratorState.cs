@@ -549,7 +549,9 @@ public sealed class OrchestratorState
         }
     }
 
-    internal const int SlowTurnMs = 500;
+    // Half a second is an ordinary turn on the owner's computer: at 500 these lines filled the log, and what stopped the
+    // work was not in it any more (31 December 2026).
+    internal const int SlowTurnMs = 2000;
 
     // Keys that JS leaves `undefined` when the state file lacks them. JSON.stringify omits
     // undefined, but the key keeps its slot in the object literal, so Persist skips these
@@ -2812,7 +2814,7 @@ public sealed class OrchestratorState
         // window waited too (owner's computer, 23 December 2026).
         if (_collaborators.RefreshPlans is not null)
             await _collaborators.RefreshPlans(false, cancellationToken).ConfigureAwait(false);
-        if (clock.ElapsedMilliseconds > 1000) Diary.Log($"tick: the quota took {clock.ElapsedMilliseconds} ms");
+        if (clock.ElapsedMilliseconds > 10000) Diary.Log($"tick: the quota took {clock.ElapsedMilliseconds} ms");
         Step("quota read");
         var gateAcquired = await WaitGateIfNeededAsync(cancellationToken).ConfigureAwait(false);
         using var _ = PushGateScope(gateAcquired);

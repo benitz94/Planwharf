@@ -209,6 +209,21 @@ public class LogsViewTests
         Assert.StartsWith("Project: AI_COMPANION_3D\n\n[2026-12-18 14:53:26 UTC]", text, StringComparison.Ordinal);
     }
 
+    // Owner's Nakama, 31 December 2026: everything stood still, and the copied log did not say why.
+    [Fact]
+    public void Copied_logs_say_how_the_project_stands_now()
+    {
+        var row = LogsView.ToRow(MakeEntry("e1", LogSourceKind.Engine, actor: "Engine", ts: new DateTimeOffset(2026, 12, 31, 17, 0, 0, TimeSpan.Zero), message: "Quiet"), TimeZoneInfo.Utc);
+        var work = new WorkView("Keep the checks", "RUNNING", 0, 1, [new WorkStep("s1", "Build", "Gemini", "blocked", "g", "Keep status checks")], [])
+            { Waiting = "The local model is busy.", NextAction = "Finish the blocked step" };
+        var project = new ProjectView("p", "Nakama", "Stopped", [new ChatMessage(false, "Lead", "One step\nis blocked.", default)], work, CrewAction.Resume, "Resume", "Press Resume.", null, "m");
+
+        var text = LogsView.BuildCopyPayload([row], Array.Empty<string>(), out _, out _, "Nakama", LogsView.ProjectState(project, "v0.2.412"));
+
+        Assert.StartsWith("Project: Nakama\nPlanwharf v0.2.412\nNow: Stopped\nButton: Resume\nHint: Press Resume.\nWork: Keep the checks (RUNNING, 0/1)\n"
+            + "Next: Finish the blocked step\nWaiting: The local model is busy.\n- blocked: Keep status checks (Build, Gemini)\nLast message: Lead: One step is blocked.\n\n[2026-12-31 17:00:00 UTC]", text, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task PlanwharfApi_LogsAsync_encodes_query_parses_result_and_redacts_errors()
     {

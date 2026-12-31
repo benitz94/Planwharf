@@ -25,7 +25,7 @@ public sealed class SlowTurnTests
             orchestra.ReadTogether(null, () => 1);
             Assert.DoesNotContain(lines, line => line.StartsWith("slow turn: ReadTogether", StringComparison.Ordinal));
             // The roster asked inside the turn is part of the same turn: one line, with the name of who took it.
-            orchestra.ReadTogether(null, () => { Thread.Sleep(600); return orchestra.Roster().Count; });
+            orchestra.ReadTogether(null, () => { Thread.Sleep(2100); return orchestra.Roster().Count; });
             Assert.Single(lines, line => line.StartsWith("slow turn: ReadTogether held it ", StringComparison.Ordinal));
         }
         finally { Diary.Write = previous; Directory.Delete(dir, true); }

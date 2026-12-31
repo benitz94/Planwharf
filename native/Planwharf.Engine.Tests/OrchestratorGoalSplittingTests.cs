@@ -120,6 +120,7 @@ public sealed class OrchestratorGoalSplittingTests
         // The exit code of Planwharf's own test run; null: the folder has no tests.
         public int? OwnRun;
         public int OwnRuns;
+        public TaskCompletionSource? OwnRunEnds;
         // A second suite of the same run, with its exit code.
         public int? SecondSuite;
         // 74d: when set, the engine's own command runner answers gh (as CSharpEngineConnection wires it).
@@ -177,15 +178,16 @@ public sealed class OrchestratorGoalSplittingTests
             Now = () => "2026-01-01T00:00:00.000Z", IsProcessAlive = pid => !Finished.Contains(pid), KillWorker = _ => true,
             PrepareTask = _canSplit ? PrepareAsync : null,
             WorkPlan = _canSplit ? new PlanFile(Git) : null,
-            RunChecks = (_, _) =>
+            RunChecks = async (_, _) =>
             {
-                if (OwnRun is null) return Task.FromResult<JsonObject?>(null);
+                if (OwnRun is null) return null;
                 OwnRuns++;
+                if (OwnRunEnds is { } ends) await ends.Task;
                 JsonObject Suite(string label, int? exit) => new() { ["label"] = label, ["exitCode"] = exit, ["timedOut"] = false, ["seconds"] = 1, ["output"] = "170 pass" };
-                if (SecondSuite is null) return Task.FromResult<JsonObject?>(Suite("npm test", OwnRun));
+                if (SecondSuite is null) return Suite("npm test", OwnRun);
                 var both = Suite("npm test + python -m pytest", OwnRun == 0 ? SecondSuite : OwnRun);
                 both["runs"] = new JsonArray(Suite("npm test", OwnRun), Suite("python -m pytest", SecondSuite));
-                return Task.FromResult<JsonObject?>(both);
+                return both;
             },
             RunCommand = RunCommand is null ? null : (command, args, options) => RunCommand(command, args, options),
             SpawnWorker = info => { Spawned.Add(info); return new JsonObject { ["pid"] = 4000 + Spawned.Count }; },
@@ -2524,6 +2526,38 @@ public sealed class OrchestratorGoalSplittingTests
         Assert.Equal(passed ? "" : "CHECKS_UNMET", Text(f.Split()?["pauseReason"]));
         if (second is not null) Assert.Equal(1, f.Notes("Planwharf ran python -m pytest: " + (second == 0 ? "passed" : "failed, exit 1")));
         Assert.Equal(1, f.Notes("Planwharf ran npm test: " + (exitCode == 0 ? "passed" : "failed, exit 1")));
+    }
+
+    // Owner's project Planwharf, 31 December 2026: "Planwharf runs the project's tests now", and seven seconds later the
+    // part was stopped for unmet checks while those tests were still running.
+    [Fact]
+    public async Task A_part_is_not_stopped_while_Planwharf_runs_its_tests()
+    {
+        using var f = new Fixture(canSplit: true);
+        await SplitByApprovalAsync(f);
+        await f.EnableAutonomyAsync();
+        f.Git.Head = "bbbbbbb2222222222222222222222222222222bb";
+        f.OwnRun = 0;
+        f.OwnRunEnds = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        for (var i = 0; i < 10; i++)
+        {
+            var pending = f.Spawned.Where(w => !f.Finished.Contains(f.Spawned.IndexOf(w) + 4001)).ToList();
+            if (pending.Count == 0) break;
+            foreach (var worker in pending) f.Complete(worker, "COMPLETE", CheckTestsArray("dotnet test", "PASSED", "the timed out case passes now"));
+            await f.Root.TickAsync("a");
+        }
+        var running = f.Root.GoalSplitTickAsync();
+        for (var i = 0; i < 200 && f.OwnRuns == 0; i++) await Task.Delay(10);
+        Assert.Equal(1, f.OwnRuns);
+        await f.Root.TickAsync("a");
+        Assert.Equal("", Text(f.Split()?["pauseReason"]));
+
+        f.OwnRunEnds.SetResult();
+        await running;
+        await f.Root.GoalSplitTickAsync();
+        Assert.Equal(1, f.OwnRuns);
+        Assert.Equal("built", Text(f.Split()?["stage"]));
+        Assert.Equal("", Text(f.Split()?["pauseReason"]));
     }
 
     // A preparation error pauses the chain before any task or approval; Resume continues it once.

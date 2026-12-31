@@ -262,6 +262,8 @@ The crews so far use models from Anthropic, OpenAI, Google and xAI.
 - A mistyped `git diff` after a commit that was made read as "a check did not pass"; a commit that fails still does (#456)
 - In a split goal, steps were blocked for changing exactly the file they were given; the lead now knows the files of the part, and each step keeps its own (#457)
 - Planwharf is for Linux only: no more Windows builds, tests or downloads (#458)
+- Finished work is not stopped by the list "For the owner to check", nor while Planwharf is still running the tests (#460)
+- A copied log of a stopped project held only timing lines; it now starts with how the project stands, and ordinary timings stay out (#460)
 
 ## Details of earlier jobs
 

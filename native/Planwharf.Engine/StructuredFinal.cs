@@ -116,6 +116,9 @@ public static class StructuredFinal
         return claims;
     }
 
+    static readonly System.Text.RegularExpressions.Regex ForTheOwner = new(@"^[ \t#*_]*For the owner to check\b",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.Multiline);
+
     /// <summary>
     /// Negative-control signals (NOT_RUN, exit 127, command not found, not executed, timeout, launch failure)
     /// in status, summary, blockers and tests[] status/evidence. Each item names its source and signal.
@@ -129,7 +132,13 @@ public static class StructuredFinal
                 found.Add((JsonNode)new JsonObject { ["source"] = source, ["signal"] = signal, ["text"] = text });
         }
         Scan("status", String(Field(result, "status")));
-        Scan("summary", String(Field(result, "summary")));
+        // Execution.NotABlocker asks for the list "For the owner to check:" of what cannot be done here. Its "GitHub CI was
+        // not run" stopped finished work (owner's attempts 630 and 636, 31 December 2026). It is left out only when a check passed.
+        var summary = String(Field(result, "summary"));
+        if (summary is not null && String(Field(result, "status")) == "COMPLETE" && ForTheOwner.Match(summary) is { Success: true } list
+            && TestClaims(result).OfType<JsonObject>().Any(claim => CheckOutcomes.CanonicalState(String(claim["status"])) == CheckOutcomes.Passed))
+            summary = summary[..list.Index];
+        Scan("summary", summary);
         if (Field(result, "blockers") is JsonArray blockers)
             for (var i = 0; i < blockers.Count; i++) Scan($"blockers[{i}]", String(blockers[i]));
         foreach (var claim in TestClaims(result).OfType<JsonObject>())

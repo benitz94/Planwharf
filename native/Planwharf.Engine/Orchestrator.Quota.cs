@@ -100,7 +100,7 @@ public sealed partial class Orchestrator
         try
         {
             await RefreshPlansAsync(false, cancellationToken).ConfigureAwait(false);
-            foreach (var mega in Bridge.Data.MegaTasks.OfType<JsonObject>().Where(QuotaBusyMega).ToArray())
+            foreach (var mega in _state.WithStore(() => Bridge.Data.MegaTasks.OfType<JsonObject>().Where(QuotaBusyMega).ToArray(), "the quota check"))
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var projectId = Text(mega["projectId"]);
@@ -141,6 +141,16 @@ public sealed partial class Orchestrator
 
     async Task QuotaWatchProjectAsync(string projectId, JsonObject mega)
     {
+        // The steps are read and changed in one turn: the regular check must not add to them meanwhile.
+        var (stop, changed) = _state.WithStore(() => QuotaWatchSteps(projectId, mega), "the quota check");
+        if (stop) await QuotaStopAsync(projectId, mega).ConfigureAwait(false);
+        // Re-enter the bridge rather than spawning directly: it checks dependencies, records the
+        // new attempt and starts the replacement worker with the durable model assignment.
+        else if (changed) await QuotaRestartAsync(projectId, mega).ConfigureAwait(false);
+    }
+
+    (bool Stop, bool Changed) QuotaWatchSteps(string projectId, JsonObject mega)
+    {
         var roster = Roster(projectId);
         var subs = Bridge.Data.SubTasks.OfType<JsonObject>().Where(sub => JsonNode.DeepEquals(sub["megaTaskId"], mega["id"])).ToArray();
         var running = QuotaSteps(subs, "RUNNING", roster);
@@ -168,8 +178,7 @@ public sealed partial class Orchestrator
             var text = "Stopped: " + string.Join(". ", stuck) + ". Resume when quota is back, or give the role to a model above its limit in Team.";
             Bridge.Event(projectId, "QUOTA_STOPPED", text, new JsonObject { ["megaTaskId"] = mega["id"]?.DeepClone() });
             Note(projectId, text);
-            await QuotaStopAsync(projectId, mega).ConfigureAwait(false);
-            return;
+            return (true, false);
         }
 
         var changed = false;
@@ -190,9 +199,7 @@ public sealed partial class Orchestrator
             changed |= QuotaApplyChange(projectId, mega, roster, new JsonObject { ["subTaskId"] = subId, ["fromModelId"] = step["modelId"]?.DeepClone(), ["toModelId"] = best["id"]?.DeepClone() }, false,
                 $"{Text(current?["label"] ?? current?["id"] ?? step["modelId"])} no longer has the {role} role in this project's team.");
         }
-        // Re-enter the bridge rather than spawning directly: it checks dependencies, records the
-        // new attempt and starts the replacement worker with the durable model assignment.
-        if (changed) await QuotaRestartAsync(projectId, mega).ConfigureAwait(false);
+        return (false, changed);
     }
 
     JsonArray QuotaSteps(IEnumerable<JsonObject> subs, string status, JsonArray roster)
