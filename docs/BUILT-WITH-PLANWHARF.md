@@ -253,8 +253,8 @@ The crews so far use models from Anthropic, OpenAI, Google and xAI.
 - Team showed one quota bar instead of one for the 5-hour window and one for the week (#330)
 - The Grok lead stopped with "Provider reported a failed turn" because of a turn limit; no lead has a turn limit now (#329)
 - Long texts were cut, even after pressing "more" (#334)
-- Every Codex model was refused as "unavailable or has insufficient remaining quota" at 28% left: Planwharf's own step count never reset, so a model that had started 50 steps could never be chosen again. The count is now per day (#?)
-- Job 80a's screenshot step was told to save in docs/images/job80a but its file list left that folder out, so it stopped without saving them, and the lead could not change the list. A step may now always write the screenshot or evidence paths its own instructions name (docs/images, docs/design, image files), also when it is resumed (#?)
+- Every Codex model was refused as "unavailable or has insufficient remaining quota" at 28% left: Planwharf's own step count never reset, so a model that had started 50 steps could never be chosen again. The count is now per day (#460)
+- Job 80a's screenshot step was told to save in docs/images/job80a but its file list left that folder out, so it stopped without saving them, and the lead could not change the list. A step may now always write the screenshot or evidence paths its own instructions name (docs/images, docs/design, image files), also when it is resumed (#460)
 - A failed step showed only the worker's summary, without the reason (#333)
 - The README and the guides still described the old web and Electron apps, Node.js, macOS, Italian menus and buttons that are gone; they now describe the app as it is (#451)
 - A step changed model for its quota while the regular check read it: Planwharf took the work for stopped and planned it again, while the new model was still working (#452)
@@ -262,8 +262,8 @@ The crews so far use models from Anthropic, OpenAI, Google and xAI.
 - A mistyped `git diff` after a commit that was made read as "a check did not pass"; a commit that fails still does (#456)
 - In a split goal, steps were blocked for changing exactly the file they were given; the lead now knows the files of the part, and each step keeps its own (#457)
 - Planwharf is for Linux only: no more Windows builds, tests or downloads (#458)
-- Finished work is not stopped by the list "For the owner to check", nor while Planwharf is still running the tests (#?)
-- A copied log of a stopped project held only timing lines; it now starts with how the project stands, and ordinary timings stay out (#?)
+- Finished work is not stopped by the list "For the owner to check", nor while Planwharf is still running the tests (#460)
+- A copied log of a stopped project held only timing lines; it now starts with how the project stands, and ordinary timings stay out (#460)
 
 ## Details of earlier jobs
 
