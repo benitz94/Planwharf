@@ -268,8 +268,8 @@ The crews so far use models from Anthropic, OpenAI, Google and xAI.
 - Failed work starts again only when the owner presses "Let the crew do it", and a part only on its own branch, as a review of pull request 461 asked (#462)
 - A step added to stopped work after a restart stopped it again and lost its saved point, so neither Resume nor "Drop this work" was shown; the step now starts, and a lost saved point comes back by itself (#463)
 - A finished part whose checks passed was yellow, "Stopped: goal part built"; it is now green, "Part 1 done: waiting for merge", and its alert says it is done (#463)
-- "Local" and "Ollama" were two companies for the same thing; now there is one, "Local", served by Ollama, and Magnitude is gone (#NEW)
-- Usage ranks the companies and the models by how much they worked in all projects, and shows how much the models on this computer did and how often each model was replaced (#NEW)
+- "Local" and "Ollama" were two companies for the same thing; now there is one, "Local", served by Ollama, and Magnitude is gone (#464)
+- Usage ranks the companies and the models by how much they worked in all projects, and shows how much the models on this computer did and how often each model was replaced (#464)
 
 ## Details of earlier jobs
 
