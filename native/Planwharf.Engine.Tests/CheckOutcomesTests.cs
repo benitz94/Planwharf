@@ -690,6 +690,38 @@ public class CheckOutcomesTests
         }
     }
 
+    // Owner's Nakama, attempt 611, 31 December 2026: the commit was made, and only the "git diff" after it, with its words
+    // in the wrong order, ended with 128. Finished work read as "Work done, but a check did not pass".
+    const string Committed = "[feat/readme 1f2e3d4] Update the README\n 1 file changed, 2 insertions(+)\n";
+    const string WrongOrder = "fatal: eb7c09c..HEAD: no such path in the working tree.\nUse 'git <command> -- <path>...' to specify paths that do not exist locally.";
+    [Theory]
+    [InlineData("git add README.md && git commit -m \"Update the README\" && git status -sb && git log -1 --oneline && git diff README.md eb7c09c..HEAD && echo done", 128, Committed + "## feat/readme\n" + WrongOrder, false)]
+    [InlineData("/bin/bash -lc 'git add README.md && git commit -m \"Update\" && git diff README.md eb7c09c..HEAD'", 128, Committed + WrongOrder, false)]
+    [InlineData("cd /p && git add -A && git commit -m \"$(cat <<'EOF'\nSay \"hello\" (again)\nEOF\n)\" && git diff README.md eb7c09c..HEAD | head", 128, Committed + WrongOrder, false)]
+    [InlineData("git status -sb && git diff README.md eb7c09c..HEAD", 128, "## main\n" + WrongOrder, false)]
+    [InlineData("git log --onelin", 128, "fatal: unrecognized argument: --onelin", false)]
+    // The commit was not made, or git does not say that it was.
+    [InlineData("git add README.md && git commit -m x && git status -sb", 1, "On branch main\nnothing to commit, working tree clean", true)]
+    [InlineData("git commit -m x && git status", 1, "husky - pre-commit hook exited with code 1", true)]
+    [InlineData("git add nope && git commit -m x && git status", 128, "fatal: pathspec 'nope' did not match any files", true)]
+    [InlineData("git diff README.md eb7c09c..HEAD && git add -A && git commit -m x", 128, WrongOrder, true)]
+    [InlineData("git commit -m one && git commit -m two && git status", 1, Committed + "nothing to commit, working tree clean", true)]
+    // After the commit something else than reading could fail.
+    [InlineData("git commit -m x && git push", 1, Committed + "error: failed to push some refs", true)]
+    [InlineData("git commit -m x && npm test", 1, Committed + "1 failing", true)]
+    [InlineData("git commit -m x && git diff --check HEAD~1", 2, Committed + "a.txt:1: trailing whitespace.", true)]
+    // A test before it, whose failure the ";" hides.
+    [InlineData("npm test; git commit -m x && git diff README.md eb7c09c..HEAD", 128, "1 failing\n" + Committed + WrongOrder, true)]
+    public void Reading_git_again_after_a_commit_is_no_failed_test_but_a_commit_that_fails_is_a_problem(string command, int exit, string output, bool unmet)
+    {
+        foreach (var before in new[] { "", $"Exit code {exit}\n", $"Command exited with code {exit}.\n\nCommand output:\n" })
+        {
+            Assert.Equal(unmet, CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([Seen("npm test", 0, "ok"), Seen(command, exit, before + output)])));
+            // Alone it proves nothing.
+            Assert.True(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([Seen(command, exit, before + output)])));
+        }
+    }
+
     static JsonObject Seen(string command, int exit, string output, string attempt = "a") => new() { ["command"] = command, ["attemptId"] = attempt, ["provenance"] = "observed", ["exitCode"] = exit, ["output"] = output };
     static JsonObject Says(string command, string status, string evidence, string attempt = "a") => new() { ["command"] = command, ["attemptId"] = attempt, ["provenance"] = "reported", ["status"] = status, ["evidence"] = evidence };
 

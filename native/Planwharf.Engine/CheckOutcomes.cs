@@ -225,6 +225,7 @@ public static class CheckOutcomes
             var notProject = !IsObservedPass(command) && (CommandProof.OnlyLooksInPlanwharf(Text(command["command"])) ||
                 (Text(command["provenance"]) == Observed && (CommandProof.FoundNothing(Text(command["command"]), Integer(command["exitCode"]), Text(command["rawEvidence"]?["output"])) ||
                     CommandProof.NoSearchHere(Text(command["command"]), Integer(command["exitCode"]), Text(command["rawEvidence"]?["output"])) ||
+                    (Text(command["outcome"]) == Failed && CommandProof.OnlyReadAfterCommit(Text(command["command"]), Text(command["rawEvidence"]?["output"]))) ||
                     CommandProof.NamedNoCommit(Text(command["command"]), Integer(command["exitCode"]), Text(command["rawEvidence"]?["output"])))));
             command["required"] = !notProject && !onlyShown && !onlyReport && !checkedLater && !typedBefore && !forOthers && group.Any(item => Flag(item.Entry, "required"));
             command["runtime"] = group.Any(item => Flag(item.Entry, "runtime"));
