@@ -690,6 +690,8 @@ public sealed class FactoryAssemblyLineTests
     [InlineData("cap", "Needs you: cap", "Serve il tuo intervento: cap")]
     [InlineData("model-busy", "Needs you: model-busy", "Serve il tuo intervento: model-busy")]
     [InlineData("approval needed", "Needs you: approval needed", "Serve il tuo intervento: approval needed")]
+    [InlineData("spec ready", "Needs you: spec ready", "Serve il tuo intervento: spec ready")]
+    [InlineData("builder-quota", "Needs you: builder-quota", "Serve il tuo intervento: builder-quota")]
     public void AwaitingOwner_IsGenericOnYouDecide(string reason, string en, string it)
     {
         var enChip = OneChip("awaiting-owner", "en", tweak: f => f with { AwaitingOwnerReason = reason });
@@ -702,6 +704,27 @@ public sealed class FactoryAssemblyLineTests
 
         Assert.Equal(en, enChip.PlainWords);
         Assert.Equal(it, itChip.PlainWords);
+        Assert.DoesNotContain("answer author questions", enChip.PlainWords, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("approve spec and tests", enChip.PlainWords, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("builder quota exhausted", enChip.PlainWords, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("reviewer quota exhausted", enChip.PlainWords, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("merge pull request", enChip.PlainWords, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void PullRequest_WithoutFacts_WaitsEvenWhenMergeLowRiskTrue()
+    {
+        var row = MakeRow("j", "pull-request", needsYourDecision: false);
+        var chip = Assert.Single(FactoryViews.AssemblyLine(
+            new PipelineProjectView("proj-1", [row]),
+            Snap("{\"mergeLowRisk\":true}"),
+            "en").Jobs);
+
+        Assert.Null(row.FactoryFacts);
+        Assert.Equal(FactoryNodeId.PullRequest, chip.Node);
+        Assert.Equal(FactoryChipState.WaitingForYou, chip.State);
+        Assert.Equal("Pull request open Needs you: merge pull request", chip.PlainWords);
+        Assert.Null(chip.PullRequestNumber);
     }
 
     [Theory]
