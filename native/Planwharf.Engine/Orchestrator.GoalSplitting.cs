@@ -328,11 +328,12 @@ public sealed partial class Orchestrator
 
         var itemJson = AutonomyItemJson(item);
         var problem = "";
+        string? reply = null;
         for (var round = 0; round < 2; round++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var ask = round == 0 ? question
-                : $"{question}\n\nYour previous reply could not be used ({problem}). Reply with only the JSON object.";
+            var ask = round == 0 ? question : Autonomy.CorrectReplyPrompt(question, problem, reply, ".");
+            if (round > 0) AutonomyTell(projectId, "again", "the lead is asked again for the size of the goal: " + problem);
             OrchestratorLeadQuestions.LeadSpokenResponse spoken;
             try
             {
@@ -359,6 +360,7 @@ public sealed partial class Orchestrator
                 }
                 return (null, "the lead could not answer: " + AutonomyClip(spoken.Failure, 200));
             }
+            reply = text;
             var result = GoalSplitting.ParseAssessment(text, context);
             if (result.Assessment is not null) return (result.Assessment, "");
             problem = result.Problem;
