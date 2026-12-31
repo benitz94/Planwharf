@@ -51,6 +51,10 @@ public static class ChatViews
             return !checks.IsLegacy && !checks.HasUnmet
                 ? new(Strings.T("Goal reached"), "done")
                 : new(CheckAttentionText(checks), "attention");
+        // A finished part is not a fault: green, and it says what it waits for (owner, 31 December 2026).
+        if (B(auto?["enabled"]) && stop == "GOAL_PART_BUILT")
+            return checks.IsLegacy || checks.HasUnmet ? new(CheckAttentionText(checks), "attention")
+                : new(row["goalSplit"]?["partNumber"] is JsonValue part ? Strings.Format("Part {0} done: waiting for merge", part.ToString()) : Strings.T("Part built: waiting for merge"), "done");
         // One state on the whole screen: it said "Stopped: checks unmet" beside "Finished" (owner, 30 December 2026).
         if (B(auto?["enabled"]) && checks.HasUnmet && stop is "CHECKS_UNMET" or "LEAD_UNCONFIRMED" or "UNREADABLE_LEAD_DECISION") return new(CheckAttentionText(checks), "attention");
         if (B(auto?["enabled"]) && stop.Length > 0) return new(StopLabels.GetValueOrDefault(stop.Split(':')[0], Strings.T("Stopped: ") + stop.Split(':')[0].Replace('_', ' ').ToLowerInvariant()), "attention");
