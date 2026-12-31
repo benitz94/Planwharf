@@ -88,7 +88,7 @@ public static class CommandProof
     public static bool NoSearchHere(string? command, int? exit, string? output) =>
         exit is 127 or 1 && NoSearchProgram.IsMatch(ActivityEvidence.CommandOutput(output)) && OneSearch(command);
 
-    static readonly Regex NoSuchCommit = new(@"^fatal: (?:bad object |bad revision |invalid object name |ambiguous argument .*unknown revision|invalid revision range )",
+    static readonly Regex NoSuchCommit = new(@"^fatal: (?:bad object |bad revision |invalid object name |ambiguous argument .*unknown revision|invalid revision range |unrecognized argument: |path '.*' does not exist in |.*: no such path in the working tree|option '.*' must come before non-option arguments)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Multiline);
 
     /// <summary>
@@ -98,6 +98,28 @@ public static class CommandProof
     /// </summary>
     public static bool NamedNoCommit(string? command, int? exit, string? output) =>
         exit == 128 && NoSuchCommit.IsMatch(ActivityEvidence.CommandOutput(output)) && OnlyShows(ActivityEvidence.UnwrapShell(command ?? ""));
+
+    static readonly Regex Commits = new(@"^git\s+(?:-[cC]\s+\S+\s+)*commit(?:\s|$)", RegexOptions.CultureInvariant);
+    // What git prints once a commit is made: "[main 2af8dbc] Title".
+    static readonly Regex CommitMade = new(@"^\[[^\]\n]+ [0-9a-f]{7,40}\] ", RegexOptions.CultureInvariant | RegexOptions.Multiline);
+    // The usual way to pass a message of several lines. Its text can hold quotes, and it is no command.
+    static readonly Regex LongMessage = new(@"""\$\(cat <<-?\s*(['""]?)(\w+)\1\n[\s\S]*?\n\s*\2\s*\)""", RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// A commit that git says it made, followed only by commands that show something: what failed is one of those, and it
+    /// tested nothing (owner's Nakama, attempt 611, 31 December 2026: a "git diff" with its words in the wrong order).
+    /// A commit that was not made stays a problem, and so does anything else that ran after it.
+    /// </summary>
+    public static bool OnlyReadAfterCommit(string? command, string? output)
+    {
+        if (Split(LongMessage.Replace(ActivityEvidence.UnwrapShell(command ?? "").Replace("\r\n", "\n"), "\"message\"")) is not { } parts) return false;
+        var commit = parts.FindLastIndex(part => Commits.IsMatch(part.Text));
+        if (commit < 0 || commit == parts.Count - 1) return false;
+        // With "&&" all the way, whatever ran before the commit passed.
+        return parts.Take(commit + 1).All(part => part.Before is "" or "&&")
+            && parts.Skip(commit + 1).All(part => Folder(part.Text) is not null || part.Text.StartsWith("echo ", StringComparison.Ordinal) || (Shows.IsMatch(part.Text) && !Asks.IsMatch(part.Text)))
+            && CommitMade.Count(ActivityEvidence.CommandOutput(output)) >= parts.Count(part => Commits.IsMatch(part.Text));
+    }
 
     static readonly Regex Expected = new(@"^\s*expected exit(?: code)?\s*[:=]?\s*(\d{1,3})\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     public static bool SaysExpected(string? evidence) => Expected.IsMatch(evidence ?? "");
