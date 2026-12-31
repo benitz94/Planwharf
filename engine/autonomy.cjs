@@ -191,7 +191,7 @@ function splitPrompt({ name, goal, builders, verifiers, files, said, documents }
     'Models allowed to verify: ' + verifiers.map(describe).join('; '),
     ...(listed.length ? [`Project files (${listed.length}${(files || []).length > listed.length ? ' of ' + files.length : ''}):\n${listed.join('\n')}`] : []),
     ...(documents || []).map(doc => `Document the goal names, ${doc.path}${doc.clipped ? ' (start only; read the rest in the project folder)' : ''}:\n<<<\n${doc.text}\n>>>`),
-    'You may read any project file to size the work (the project folder is open to you); do not change anything.',
+    'Plan from what is above. Open a project file only when a part cannot be sized or separated without it: each worker studies its own files, and the crew waits while you read. Do not change anything.',
     'Reply with one JSON object and nothing else: {"parts":[{"title":"","detail":"","files":["relative/path"],"dependsOn":[],"size":"normal","model":"id"}],"verify":"id","why":"one sentence"}'].join('\n');
 }
 

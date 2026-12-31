@@ -746,9 +746,11 @@ public sealed partial class Orchestrator
         };
         JsonObject? split = null;
         string problem = "";
+        string? reply = null;
         for (var round = 0; round < 2 && split is null; round++)
         {
-            var ask = round == 0 ? question : $"{question}\n\nYour previous reply could not be used ({problem}). Reply with only the JSON object: every part needs a title, a detail, files (paths relative to the project folder, never absolute or with ..), dependsOn with indexes of earlier parts only, a size and a model.";
+            var ask = round == 0 ? question : Autonomy.CorrectReplyPrompt(question, problem, reply, ": every part needs a title, a detail, files (paths relative to the project folder, never absolute or with ..), dependsOn with indexes of earlier parts only, a size and a model.");
+            if (round > 0) AutonomyTell(projectId, "again", "the lead is asked again how to split the work: " + problem);
             OrchestratorLeadQuestions.LeadSpokenResponse? spoken;
             try
             {
@@ -767,6 +769,7 @@ public sealed partial class Orchestrator
                 problem = "the lead could not answer: " + spoken.Failure[..Math.Min(200, spoken.Failure.Length)];
                 break;
             }
+            reply = text;
             split = Autonomy.ParseSplit(text, allowedIds);
             if (split is null) problem = System.Text.RegularExpressions.Regex.IsMatch(text ?? "", @"""parts""\s*:") ? "a part broke a rule" : "no JSON object with parts";
         }

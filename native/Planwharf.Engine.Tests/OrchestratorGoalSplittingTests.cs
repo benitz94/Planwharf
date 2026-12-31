@@ -1275,6 +1275,45 @@ public sealed class OrchestratorGoalSplittingTests
         Assert.Single(f.Subs(part), sub => Text(sub["title"]).StartsWith("Verify", StringComparison.Ordinal));
     }
 
+    // Owner's log, 31 December 2026: a plan with a mistake was asked again from the beginning, and the lead studied the
+    // project for seven more minutes. It sees its own plan now and corrects it.
+    [Fact]
+    public async Task A_split_that_cannot_be_used_goes_back_to_the_lead_to_correct()
+    {
+        using var f = new Fixture(canSplit: true);
+        f.Lead.Answer(TooBigReply);
+        f.Lead.WorkerSplit = """{"why":"One.","verify":"codex:gpt-6-luna","parts":[{"title":"My plan","detail":"No files named."}]}""";
+        await f.ProposeAsync();
+        await f.EnableAutonomyAsync();
+
+        await f.Root.AutonomyTickAsync();
+        await f.Root.AutonomyTickAsync();
+
+        // The third question is the choice of the crew, for the one step that is left.
+        Assert.Equal(3, f.Lead.SplitQuestions.Count);
+        Assert.DoesNotContain("Your previous reply", f.Lead.SplitQuestions[2]);
+        Assert.DoesNotContain("do not read the project again", f.Lead.SplitQuestions[0]);
+        Assert.Contains("a part broke a rule", f.Lead.SplitQuestions[1]);
+        Assert.Contains("No files named.", f.Lead.SplitQuestions[1]);
+        Assert.Contains("do not read the project again", f.Lead.SplitQuestions[1]);
+    }
+
+    [Fact]
+    public async Task A_size_reply_that_cannot_be_used_goes_back_to_the_lead_to_correct()
+    {
+        using var f = new Fixture(canSplit: true);
+        f.Lead.Answer("""{"verdict":"perhaps","why":"My reasons."}""");
+        await f.ProposeAsync();
+        await f.EnableAutonomyAsync();
+
+        await f.Root.AutonomyTickAsync();
+
+        Assert.Equal(2, f.Lead.SizeCalls.Count);
+        Assert.Contains("(unknown verdict)", f.Lead.SizeCalls[1].Question);
+        Assert.Contains("My reasons.", f.Lead.SizeCalls[1].Question);
+        Assert.Contains("do not read the project again", f.Lead.SizeCalls[1].Question);
+    }
+
     [Fact]
     public async Task A_part_task_made_before_a_lost_reply_is_adopted_not_made_again()
     {

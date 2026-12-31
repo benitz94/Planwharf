@@ -413,6 +413,17 @@ public static class Autonomy
     public static string StrictDecisionPrompt(string question) =>
         $"{question}\n\nYour previous reply could not be read. Reply with only the JSON object, with no other text before or after it.";
 
+    // The lead sees its own reply again and corrects it. Asked from the beginning, it studied the whole project a second
+    // time: seven minutes, for work that then took two (owner's log, 31 December 2026).
+    public static string CorrectReplyPrompt(string question, string problem, string? reply, string rules)
+    {
+        var again = $"{question}\n\nYour previous reply could not be used ({problem}). Reply with only the JSON object{rules}";
+        var said = reply?.Trim() ?? "";
+        if (said.Length == 0) return again;
+        if (said.Length > 60000) said = said[..60000];
+        return $"{again}\n\nYour previous reply:\n<<<\n{said}\n>>>\nYou already studied the project for it. Correct what is wrong in it and answer now; do not read the project again.";
+    }
+
     public static string AssignmentPrompt(JsonObject options)
     {
         var name = options["name"]?.GetValue<string>() ?? "";
@@ -529,7 +540,7 @@ public static class Autonomy
             foreach (var doc in documents.OfType<JsonObject>())
                 parts.Add($"Document the goal names, {JsText(doc, "path")}{(Truthy(doc, "clipped") ? " (start only; read the rest in the project folder)" : "")}:\n<<<\n{JsText(doc, "text")}\n>>>");
         }
-        parts.Add("You may read any project file to size the work (the project folder is open to you); do not change anything.");
+        parts.Add("Plan from what is above. Open a project file only when a part cannot be sized or separated without it: each worker studies its own files, and the crew waits while you read. Do not change anything.");
         parts.Add("Reply with one JSON object and nothing else: {\"parts\":[{\"title\":\"\",\"detail\":\"\",\"files\":[\"relative/path\"],\"dependsOn\":[],\"size\":\"normal\",\"model\":\"id\"}],\"verify\":\"id\",\"why\":\"one sentence\"}");
 
         return string.Join("\n", parts);
