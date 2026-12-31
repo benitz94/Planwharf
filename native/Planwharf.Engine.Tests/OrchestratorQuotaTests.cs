@@ -141,6 +141,33 @@ public sealed class OrchestratorQuotaTests
         Assert.False(finishedDuringSwitch);
     }
 
+    // Owner's log, 31 December 2026: "Automatic model switch failed: Collection was modified". The quota check read the
+    // steps while something else was adding to them.
+    [Fact]
+    public async Task The_quota_check_reads_the_work_while_nothing_else_changes_it()
+    {
+        using var world = new World();
+        world.Plans = Plans(80, 80);
+        world.StartWork();
+        var data = world.Orchestra.Bridge.Data;
+        var stop = false;
+        var busy = Task.Run(() =>
+        {
+            while (!Volatile.Read(ref stop))
+                world.Orchestra.ReadTogether(null, () =>
+                {
+                    for (var i = 0; i < 200; i++) { data.SubTasks.Add(new JsonObject { ["id"] = "x" + i }); data.MegaTasks.Add(new JsonObject { ["id"] = "x" + i }); }
+                    while (data.SubTasks.Count > 1) data.SubTasks.RemoveAt(data.SubTasks.Count - 1);
+                    while (data.MegaTasks.Count > 1) data.MegaTasks.RemoveAt(data.MegaTasks.Count - 1);
+                    return 0;
+                });
+        });
+        try { for (var i = 0; i < 150; i++) await world.Orchestra.QuotaWatchTickAsync(); }
+        finally { Volatile.Write(ref stop, true); await busy; }
+
+        Assert.Equal("RUNNING", Text(Assert.Single(data.SubTasks.OfType<JsonObject>())["status"]));
+    }
+
     [Fact]
     public async Task Auto_switch_off_leaves_a_running_step_on_its_model()
     {

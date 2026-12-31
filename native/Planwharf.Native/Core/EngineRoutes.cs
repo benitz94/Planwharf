@@ -200,7 +200,7 @@ public static partial class EngineRoutes
         var taken = clock.ElapsedMilliseconds;
         var reply = SnapshotReply(snapshot, services, team);
         // Which part of a slow answer took the time.
-        if (clock.ElapsedMilliseconds > 3000)
+        if (clock.ElapsedMilliseconds > 10000)
             Planwharf.Engine.Diary.Log($"slow {(readOnly ? "reading" : "tick")}: accounts {ready} ms, state {taken - ready} ms, answer {clock.ElapsedMilliseconds - taken} ms, {(reply.Body?.Length ?? 0) / 1024} KB{LargestParts(reply.Body)}");
         return reply;
     }
@@ -997,7 +997,7 @@ public static partial class EngineRoutes
         ordered["supervisor"] = string.IsNullOrEmpty(services.AttemptsFolder)
             ? new JsonObject()
             : services.Orchestrator.ObserveSupervisor(ordered);
-        if (clock.ElapsedMilliseconds > 1000)
+        if (clock.ElapsedMilliseconds > 3000)
             Planwharf.Engine.Diary.Log($"slow answer: copying {copied} ms, waiting for the team {asked - copied} ms, putting together {clock.ElapsedMilliseconds - asked} ms");
         return ordered;
     }
