@@ -4,6 +4,40 @@ using Planwharf.Engine;
 
 namespace Planwharf.Native.Core;
 
+public enum FactoryLaneState { Chosen, Skipped, Unknown }
+public enum FactoryRouteStatus { NotRecorded, Ready, Unavailable }
+
+public sealed record FactoryLaneView(
+    string LaneId, string Label, FactoryLaneState State,
+    string ModelId, string ProviderId);
+
+public sealed record FactoryRouteView(
+    FactoryRouteStatus Status, string? Risk,
+    bool? TouchesInterface, bool? TouchesSecurity,
+    int? MaxReviewRounds, int? MaxGateReturns,
+    IReadOnlyList<FactoryLaneView> Lanes);
+
+/// <summary>Detached job evidence read by PipelineViews.</summary>
+public sealed record FactoryJobFacts(
+    string ProjectId,
+    string JobId,
+    string Status,
+    string AwaitingOwnerReason,
+    string AwaitingOwnerLane,
+    string Risk,
+    long? ReportedTimeMs,
+    FactoryRouteView Route,
+    int? PullRequestNumber,
+    int? TaskIndex,
+    int? TaskCount,
+    int? CurrentRound,
+    int? ReviewReturns,
+    int? GateReturns,
+    string? RejectionReason = null,
+    string? PushError = null,
+    string? MergeError = null,
+    string? WorktreeError = null);
+
 public enum FactoryLoadStatus
 {
     Loading,
