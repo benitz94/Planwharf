@@ -86,38 +86,6 @@ public sealed record PipelineExplainerView(
 
 public sealed record PipelineJobStageDetail(string StageName, string Summary);
 
-// Recorded routing snapshot. FactoryRouteView remains a single edge, so lanes,
-// touch flags and limits live here until that contract can carry them.
-public enum RecordedRouteStatus
-{
-    NotRecorded,
-    Ready,
-    Unavailable
-}
-
-public enum RecordedLaneState
-{
-    Chosen,
-    Skipped,
-    Unknown
-}
-
-public sealed record RecordedLaneView(
-    string LaneId,
-    string Label,
-    RecordedLaneState State,
-    string ModelId,
-    string ProviderId);
-
-public sealed record RecordedRouteView(
-    RecordedRouteStatus Status,
-    string? Risk,
-    bool? TouchesInterface,
-    bool? TouchesSecurity,
-    int? MaxReviewRounds,
-    int? MaxGateReturns,
-    IReadOnlyList<RecordedLaneView> Lanes);
-
 public sealed record PipelineJobRow(
     string JobId,
     string Title,
@@ -134,8 +102,7 @@ public sealed record PipelineJobRow(
     bool CanDrop,
     IReadOnlyList<PipelineJobStageDetail> StageDetails,
     PipelineStageStrip? Strip = null,
-    FactoryJobFacts? FactoryFacts = null,
-    RecordedRouteView? RecordedRoute = null);
+    FactoryJobFacts? FactoryFacts = null);
 
 public sealed record PipelineProjectView(
     string ProjectId,
@@ -259,8 +226,16 @@ public static class PipelineViews
             FileSystemInfo info = (attributes & FileAttributes.Directory) != 0
                 ? new DirectoryInfo(current) : new FileInfo(current);
             var target = info.ResolveLinkTarget(returnFinalTarget: false);
-            if (target is null || !TryResolveContainedPath(root, target.FullName, out current, links + 1))
+            try
+            {
+                if (target is null || !TryResolveContainedPath(root, target.FullName, out current, links + 1))
+                    return false;
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                // A recorded link with a missing target is unusable evidence.
                 return false;
+            }
         }
         effectivePath = current;
         return true;
@@ -309,7 +284,10 @@ public static class PipelineViews
                 using var reader = new StreamReader(stream);
                 text = reader.ReadToEnd();
             }
-            var node = JsonNode.Parse(text);
+            var node = JsonNode.Parse(text, documentOptions: new JsonDocumentOptions
+            {
+                AllowDuplicateProperties = false
+            });
             return node is null or JsonObject
                 ? new(ContainedReadStatus.Success, node as JsonObject)
                 : new(ContainedReadStatus.Malformed);
@@ -360,9 +338,11 @@ public static class PipelineViews
             return new PipelineProjectView(validProjectId, [], GetWorkflowExplainer(validProjectId));
         }
 
+        // The project directory establishes ownership even for legacy files without IDs.
         var projectDir = Path.Combine(effectivePipelineDir, validProjectId);
         if (!Directory.Exists(projectDir) ||
-            !IsLinkTargetContained(new DirectoryInfo(projectDir), effectivePipelineDir, out var effectiveProjectDir))
+            !IsLinkTargetContained(new DirectoryInfo(projectDir), effectivePipelineDir, out var effectiveProjectDir) ||
+            !string.Equals(projectDir, effectiveProjectDir, StringComparison.Ordinal))
         {
             return new PipelineProjectView(validProjectId, [], GetWorkflowExplainer(validProjectId));
         }
@@ -548,26 +528,28 @@ public static class PipelineViews
                 }
             }
 
-            AddStageDetail("Intake", ReadJson(effectiveJobDir, "intake.json"));
-            AddStageDetail("Acceptance", ReadJson(effectiveJobDir, "revisions", "1", "acceptance.json"));
+            JsonObject? ReadJobFile(params string[] segments) =>
+                MatchingJobFile(ReadJson(effectiveJobDir, segments), validProjectId, jobId);
+
+            AddStageDetail("Intake", ReadJobFile("intake.json"));
+            AddStageDetail("Acceptance", ReadJobFile("revisions", "1", "acceptance.json"));
             var routingRead = ReadContainedJson(effectiveJobDir, ["routing.json"], readText);
-            var routingObj = routingRead.Value;
+            var routingObj = MatchingJobFile(routingRead.Value, validProjectId, jobId);
             AddStageDetail("Routing", routingObj);
-            var pullRequestObj = ReadJson(effectiveJobDir, "pull-request.json");
-            var mergeObj = ReadJson(effectiveJobDir, "merge.json");
+            var pullRequestObj = ReadJobFile("pull-request.json");
+            var mergeObj = ReadJobFile("merge.json");
             AddStageDetail("Pull Request", pullRequestObj);
             AddStageDetail("Merge", mergeObj);
 
-            var specObj = ReadJson(effectiveJobDir, "revisions", "1", "spec.json")
-                ?? ReadJson(effectiveJobDir, "spec.json");
+            var firstRevisionSpec = ReadJobFile("revisions", "1", "spec.json");
+            var legacySpec = firstRevisionSpec is null ? ReadJobFile("spec.json") : null;
+            var specObj = firstRevisionSpec ?? legacySpec;
             var strip = BuildStageStrip(status, awaitingReason, schedReason, jobObj, routingObj, specObj);
             var revision = RecordedInt(jobObj["specRevision"], 1);
             var factsSpec = revision is > 1
-                ? ReadJson(effectiveJobDir, "revisions", revision.Value.ToString(CultureInfo.InvariantCulture), "spec.json")
-                    ?? ReadJson(effectiveJobDir, "spec.json")
+                ? ReadJobFile("revisions", revision.Value.ToString(CultureInfo.InvariantCulture), "spec.json")
+                    ?? (firstRevisionSpec is null ? legacySpec : ReadJobFile("spec.json"))
                 : specObj;
-            if (factsSpec is not null && !MatchesJobIdentity(factsSpec, validProjectId, jobId))
-                factsSpec = null;
 
             var recordedRoute = ReadRecordedRoute(validProjectId, jobId, jobObj, routingRead);
             rows.Add(new PipelineJobRow(
@@ -586,8 +568,7 @@ public static class PipelineViews
                 CanDrop: canDrop,
                 StageDetails: stageDetails,
                 Strip: strip,
-                FactoryFacts: ReadFactoryFacts(validProjectId, jobId, jobObj, pullRequestObj, mergeObj, factsSpec, recordedRoute),
-                RecordedRoute: recordedRoute));
+                FactoryFacts: ReadFactoryFacts(validProjectId, jobId, jobObj, pullRequestObj, mergeObj, factsSpec, recordedRoute)));
         }
 
         return new PipelineProjectView(validProjectId, rows, GetWorkflowExplainer(validProjectId), recordedMaxConcurrentJobs);
@@ -610,14 +591,13 @@ public static class PipelineViews
         MatchesOptionalId(obj, "projectId", projectId) && MatchesOptionalId(obj, "jobId", jobId) &&
         MatchesOptionalId(obj, "id", jobId);
 
+    static JsonObject? MatchingJobFile(JsonObject? obj, string projectId, string jobId) =>
+        obj is not null && MatchesJobIdentity(obj, projectId, jobId) ? obj : null;
+
     static FactoryJobFacts ReadFactoryFacts(
         string projectId, string jobId, JsonObject job, JsonObject? pullRequest, JsonObject? merge, JsonObject? spec,
-        RecordedRouteView route)
+        FactoryRouteView route)
     {
-        int? PullRequestNumber(JsonObject? source, string field) =>
-            source is not null && MatchesJobIdentity(source, projectId, jobId)
-                ? RecordedInt(source[field], 1) : null;
-
         var tasks = ReadTaskFacts(job, spec);
         return new FactoryJobFacts(
             ProjectId: projectId,
@@ -627,9 +607,9 @@ public static class PipelineViews
             AwaitingOwnerLane: RecordedString(job["awaitingOwnerLane"]) ?? "",
             Risk: RecordedString(job["risk"]) ?? "",
             ReportedTimeMs: RecordedMilliseconds(job["reportedTimeMs"]),
-            Route: PublishRoute(jobId, route),
-            PullRequestNumber: PullRequestNumber(pullRequest, "number") ??
-                PullRequestNumber(merge, "pullRequestNumber") ?? RecordedInt(job["pullRequestNumber"], 1),
+            Route: route,
+            PullRequestNumber: RecordedInt(pullRequest?["number"], 1) ??
+                RecordedInt(merge?["pullRequestNumber"], 1) ?? RecordedInt(job["pullRequestNumber"], 1),
             TaskIndex: tasks.Index,
             TaskCount: tasks.Count,
             CurrentRound: tasks.Round,
@@ -641,21 +621,7 @@ public static class PipelineViews
             WorktreeError: RecordedString(job["worktreeError"]));
     }
 
-    // Coarse stand-in for the edge-shaped FactoryRouteView: Pending means not
-    // recorded, Assigned means ready, Rejected means unavailable. Lane evidence
-    // stays on RecordedRoute and is never invented from this edge.
-    static FactoryRouteView PublishRoute(string jobId, RecordedRouteView route) => new(
-        RouteId: jobId,
-        FromLaneId: "",
-        ToLaneId: "",
-        Status: route.Status switch
-        {
-            RecordedRouteStatus.Ready => FactoryRouteStatus.Assigned,
-            RecordedRouteStatus.Unavailable => FactoryRouteStatus.Rejected,
-            _ => FactoryRouteStatus.Pending
-        });
-
-    static RecordedRouteView ReadRecordedRoute(
+    static FactoryRouteView ReadRecordedRoute(
         string projectId, string jobId, JsonObject job, ContainedJsonRead routing)
     {
         if (routing.Status == ContainedReadStatus.Missing)
@@ -674,47 +640,50 @@ public static class PipelineViews
         return job["firstBuilderStarted"] is JsonValue started && started.GetValueKind() == JsonValueKind.True;
     }
 
-    static RecordedRouteView ReadRoutingSnapshot(string projectId, string jobId, JsonObject snapshot)
+    static FactoryRouteView ReadRoutingSnapshot(string projectId, string jobId, JsonObject snapshot)
     {
         // A foreign snapshot must not lend its roster to this job.
         if (!MatchesJobIdentity(snapshot, projectId, jobId))
             return UnknownRoute();
 
-        var risk = CanonicalRisk(snapshot["risk"]);
+        var risk = RecordedString(snapshot["risk"]);
+        if (!PipelineBuild.ValidRisks.Contains(risk, StringComparer.OrdinalIgnoreCase))
+            risk = null;
         var touchesInterface = StrictBool(snapshot["touchesInterface"]);
         var touchesSecurity = StrictBool(snapshot["touchesSecurity"]);
-        // dropped and rowsUsed stay unread so rejected candidates never become assignments.
-        var skipTrusted = !snapshot.ContainsKey("skippedLanes") || snapshot["skippedLanes"] is JsonArray;
-        var skipped = ReadSkippedLanes(snapshot["skippedLanes"]);
+        var skipped = ReadSkippedLanes(snapshot);
         var chosen = snapshot["chosen"] as JsonObject;
-        var lanes = new RecordedLaneView[PipelineBuild.AllLanes.Length];
-        var coherent = risk is not null && touchesInterface is not null && touchesSecurity is not null && skipTrusted;
+        var lanes = new FactoryLaneView[PipelineBuild.AllLanes.Length];
+        var coherent = risk is not null && touchesInterface is not null && touchesSecurity is not null;
         for (var i = 0; i < lanes.Length; i++)
         {
             lanes[i] = ClassifyLane(
-                PipelineBuild.AllLanes[i], chosen, skipped, skipTrusted, touchesInterface, touchesSecurity);
-            if (lanes[i].State == RecordedLaneState.Unknown)
+                PipelineBuild.AllLanes[i], chosen, skipped, touchesInterface, touchesSecurity);
+            if (lanes[i].State == FactoryLaneState.Unknown)
                 coherent = false;
         }
 
-        return new RecordedRouteView(
-            coherent ? RecordedRouteStatus.Ready : RecordedRouteStatus.Unavailable,
+        return new FactoryRouteView(
+            coherent ? FactoryRouteStatus.Ready : FactoryRouteStatus.Unavailable,
             risk,
             touchesInterface,
             touchesSecurity,
-            StrictPositiveInt(snapshot["maxReviewRounds"]),
-            StrictPositiveInt(snapshot["maxGateReturns"]),
+            RecordedInt(snapshot["maxReviewRounds"], 1),
+            RecordedInt(snapshot["maxGateReturns"], 1),
             Freeze(lanes));
     }
 
-    static RecordedLaneView ClassifyLane(
-        string laneId, JsonObject? chosen, HashSet<string> skipped, bool skipTrusted,
+    static FactoryLaneView ClassifyLane(
+        string laneId, JsonObject? chosen, HashSet<string>? skipped,
         bool? touchesInterface, bool? touchesSecurity)
     {
+        if (skipped is null)
+            return Lane(laneId, FactoryLaneState.Unknown);
+
         var choice = ReadChoice(chosen, laneId);
-        var listedSkipped = skipTrusted && skipped.Contains(laneId);
+        var listedSkipped = skipped.Contains(laneId);
         if (choice.Present && listedSkipped)
-            return Lane(laneId, RecordedLaneState.Unknown);
+            return Lane(laneId, FactoryLaneState.Unknown);
 
         bool? required = laneId switch
         {
@@ -724,16 +693,16 @@ public static class PipelineViews
             _ => null
         };
         if (required is null || (choice.Present && !choice.Valid))
-            return Lane(laneId, RecordedLaneState.Unknown);
+            return Lane(laneId, FactoryLaneState.Unknown);
         if (required == true)
         {
             return choice.Valid
-                ? Lane(laneId, RecordedLaneState.Chosen, choice.ModelId, choice.ProviderId)
-                : Lane(laneId, RecordedLaneState.Unknown);
+                ? Lane(laneId, FactoryLaneState.Chosen, choice.ModelId, choice.ProviderId)
+                : Lane(laneId, FactoryLaneState.Unknown);
         }
         return !choice.Present && listedSkipped
-            ? Lane(laneId, RecordedLaneState.Skipped)
-            : Lane(laneId, RecordedLaneState.Unknown);
+            ? Lane(laneId, FactoryLaneState.Skipped)
+            : Lane(laneId, FactoryLaneState.Unknown);
     }
 
     readonly record struct LaneChoice(bool Present, bool Valid, string ProviderId, string ModelId)
@@ -752,33 +721,21 @@ public static class PipelineViews
         return new LaneChoice(true, true, provider, modelId);
     }
 
-    static HashSet<string> ReadSkippedLanes(JsonNode? node)
+    static HashSet<string>? ReadSkippedLanes(JsonObject snapshot)
     {
         var skipped = new HashSet<string>(StringComparer.Ordinal);
-        if (node is not JsonArray array)
+        if (!snapshot.TryGetPropertyValue("skippedLanes", out var node))
             return skipped;
+        if (node is not JsonArray array)
+            return null;
         foreach (var item in array)
         {
-            if (item is not JsonValue value || value.GetValueKind() != JsonValueKind.String)
-                continue;
-            var lane = value.GetValue<string>();
-            if (Array.IndexOf(PipelineBuild.AllLanes, lane) >= 0)
-                skipped.Add(lane);
+            var lane = RecordedString(item);
+            if (string.IsNullOrWhiteSpace(lane))
+                return null;
+            skipped.Add(lane);
         }
         return skipped;
-    }
-
-    static string? CanonicalRisk(JsonNode? node)
-    {
-        if (node is not JsonValue value || value.GetValueKind() != JsonValueKind.String)
-            return null;
-        var text = value.GetValue<string>();
-        foreach (var risk in PipelineBuild.ValidRisks)
-        {
-            if (string.Equals(text, risk, StringComparison.OrdinalIgnoreCase))
-                return risk;
-        }
-        return null;
     }
 
     static bool? StrictBool(JsonNode? node)
@@ -793,13 +750,6 @@ public static class PipelineViews
         };
     }
 
-    static int? StrictPositiveInt(JsonNode? node)
-    {
-        if (node is not JsonValue value || value.GetValueKind() != JsonValueKind.Number)
-            return null;
-        return value.TryGetValue<int>(out var number) && number >= 1 ? number : null;
-    }
-
     static bool StrictId(JsonNode? node, out string id)
     {
         id = "";
@@ -809,8 +759,8 @@ public static class PipelineViews
         return !string.IsNullOrWhiteSpace(id);
     }
 
-    static RecordedLaneView Lane(
-        string laneId, RecordedLaneState state, string modelId = "", string providerId = "") =>
+    static FactoryLaneView Lane(
+        string laneId, FactoryLaneState state, string modelId = "", string providerId = "") =>
         new(laneId, LaneLabel(laneId), state, modelId, providerId);
 
     static string LaneLabel(string laneId) => laneId switch
@@ -822,19 +772,19 @@ public static class PipelineViews
         _ => laneId
     };
 
-    static RecordedRouteView NotRecordedRoute() => new(
-        RecordedRouteStatus.NotRecorded, null, null, null, null, null, Freeze([]));
+    static FactoryRouteView NotRecordedRoute() => new(
+        FactoryRouteStatus.NotRecorded, null, null, null, null, null, Freeze([]));
 
-    static RecordedRouteView UnknownRoute()
+    static FactoryRouteView UnknownRoute()
     {
-        var lanes = new RecordedLaneView[PipelineBuild.AllLanes.Length];
+        var lanes = new FactoryLaneView[PipelineBuild.AllLanes.Length];
         for (var i = 0; i < lanes.Length; i++)
-            lanes[i] = Lane(PipelineBuild.AllLanes[i], RecordedLaneState.Unknown);
-        return new(RecordedRouteStatus.Unavailable, null, null, null, null, null, Freeze(lanes));
+            lanes[i] = Lane(PipelineBuild.AllLanes[i], FactoryLaneState.Unknown);
+        return new(FactoryRouteStatus.Unavailable, null, null, null, null, null, Freeze(lanes));
     }
 
-    static IReadOnlyList<RecordedLaneView> Freeze(RecordedLaneView[] lanes) =>
-        new System.Collections.ObjectModel.ReadOnlyCollection<RecordedLaneView>(lanes);
+    static IReadOnlyList<FactoryLaneView> Freeze(FactoryLaneView[] lanes) =>
+        new System.Collections.ObjectModel.ReadOnlyCollection<FactoryLaneView>(lanes);
 
     static (int? Index, int? Count, int? Round, int? ReviewReturns, int? GateReturns) ReadTaskFacts(
         JsonObject job, JsonObject? spec)

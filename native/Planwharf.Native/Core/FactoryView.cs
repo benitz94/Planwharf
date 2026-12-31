@@ -4,54 +4,20 @@ using Planwharf.Engine;
 
 namespace Planwharf.Native.Core;
 
-/// <summary>
-/// State of a factory lane (pipeline stage container).
-/// </summary>
-public enum FactoryLaneState
-{
-    Queued,          // Waiting to start
-    Active,          // Currently being worked on
-    Completed,       // Finished successfully
-    Failed,          // Encountered an error
-    Dropped          // Abandoned/dropped from pipeline
-}
+public enum FactoryLaneState { Chosen, Skipped, Unknown }
+public enum FactoryRouteStatus { NotRecorded, Ready, Unavailable }
 
-/// <summary>
-/// Status of a factory route (assignment between lanes).
-/// </summary>
-public enum FactoryRouteStatus
-{
-    Pending,         // Route not yet assigned
-    Assigned,        // Lanes selected, waiting for work to start
-    InProgress,      // Active work in both lanes
-    Rejected,        // Route rejected by gate
-    Completed,       // Both lanes done successfully
-    Stalled          // Stuck waiting (quota, approval, etc.)
-}
-
-/// <summary>
-/// View of a single lane within the factory assembly line.
-/// </summary>
 public sealed record FactoryLaneView(
-    string LaneId,
-    string LaneName,
-    FactoryLaneState State,
-    long? SequenceNumber = null,
-    int? OwnerCount = null);
+    string LaneId, string Label, FactoryLaneState State,
+    string ModelId, string ProviderId);
 
-/// <summary>
-/// View of a route connecting two lanes in the factory assembly line.
-/// </summary>
 public sealed record FactoryRouteView(
-    string RouteId,
-    string FromLaneId,
-    string ToLaneId,
-    FactoryRouteStatus Status,
-    string? RejectionReason = null);
+    FactoryRouteStatus Status, string? Risk,
+    bool? TouchesInterface, bool? TouchesSecurity,
+    int? MaxReviewRounds, int? MaxGateReturns,
+    IReadOnlyList<FactoryLaneView> Lanes);
 
-/// <summary>
-/// Raw error reasons for a job that was rejected at some stage.
-/// </summary>
+/// <summary>Detached job evidence read by PipelineViews.</summary>
 public sealed record FactoryJobFacts(
     string ProjectId,
     string JobId,
@@ -67,10 +33,10 @@ public sealed record FactoryJobFacts(
     int? CurrentRound,
     int? ReviewReturns,
     int? GateReturns,
-    string? RejectionReason = null,        // Raw rejection reason from job metadata
-    string? PushError = null,              // Raw error during push to main/remote
-    string? MergeError = null,             // Raw error during merge operation
-    string? WorktreeError = null);         // Raw error in worktree operations
+    string? RejectionReason = null,
+    string? PushError = null,
+    string? MergeError = null,
+    string? WorktreeError = null);
 
 public enum FactoryLoadStatus
 {

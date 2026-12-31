@@ -1499,48 +1499,47 @@ public sealed class PipelineViewTests : IDisposable
 
         var view = PipelineViews.ReadProjectView(Attempts(), ProjectAlpha);
         var row = Assert.Single(view.Jobs);
-        var route = row.RecordedRoute;
+        var route = row.FactoryFacts!.Route;
         Assert.NotNull(route);
-        Assert.Equal(RecordedRouteStatus.Ready, route!.Status);
+        Assert.Equal(FactoryRouteStatus.Ready, route!.Status);
         Assert.Equal(risk, route.Risk);
         Assert.Equal(touchesInterface, route.TouchesInterface);
         Assert.Equal(touchesSecurity, route.TouchesSecurity);
         Assert.Equal(4, route.MaxReviewRounds);
         Assert.Equal(3, route.MaxGateReturns);
-        Assert.Equal(FactoryRouteStatus.Assigned, row.FactoryFacts!.Route.Status);
 
         Assert.Equal(ExpectedLaneOrder, route.Lanes.Select(l => l.LaneId).ToArray());
 
-        Assert.Equal(RecordedLaneState.Chosen, route.Lanes[0].State);
+        Assert.Equal(FactoryLaneState.Chosen, route.Lanes[0].State);
         Assert.Equal("vendor-builder", route.Lanes[0].ProviderId);
         Assert.Equal("builder-exact/1.2", route.Lanes[0].ModelId);
 
-        Assert.Equal(RecordedLaneState.Chosen, route.Lanes[1].State);
+        Assert.Equal(FactoryLaneState.Chosen, route.Lanes[1].State);
         Assert.Equal("vendor-code", route.Lanes[1].ProviderId);
         Assert.Equal("code-exact/3.4", route.Lanes[1].ModelId);
 
         if (touchesInterface)
         {
-            Assert.Equal(RecordedLaneState.Chosen, route.Lanes[2].State);
+            Assert.Equal(FactoryLaneState.Chosen, route.Lanes[2].State);
             Assert.Equal("vendor-ui", route.Lanes[2].ProviderId);
             Assert.Equal("ui-exact/5.6", route.Lanes[2].ModelId);
         }
         else
         {
-            Assert.Equal(RecordedLaneState.Skipped, route.Lanes[2].State);
+            Assert.Equal(FactoryLaneState.Skipped, route.Lanes[2].State);
             Assert.Equal("", route.Lanes[2].ProviderId);
             Assert.Equal("", route.Lanes[2].ModelId);
         }
 
         if (touchesSecurity)
         {
-            Assert.Equal(RecordedLaneState.Chosen, route.Lanes[3].State);
+            Assert.Equal(FactoryLaneState.Chosen, route.Lanes[3].State);
             Assert.Equal("unknown-sec-provider", route.Lanes[3].ProviderId);
             Assert.Equal("sec-exact/7.8", route.Lanes[3].ModelId);
         }
         else
         {
-            Assert.Equal(RecordedLaneState.Skipped, route.Lanes[3].State);
+            Assert.Equal(FactoryLaneState.Skipped, route.Lanes[3].State);
             Assert.Equal("", route.Lanes[3].ProviderId);
             Assert.Equal("", route.Lanes[3].ModelId);
         }
@@ -1586,14 +1585,14 @@ public sealed class PipelineViewTests : IDisposable
         WriteJsonFile(Path.Combine(JobDir(ProjectAlpha, Job1), "routing.json"), snapshot);
 
         var row = Assert.Single(PipelineViews.ReadProjectView(Attempts(), ProjectAlpha).Jobs);
-        var route = row.RecordedRoute!;
-        Assert.Equal(RecordedRouteStatus.Ready, route.Status);
+        var route = row.FactoryFacts!.Route!;
+        Assert.Equal(FactoryRouteStatus.Ready, route.Status);
         Assert.Equal(ExpectedLaneOrder, route.Lanes.Select(l => l.LaneId).ToArray());
         Assert.Equal("mystery-prov", route.Lanes[0].ProviderId);
         Assert.Equal("mystery-model-9", route.Lanes[0].ModelId);
-        Assert.Equal(RecordedLaneState.Skipped, route.Lanes[2].State);
+        Assert.Equal(FactoryLaneState.Skipped, route.Lanes[2].State);
         Assert.Equal("", route.Lanes[2].ModelId);
-        Assert.Equal(RecordedLaneState.Chosen, route.Lanes[3].State);
+        Assert.Equal(FactoryLaneState.Chosen, route.Lanes[3].State);
         Assert.Equal("acme-sec", route.Lanes[3].ProviderId);
         Assert.DoesNotContain(route.Lanes, l => l.ModelId is "dropped-ui" or "dropped-builder" or "row-ui-model" or "future-model");
     }
@@ -1623,13 +1622,13 @@ public sealed class PipelineViewTests : IDisposable
         WriteJsonFile(pathB, routingB);
 
         var first = PipelineViews.ReadProjectView(Attempts(), ProjectAlpha).Jobs.ToDictionary(j => j.JobId);
-        var earlierRouteA = first["job-a"].RecordedRoute!;
+        var earlierRouteA = first["job-a"].FactoryFacts!.Route!;
         Assert.Equal("model-a1", earlierRouteA.Lanes[0].ModelId);
         Assert.Equal(2, earlierRouteA.MaxReviewRounds);
-        Assert.Equal(RecordedLaneState.Skipped, earlierRouteA.Lanes[2].State);
-        Assert.Equal(RecordedLaneState.Chosen, first["job-b"].RecordedRoute!.Lanes[2].State);
-        Assert.Equal("model-b3", first["job-b"].RecordedRoute!.Lanes[2].ModelId);
-        Assert.Equal(5, first["job-b"].RecordedRoute!.MaxReviewRounds);
+        Assert.Equal(FactoryLaneState.Skipped, earlierRouteA.Lanes[2].State);
+        Assert.Equal(FactoryLaneState.Chosen, first["job-b"].FactoryFacts!.Route!.Lanes[2].State);
+        Assert.Equal("model-b3", first["job-b"].FactoryFacts!.Route!.Lanes[2].ModelId);
+        Assert.Equal(5, first["job-b"].FactoryFacts!.Route!.MaxReviewRounds);
 
         // Update job-a after a quota switch and extra review round limit
         var updatedA = BuildRoutingSnapshot(
@@ -1641,19 +1640,19 @@ public sealed class PipelineViewTests : IDisposable
         WriteJsonFile(pathA, updatedA);
 
         var second = PipelineViews.ReadProjectView(Attempts(), ProjectAlpha).Jobs.ToDictionary(j => j.JobId);
-        var laterRouteA = second["job-a"].RecordedRoute!;
+        var laterRouteA = second["job-a"].FactoryFacts!.Route!;
         Assert.Equal("model-a1-switch", laterRouteA.Lanes[0].ModelId);
         Assert.Equal("prov-a1-switch", laterRouteA.Lanes[0].ProviderId);
-        Assert.Equal(RecordedLaneState.Chosen, laterRouteA.Lanes[2].State);
+        Assert.Equal(FactoryLaneState.Chosen, laterRouteA.Lanes[2].State);
         Assert.Equal("model-a3-new", laterRouteA.Lanes[2].ModelId);
         Assert.Equal(6, laterRouteA.MaxReviewRounds);
         Assert.Equal(3, laterRouteA.MaxGateReturns);
 
         // job-b remains completely independent; earlier snapshot of job-a stays unchanged
-        Assert.Equal("model-b1", second["job-b"].RecordedRoute!.Lanes[0].ModelId);
+        Assert.Equal("model-b1", second["job-b"].FactoryFacts!.Route!.Lanes[0].ModelId);
         Assert.Equal("model-a1", earlierRouteA.Lanes[0].ModelId);
         Assert.Equal(2, earlierRouteA.MaxReviewRounds);
-        Assert.Equal(RecordedLaneState.Skipped, earlierRouteA.Lanes[2].State);
+        Assert.Equal(FactoryLaneState.Skipped, earlierRouteA.Lanes[2].State);
     }
 
     [Theory]
@@ -1675,15 +1674,14 @@ public sealed class PipelineViewTests : IDisposable
         WriteJob(ProjectAlpha, Job1, status, risk: "medium", timeMs: 12_000);
 
         var row = Assert.Single(PipelineViews.ReadProjectView(Attempts(), ProjectAlpha).Jobs);
-        Assert.NotNull(row.RecordedRoute);
-        Assert.Equal(RecordedRouteStatus.NotRecorded, row.RecordedRoute!.Status);
-        Assert.Null(row.RecordedRoute.Risk);
-        Assert.Null(row.RecordedRoute.TouchesInterface);
-        Assert.Null(row.RecordedRoute.TouchesSecurity);
-        Assert.Null(row.RecordedRoute.MaxReviewRounds);
-        Assert.Null(row.RecordedRoute.MaxGateReturns);
-        Assert.Empty(row.RecordedRoute.Lanes);
-        Assert.Equal(FactoryRouteStatus.Pending, row.FactoryFacts!.Route.Status);
+        Assert.NotNull(row.FactoryFacts!.Route);
+        Assert.Equal(FactoryRouteStatus.NotRecorded, row.FactoryFacts!.Route!.Status);
+        Assert.Null(row.FactoryFacts!.Route.Risk);
+        Assert.Null(row.FactoryFacts!.Route.TouchesInterface);
+        Assert.Null(row.FactoryFacts!.Route.TouchesSecurity);
+        Assert.Null(row.FactoryFacts!.Route.MaxReviewRounds);
+        Assert.Null(row.FactoryFacts!.Route.MaxGateReturns);
+        Assert.Empty(row.FactoryFacts!.Route.Lanes);
         Assert.Equal(status, row.FactoryFacts.Status);
         Assert.Equal(12_000L, row.FactoryFacts.ReportedTimeMs);
     }
@@ -1712,16 +1710,15 @@ public sealed class PipelineViewTests : IDisposable
         });
 
         var row = Assert.Single(PipelineViews.ReadProjectView(Attempts(), ProjectAlpha).Jobs);
-        Assert.NotNull(row.RecordedRoute);
-        Assert.Equal(RecordedRouteStatus.Unavailable, row.RecordedRoute!.Status);
-        Assert.Equal(ExpectedLaneOrder, row.RecordedRoute.Lanes.Select(l => l.LaneId).ToArray());
-        Assert.All(row.RecordedRoute.Lanes, lane =>
+        Assert.NotNull(row.FactoryFacts!.Route);
+        Assert.Equal(FactoryRouteStatus.Unavailable, row.FactoryFacts!.Route!.Status);
+        Assert.Equal(ExpectedLaneOrder, row.FactoryFacts!.Route.Lanes.Select(l => l.LaneId).ToArray());
+        Assert.All(row.FactoryFacts!.Route.Lanes, lane =>
         {
-            Assert.Equal(RecordedLaneState.Unknown, lane.State);
+            Assert.Equal(FactoryLaneState.Unknown, lane.State);
             Assert.Equal("", lane.ProviderId);
             Assert.Equal("", lane.ModelId);
         });
-        Assert.Equal(FactoryRouteStatus.Rejected, row.FactoryFacts!.Route.Status);
         Assert.Equal(status, row.FactoryFacts.Status);
         Assert.Equal("high", row.FactoryFacts.Risk);
         Assert.Equal(34_000L, row.FactoryFacts.ReportedTimeMs);
@@ -1741,9 +1738,9 @@ public sealed class PipelineViewTests : IDisposable
         });
 
         var row = Assert.Single(PipelineViews.ReadProjectView(Attempts(), ProjectAlpha).Jobs);
-        Assert.Equal(RecordedRouteStatus.Unavailable, row.RecordedRoute!.Status);
-        Assert.Equal(4, row.RecordedRoute.Lanes.Count);
-        Assert.All(row.RecordedRoute.Lanes, l => Assert.Equal(RecordedLaneState.Unknown, l.State));
+        Assert.Equal(FactoryRouteStatus.Unavailable, row.FactoryFacts!.Route!.Status);
+        Assert.Equal(4, row.FactoryFacts!.Route.Lanes.Count);
+        Assert.All(row.FactoryFacts!.Route.Lanes, l => Assert.Equal(FactoryLaneState.Unknown, l.State));
     }
 
     [Theory]
@@ -1759,10 +1756,9 @@ public sealed class PipelineViewTests : IDisposable
         File.WriteAllText(Path.Combine(JobDir(ProjectAlpha, Job1), "routing.json"), rawJson);
 
         var row = Assert.Single(PipelineViews.ReadProjectView(Attempts(), ProjectAlpha).Jobs);
-        Assert.Equal(RecordedRouteStatus.Unavailable, row.RecordedRoute!.Status);
-        Assert.Equal(ExpectedLaneOrder, row.RecordedRoute.Lanes.Select(l => l.LaneId).ToArray());
-        Assert.All(row.RecordedRoute.Lanes, l => Assert.Equal(RecordedLaneState.Unknown, l.State));
-        Assert.Equal(FactoryRouteStatus.Rejected, row.FactoryFacts!.Route.Status);
+        Assert.Equal(FactoryRouteStatus.Unavailable, row.FactoryFacts!.Route!.Status);
+        Assert.Equal(ExpectedLaneOrder, row.FactoryFacts!.Route.Lanes.Select(l => l.LaneId).ToArray());
+        Assert.All(row.FactoryFacts!.Route.Lanes, l => Assert.Equal(FactoryLaneState.Unknown, l.State));
         Assert.Equal("building", row.FactoryFacts.Status);
         Assert.Equal(5_000L, row.FactoryFacts.ReportedTimeMs);
     }
@@ -1817,9 +1813,8 @@ public sealed class PipelineViewTests : IDisposable
 
         Assert.Equal(1, seamCalls);
         var row = Assert.Single(view.Jobs);
-        Assert.Equal(RecordedRouteStatus.Unavailable, row.RecordedRoute!.Status);
-        Assert.All(row.RecordedRoute.Lanes, l => Assert.Equal(RecordedLaneState.Unknown, l.State));
-        Assert.Equal(FactoryRouteStatus.Rejected, row.FactoryFacts!.Route.Status);
+        Assert.Equal(FactoryRouteStatus.Unavailable, row.FactoryFacts!.Route!.Status);
+        Assert.All(row.FactoryFacts!.Route.Lanes, l => Assert.Equal(FactoryLaneState.Unknown, l.State));
         Assert.Equal("reviewing", row.FactoryFacts.Status);
         Assert.Equal("medium", row.FactoryFacts.Risk);
         Assert.Equal(90_000L, row.FactoryFacts.ReportedTimeMs);
@@ -1881,32 +1876,65 @@ public sealed class PipelineViewTests : IDisposable
                      "mismatch-jobid", "mismatch-id", "mismatch-projectid"
                  })
         {
-            Assert.Equal(RecordedRouteStatus.Unavailable, map[id].RecordedRoute!.Status);
-            Assert.Equal(FactoryRouteStatus.Rejected, map[id].FactoryFacts!.Route.Status);
+            Assert.Equal(FactoryRouteStatus.Unavailable, map[id].FactoryFacts!.Route!.Status);
         }
 
         // Independent valid lanes stay Chosen while only bad/missing lanes become Unknown
-        Assert.Equal(RecordedLaneState.Unknown, map["missing-builder"].RecordedRoute!.Lanes[0].State);
-        Assert.Equal(RecordedLaneState.Chosen, map["missing-builder"].RecordedRoute!.Lanes[1].State);
-        Assert.Equal(RecordedLaneState.Chosen, map["missing-code"].RecordedRoute!.Lanes[0].State);
-        Assert.Equal(RecordedLaneState.Unknown, map["missing-code"].RecordedRoute!.Lanes[1].State);
-        Assert.Equal(RecordedLaneState.Unknown, map["bad-builder-model"].RecordedRoute!.Lanes[0].State);
-        Assert.Equal(RecordedLaneState.Unknown, map["bad-code-provider"].RecordedRoute!.Lanes[1].State);
+        Assert.Equal(FactoryLaneState.Unknown, map["missing-builder"].FactoryFacts!.Route!.Lanes[0].State);
+        Assert.Equal(FactoryLaneState.Chosen, map["missing-builder"].FactoryFacts!.Route!.Lanes[1].State);
+        Assert.Equal(FactoryLaneState.Chosen, map["missing-code"].FactoryFacts!.Route!.Lanes[0].State);
+        Assert.Equal(FactoryLaneState.Unknown, map["missing-code"].FactoryFacts!.Route!.Lanes[1].State);
+        Assert.Equal(FactoryLaneState.Unknown, map["bad-builder-model"].FactoryFacts!.Route!.Lanes[0].State);
+        Assert.Equal(FactoryLaneState.Unknown, map["bad-code-provider"].FactoryFacts!.Route!.Lanes[1].State);
 
         // Mismatched identities reject the entire snapshot (never borrow a foreign roster)
         foreach (var id in new[] { "mismatch-jobid", "mismatch-id", "mismatch-projectid" })
         {
-            Assert.All(map[id].RecordedRoute!.Lanes, l => Assert.Equal(RecordedLaneState.Unknown, l.State));
+            Assert.All(map[id].FactoryFacts!.Route!.Lanes, l => Assert.Equal(FactoryLaneState.Unknown, l.State));
         }
 
         // Invalid limits become null without fabricating defaults or rejecting coherent lanes
         foreach (var id in new[] { "bad-limits", "bad-limits-float" })
         {
-            var route = map[id].RecordedRoute!;
-            Assert.Equal(RecordedRouteStatus.Ready, route.Status);
+            var route = map[id].FactoryFacts!.Route!;
+            Assert.Equal(FactoryRouteStatus.Ready, route.Status);
             Assert.Null(route.MaxReviewRounds);
             Assert.Null(route.MaxGateReturns);
         }
+    }
+
+    [Fact]
+    public void RecordedRoute_InvalidSkippedEntries_DoNotConfirmAnyAssignment()
+    {
+        WriteJob(ProjectAlpha, Job1, "reviewing", risk: "low");
+        var snapshot = BuildRoutingSnapshot(Job1, "low", true, true);
+        snapshot["risk"] = "LoW";
+        var routePath = Path.Combine(JobDir(ProjectAlpha, Job1), "routing.json");
+        WriteJsonFile(routePath, snapshot);
+
+        var ready = Assert.Single(PipelineViews.ReadProjectView(Attempts(), ProjectAlpha).Jobs).FactoryFacts!.Route;
+        Assert.Equal(FactoryRouteStatus.Ready, ready.Status);
+        Assert.Equal("LoW", ready.Risk);
+        Assert.All(ready.Lanes, lane => Assert.Equal(FactoryLaneState.Chosen, lane.State));
+
+        snapshot["skippedLanes"] = new JsonArray(7);
+        WriteJsonFile(routePath, snapshot);
+        var unavailable = Assert.Single(PipelineViews.ReadProjectView(Attempts(), ProjectAlpha).Jobs).FactoryFacts!.Route;
+        Assert.Equal(FactoryRouteStatus.Unavailable, unavailable.Status);
+        Assert.All(unavailable.Lanes, lane => Assert.Equal(FactoryLaneState.Unknown, lane.State));
+    }
+
+    [Fact]
+    public void RecordedRoute_DanglingLinkIsUnavailableBeforeRouting()
+    {
+        WriteJob(ProjectAlpha, Job1, "queued", risk: "low");
+        var jobDir = JobDir(ProjectAlpha, Job1);
+        if (!TryCreateLinkForTest(Path.Combine(jobDir, "routing.json"),
+            Path.Combine(jobDir, "absent.json"), isDirectory: false))
+            return;
+
+        var row = Assert.Single(PipelineViews.ReadProjectView(Attempts(), ProjectAlpha).Jobs);
+        Assert.Equal(FactoryRouteStatus.Unavailable, row.FactoryFacts!.Route.Status);
     }
 
     [Fact]
@@ -1944,16 +1972,16 @@ public sealed class PipelineViewTests : IDisposable
 
         var map = PipelineViews.ReadProjectView(Attempts(), ProjectAlpha).Jobs.ToDictionary(j => j.JobId);
 
-        Assert.Equal(RecordedLaneState.Unknown, map["if-true-skip"].RecordedRoute!.Lanes[2].State);
-        Assert.Equal(RecordedLaneState.Unknown, map["if-true-both"].RecordedRoute!.Lanes[2].State);
-        Assert.Equal(RecordedLaneState.Unknown, map["if-false-chosen"].RecordedRoute!.Lanes[2].State);
-        Assert.Equal(RecordedLaneState.Unknown, map["sec-true-both"].RecordedRoute!.Lanes[3].State);
-        Assert.Equal(RecordedLaneState.Unknown, map["builder-skipped"].RecordedRoute!.Lanes[0].State);
-        Assert.Equal(RecordedLaneState.Unknown, map["code-skipped"].RecordedRoute!.Lanes[1].State);
+        Assert.Equal(FactoryLaneState.Unknown, map["if-true-skip"].FactoryFacts!.Route!.Lanes[2].State);
+        Assert.Equal(FactoryLaneState.Unknown, map["if-true-both"].FactoryFacts!.Route!.Lanes[2].State);
+        Assert.Equal(FactoryLaneState.Unknown, map["if-false-chosen"].FactoryFacts!.Route!.Lanes[2].State);
+        Assert.Equal(FactoryLaneState.Unknown, map["sec-true-both"].FactoryFacts!.Route!.Lanes[3].State);
+        Assert.Equal(FactoryLaneState.Unknown, map["builder-skipped"].FactoryFacts!.Route!.Lanes[0].State);
+        Assert.Equal(FactoryLaneState.Unknown, map["code-skipped"].FactoryFacts!.Route!.Lanes[1].State);
 
         foreach (var pair in map)
         {
-            Assert.Equal(RecordedRouteStatus.Unavailable, pair.Value.RecordedRoute!.Status);
+            Assert.Equal(FactoryRouteStatus.Unavailable, pair.Value.FactoryFacts!.Route!.Status);
         }
     }
 
@@ -1971,19 +1999,19 @@ public sealed class PipelineViewTests : IDisposable
 
         foreach (var id in new[] { "job-ready", "job-pre", "job-unavail" })
         {
-            var lanes1 = first[id].RecordedRoute!.Lanes;
-            var lanes2 = second[id].RecordedRoute!.Lanes;
+            var lanes1 = first[id].FactoryFacts!.Route!.Lanes;
+            var lanes2 = second[id].FactoryFacts!.Route!.Lanes;
             Assert.NotSame(lanes1, lanes2);
 
-            var asList = Assert.IsAssignableFrom<IList<RecordedLaneView>>(lanes1);
+            var asList = Assert.IsAssignableFrom<IList<FactoryLaneView>>(lanes1);
             Assert.True(asList.IsReadOnly);
             Assert.Throws<NotSupportedException>(() =>
-                asList.Add(new RecordedLaneView("x", "X", RecordedLaneState.Unknown, "", "")));
+                asList.Add(new FactoryLaneView("x", "X", FactoryLaneState.Unknown, "", "")));
             Assert.Throws<NotSupportedException>(() => asList.Clear());
             if (asList.Count > 0)
             {
                 Assert.Throws<NotSupportedException>(() =>
-                    asList[0] = new RecordedLaneView("x", "X", RecordedLaneState.Unknown, "", ""));
+                    asList[0] = new FactoryLaneView("x", "X", FactoryLaneState.Unknown, "", ""));
             }
         }
     }
@@ -2073,16 +2101,16 @@ public sealed class PipelineViewTests : IDisposable
 
         Assert.Equal(2, alpha.RecordedMaxConcurrentJobs);
         var alphaRow = Assert.Single(alpha.Jobs);
-        Assert.Equal("model-alpha", alphaRow.RecordedRoute!.Lanes[0].ModelId);
-        Assert.Equal(RecordedLaneState.Skipped, alphaRow.RecordedRoute.Lanes[2].State);
+        Assert.Equal("model-alpha", alphaRow.FactoryFacts!.Route!.Lanes[0].ModelId);
+        Assert.Equal(FactoryLaneState.Skipped, alphaRow.FactoryFacts!.Route.Lanes[2].State);
         Assert.Equal(101, alphaRow.FactoryFacts!.PullRequestNumber);
         Assert.Equal(2, alphaRow.FactoryFacts.TaskCount);
         Assert.Equal(1, alphaRow.FactoryFacts.CurrentRound);
 
         Assert.Equal(7, beta.RecordedMaxConcurrentJobs);
         var betaRow = Assert.Single(beta.Jobs);
-        Assert.Equal("model-beta", betaRow.RecordedRoute!.Lanes[0].ModelId);
-        Assert.Equal(RecordedLaneState.Chosen, betaRow.RecordedRoute.Lanes[2].State);
+        Assert.Equal("model-beta", betaRow.FactoryFacts!.Route!.Lanes[0].ModelId);
+        Assert.Equal(FactoryLaneState.Chosen, betaRow.FactoryFacts!.Route.Lanes[2].State);
         Assert.Equal(202, betaRow.FactoryFacts!.PullRequestNumber);
         Assert.Equal(4, betaRow.FactoryFacts.TaskCount);
         Assert.Equal(3, betaRow.FactoryFacts.CurrentRound);
@@ -2129,9 +2157,9 @@ public sealed class PipelineViewTests : IDisposable
 
         var map = PipelineViews.ReadProjectView(Attempts(), ProjectAlpha).Jobs.ToDictionary(j => j.JobId);
         Assert.DoesNotContain("job-prefix-dir-link", map.Keys);
-        Assert.Equal("safe-model", map[Job1].RecordedRoute!.Lanes[0].ModelId);
-        Assert.Equal(RecordedRouteStatus.Unavailable, map["job-sibling-link"].RecordedRoute!.Status);
-        Assert.DoesNotContain(map["job-sibling-link"].RecordedRoute!.Lanes, l => l.ModelId == "sibling-escape-model");
+        Assert.Equal("safe-model", map[Job1].FactoryFacts!.Route!.Lanes[0].ModelId);
+        Assert.Equal(FactoryRouteStatus.Unavailable, map["job-sibling-link"].FactoryFacts!.Route!.Status);
+        Assert.DoesNotContain(map["job-sibling-link"].FactoryFacts!.Route!.Lanes, l => l.ModelId == "sibling-escape-model");
     }
 
     [Fact]
@@ -2300,13 +2328,13 @@ public sealed class PipelineViewTests : IDisposable
         Assert.Equal(9, view.RecordedMaxConcurrentJobs);
         var map = view.Jobs.ToDictionary(j => j.JobId);
 
-        Assert.Equal("contained-route-sentinel", map[allowedJob].RecordedRoute!.Lanes[0].ModelId);
+        Assert.Equal("contained-route-sentinel", map[allowedJob].FactoryFacts!.Route!.Lanes[0].ModelId);
         Assert.Equal(321, map[allowedJob].FactoryFacts!.PullRequestNumber);
         Assert.Equal(5, map[allowedJob].FactoryFacts!.TaskCount);
         Assert.Equal(654, map[allowedMergeJob].FactoryFacts!.PullRequestNumber);
 
-        Assert.Equal(RecordedRouteStatus.Unavailable, map["job-ext-route"].RecordedRoute!.Status);
-        Assert.DoesNotContain(map["job-ext-route"].RecordedRoute!.Lanes, l => l.ModelId == "EXTERNAL_ROUTE_SENTINEL");
+        Assert.Equal(FactoryRouteStatus.Unavailable, map["job-ext-route"].FactoryFacts!.Route!.Status);
+        Assert.DoesNotContain(map["job-ext-route"].FactoryFacts!.Route!.Lanes, l => l.ModelId == "EXTERNAL_ROUTE_SENTINEL");
         Assert.Null(map["job-ext-pr"].FactoryFacts!.PullRequestNumber);
         Assert.Null(map["job-ext-merge"].FactoryFacts!.PullRequestNumber);
         Assert.Null(map["job-ext-spec-final"].FactoryFacts!.TaskCount);
@@ -2373,6 +2401,42 @@ public sealed class PipelineViewTests : IDisposable
         var escapedJobsView = PipelineViews.ReadProjectView(Attempts(), ProjectBeta);
         Assert.Equal(3, escapedJobsView.RecordedMaxConcurrentJobs);
         Assert.Empty(escapedJobsView.Jobs);
+    }
+
+    [Fact]
+    public void FactoryFacts_AmbiguousOptionalJson_KeepsJobAndDiscardsEvidence()
+    {
+        WriteJob(ProjectAlpha, Job1, "reviewing", risk: "low");
+        var jobDir = JobDir(ProjectAlpha, Job1);
+        File.WriteAllText(Path.Combine(jobDir, "routing.json"), """{"chosen":{"builder":{},"builder":{}}}""");
+        File.WriteAllText(Path.Combine(jobDir, "pull-request.json"), """{"number":18,"number":19}""");
+        File.WriteAllText(PipelineRun.ScheduleFile(Attempts(), ProjectAlpha),
+            """{"maxConcurrentJobs":4,"maxConcurrentJobs":5}""");
+
+        var view = PipelineViews.ReadProjectView(Attempts(), ProjectAlpha);
+        var row = Assert.Single(view.Jobs);
+        var facts = Assert.IsType<FactoryJobFacts>(row.FactoryFacts);
+        Assert.Null(view.RecordedMaxConcurrentJobs);
+        Assert.Null(facts.PullRequestNumber);
+        Assert.Equal(FactoryRouteStatus.Unavailable, facts.Route.Status);
+        Assert.All(facts.Route.Lanes, lane => Assert.Equal(FactoryLaneState.Unknown, lane.State));
+        Assert.Equal(7, row.Strip!.Stages.Count);
+    }
+
+    [Fact]
+    public void Containment_ProjectAliasCannotBorrowAnotherProjectsLegacySchedule()
+    {
+        var pipelineDir = Path.Combine(Attempts(), "pipeline");
+        var otherProject = Path.Combine(pipelineDir, ProjectBeta);
+        WriteJsonFile(Path.Combine(otherProject, "schedule.json"), new JsonObject { ["maxConcurrentJobs"] = 19 });
+        if (!TryCreateLinkForTest(Path.Combine(pipelineDir, ProjectAlpha), otherProject, isDirectory: true))
+            return;
+
+        var project = PipelineViews.ReadProjectView(Attempts(), ProjectAlpha, settings: null,
+            _ => throw new InvalidOperationException("The selected project's alias must not read any evidence."));
+        Assert.Null(project.RecordedMaxConcurrentJobs);
+        Assert.Empty(project.Jobs);
+        Assert.Equal(19, PipelineViews.ReadProjectView(Attempts(), ProjectBeta).RecordedMaxConcurrentJobs);
     }
 
     static string[] SnapshotInventory(string baseDir)
@@ -2470,10 +2534,10 @@ public sealed class PipelineViewTests : IDisposable
         Assert.Equal(4, v2.Jobs.Count);
         Assert.Equal(4, v3.Jobs.Count);
         Assert.Equal(4, vDenied.Jobs.Count);
-        Assert.Equal(RecordedRouteStatus.Unavailable,
-            vDenied.Jobs.Single(j => j.JobId == "job-valid").RecordedRoute!.Status);
-        Assert.Equal(RecordedRouteStatus.Ready,
-            v1.Jobs.Single(j => j.JobId == "job-valid").RecordedRoute!.Status);
+        Assert.Equal(FactoryRouteStatus.Unavailable,
+            vDenied.Jobs.Single(j => j.JobId == "job-valid").FactoryFacts!.Route!.Status);
+        Assert.Equal(FactoryRouteStatus.Ready,
+            v1.Jobs.Single(j => j.JobId == "job-valid").FactoryFacts!.Route!.Status);
 
         var after = SnapshotInventory(Attempts());
         Assert.Equal(before, after);
@@ -2514,7 +2578,7 @@ public sealed class PipelineViewTests : IDisposable
         var earlierView = PipelineViews.ReadProjectView(Attempts(), ProjectAlpha);
         var earlierRow = Assert.Single(earlierView.Jobs);
         var earlierFacts = earlierRow.FactoryFacts!;
-        var earlierRoute = earlierRow.RecordedRoute!;
+        var earlierRoute = earlierRow.FactoryFacts!.Route!;
         var earlierLanes = earlierRoute.Lanes.ToArray();
 
         // Mutate every fixture file on disk
@@ -2560,9 +2624,9 @@ public sealed class PipelineViewTests : IDisposable
         Assert.Equal(4, laterRow.FactoryFacts.CurrentRound);
         Assert.Equal(3, laterRow.FactoryFacts.ReviewReturns);
         Assert.Equal(2, laterRow.FactoryFacts.GateReturns);
-        Assert.Equal("model-2", laterRow.RecordedRoute!.Lanes[0].ModelId);
-        Assert.Equal(RecordedLaneState.Chosen, laterRow.RecordedRoute.Lanes[2].State);
-        Assert.Equal(5, laterRow.RecordedRoute.MaxReviewRounds);
+        Assert.Equal("model-2", laterRow.FactoryFacts!.Route!.Lanes[0].ModelId);
+        Assert.Equal(FactoryLaneState.Chosen, laterRow.FactoryFacts!.Route.Lanes[2].State);
+        Assert.Equal(5, laterRow.FactoryFacts!.Route.MaxReviewRounds);
 
         // Earlier view remains completely unchanged
         Assert.Equal(2, earlierView.RecordedMaxConcurrentJobs);
@@ -2577,7 +2641,7 @@ public sealed class PipelineViewTests : IDisposable
         Assert.Equal(0, earlierFacts.ReviewReturns);
         Assert.Equal(0, earlierFacts.GateReturns);
         Assert.Equal("model-1", earlierRoute.Lanes[0].ModelId);
-        Assert.Equal(RecordedLaneState.Skipped, earlierRoute.Lanes[2].State);
+        Assert.Equal(FactoryLaneState.Skipped, earlierRoute.Lanes[2].State);
         Assert.Equal(2, earlierRoute.MaxReviewRounds);
         Assert.Equal(earlierLanes, earlierRoute.Lanes.ToArray());
     }
