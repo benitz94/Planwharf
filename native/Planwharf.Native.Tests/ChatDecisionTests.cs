@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Input;
@@ -1119,6 +1120,41 @@ public class ChatDecisionTests : IDisposable
         finally { Strings.CurrentLanguage = old; }
     }
 
+    // Owner, 31 December 2026: the box took one line and kept only the first line of a pasted answer, so a long answer had
+    // to go in the chat with the lead.
+    [AvaloniaFact]
+    public async Task A_long_answer_with_many_lines_is_kept_whole_and_enter_sends_it()
+    {
+        var long1 = "Done. The new report is in artifacts/run/report.json.\n" + string.Join("\n", Enumerable.Range(1, 9).Select(i => $"{i}. Compare the choice and the probability of row {i} with the official model, and say it when one is missing."));
+        var state = OneDecision(Decision("d-long", "The crew cannot go on without you. It needs the real comparison."));
+        var service = new RecordingConnection { Snapshot = state };
+        var window = Open(state);
+        try
+        {
+            window.Connect(new PlanwharfApi(service));
+            TextBox Box() => Assert.Single(Card(window, "The crew cannot go on without you. It needs the real comparison.").GetVisualDescendants().OfType<TextBox>());
+            var empty = Box().Bounds.Height;
+            Assert.True(empty >= 46, $"the empty box is as high as the one of the chat, not {empty}");
+            await window.Clipboard!.SetTextAsync(long1);
+            Box().Focus();
+            Box().Paste();
+            await Until(() => Box().Text?.Length > 0);
+            window.UpdateLayout();
+            Assert.Equal(long1, Box().Text!.ReplaceLineEndings("\n"));
+            Assert.InRange(Box().Bounds.Height, empty + 60, 240);
+
+            Box().CaretIndex = Box().Text!.Length;
+            window.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.Shift);
+            Assert.EndsWith("\n", Box().Text!.ReplaceLineEndings("\n"));
+            Assert.DoesNotContain(service.Calls.ToArray(), call => call.Path == "/api/decisions/answer");
+            window.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
+            await Until(() => service.Calls.ToArray().Any(call => call.Path == "/api/decisions/answer"));
+            var sent = JsonNode.Parse(service.Calls.ToArray().First(call => call.Path == "/api/decisions/answer").Body!)!;
+            Assert.Equal(long1, sent["answer"]!.GetValue<string>().ReplaceLineEndings("\n"));
+        }
+        finally { window.Close(); }
+    }
+
     [AvaloniaFact]
     public void Every_button_and_the_text_box_have_an_automation_name()
     {
@@ -1238,7 +1274,7 @@ public class ChatDecisionTests : IDisposable
             var actions = Assert.Single(card.GetVisualDescendants().OfType<WrapPanel>());
             Assert.True(actions.Children.OfType<Button>().Select(button => button.Bounds.Y).Distinct().Count() > 1,
                 "Choice and delegate actions should occupy multiple rows at 900px.");
-            foreach (var control in card.GetVisualDescendants().OfType<Control>().Where(control => control is Avalonia.Controls.Button or TextBox))
+            foreach (var control in card.GetVisualDescendants().OfType<Control>().Where(control => control is Avalonia.Controls.Button or TextBox && control.TemplatedParent is not ScrollBar))
             {
                 Assert.True(control.IsEnabled && control.Focusable);
                 Assert.True(control.Bounds.Width > 0 && control.Bounds.Height > 0);

@@ -71,9 +71,10 @@ public class OwnerNeedsTests
         }
         finally
         {
-            // Git keeps its objects read-only, and Windows does not delete a read-only file.
-            foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories)) File.SetAttributes(file, FileAttributes.Normal);
-            try { Directory.Delete(dir, true); } catch (IOException) { }
+            // Git keeps its objects read-only, and Windows does not delete a read-only file. Only the project has them:
+            // the engine may still be saving its own state in the folder above.
+            if (project != null) foreach (var file in Directory.EnumerateFiles(Path.Combine(dir, "project"), "*", SearchOption.AllDirectories)) File.SetAttributes(file, FileAttributes.Normal);
+            try { Directory.Delete(dir, true); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         }
     }
 
@@ -220,6 +221,11 @@ public class OwnerNeedsTests
         Assert.Contains("The owner wrote to the lead: Gli attrezzi sono in ~/Attrezzi/fumo, usali", text);
         foreach (var other in new[] { "Blue", "Loop", "Still open", "secret", "/opt/other", "How is it going" }) Assert.DoesNotContain(other, text);
         Assert.Equal("", OwnerNeeds.Answers(decisions, asks, "c"));
+        // The latest answer may be long instructions: later work gets all of it, and the older ones stay short.
+        var long1 = string.Concat(Enumerable.Repeat("Read the report and compare every row. ", 120)) + "THE LAST LINE";
+        JsonObject Said(string id) => new() { ["id"] = id, ["projectId"] = "z", ["answeredBy"] = "owner", ["text"] = "What now?", ["answer"] = long1 };
+        Assert.EndsWith("THE LAST LINE", OwnerNeeds.Answers([Said("1")], null, "z").Split("\n>>>")[0]);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(OwnerNeeds.Answers([Said("1"), Said("2")], null, "z"), "THE LAST LINE"));
         Assert.Equal("", OwnerNeeds.Answers(null, null, "a"));
     }
 
