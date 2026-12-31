@@ -271,6 +271,7 @@ The crews so far use models from Anthropic, OpenAI, Google and xAI.
 - A finished part whose checks passed was yellow, "Stopped: goal part built"; it is now green, "Part 1 done: waiting for merge", and its alert says it is done (#463)
 - "Local" and "Ollama" were two companies for the same thing; now there is one, "Local", served by Ollama, and Magnitude is gone (#464)
 - Usage ranks the companies and the models by how much they worked in all projects, and shows how much the models on this computer did and how often each model was replaced (#464)
+- A test that failed halfway and passed at the end stopped finished work, because the run that passed was too far back in a Grok worker's log; the whole log counts now, and so does Planwharf's own run of the same project (#NEW)
 
 ## Details of earlier jobs
 
