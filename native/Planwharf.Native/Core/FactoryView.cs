@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Planwharf.Engine;
@@ -37,6 +38,57 @@ public sealed record FactoryJobFacts(
     string? PushError = null,
     string? MergeError = null,
     string? WorktreeError = null);
+
+public enum FactoryNodeId
+{
+    Requests,
+    Questions,
+    Specification,
+    Builds,
+    Tests,
+    Reviews,
+    Approve,
+    PullRequest,
+    YouDecide
+}
+
+public enum FactoryChipState
+{
+    WaitingForYou,
+    InProgress,
+    Done,
+    Inactive
+}
+
+public sealed record FactoryJobChip(
+    string ProjectId,
+    string JobId,
+    string Title,
+    FactoryNodeId Node,
+    FactoryChipState State,
+    string PlainWords,
+    string ElapsedTimeDisplay,
+    int? OpenQuestionCount,
+    int? PullRequestNumber,
+    FactoryRouteView Route);
+
+public sealed record FactoryQuestionView(
+    string ProjectId,
+    string JobId,
+    string DecisionId,
+    string JobTitle,
+    string Text,
+    string Suggestion,
+    bool Breaks,
+    DateTimeOffset? At,
+    IReadOnlyList<string> Choices);
+
+public sealed record FactoryAssemblyLineView(
+    string ProjectId,
+    IReadOnlyList<FactoryJobChip> Jobs,
+    IReadOnlyList<FactoryQuestionView> Questions,
+    bool QuestionsAvailable,
+    int? MaxConcurrentJobs);
 
 public enum FactoryLoadStatus
 {
@@ -127,6 +179,114 @@ public static class FactoryViews
             Message: "",
             Explainer: view.Explainer,
             PipelineView: view);
+    }
+
+    public static FactoryAssemblyLineView AssemblyLine(
+        PipelineProjectView view,
+        JsonNode? snapshot,
+        string language)
+    {
+        ArgumentNullException.ThrowIfNull(view);
+        _ = snapshot;
+
+        var lang = NormalizeLanguage(language);
+        var projectId = view.ProjectId ?? "";
+        var jobs = view.Jobs is null || view.Jobs.Count == 0
+            ? ReadOnlyCollection<FactoryJobChip>.Empty
+            : Array.AsReadOnly(view.Jobs.Select(job => ProjectChip(projectId, job, lang)).ToArray());
+
+        return new FactoryAssemblyLineView(
+            ProjectId: projectId,
+            Jobs: jobs,
+            Questions: ReadOnlyCollection<FactoryQuestionView>.Empty,
+            QuestionsAvailable: false,
+            MaxConcurrentJobs: view.RecordedMaxConcurrentJobs);
+    }
+
+    static string NormalizeLanguage(string? language) =>
+        string.Equals(language?.Trim(), "it", StringComparison.OrdinalIgnoreCase) ? "it" : "en";
+
+    static FactoryJobChip ProjectChip(string projectId, PipelineJobRow job, string lang)
+    {
+        var (node, state, plainWords) = MapStatus(job, lang);
+        var facts = job.FactoryFacts;
+
+        return new FactoryJobChip(
+            ProjectId: projectId,
+            JobId: job.JobId ?? "",
+            Title: job.Title ?? "",
+            Node: node,
+            State: state,
+            PlainWords: plainWords,
+            ElapsedTimeDisplay: job.ElapsedTimeDisplay ?? "",
+            OpenQuestionCount: null,
+            PullRequestNumber: facts?.PullRequestNumber,
+            Route: CopyRoute(facts?.Route));
+    }
+
+    static FactoryRouteView CopyRoute(FactoryRouteView? route)
+    {
+        if (route is null)
+        {
+            return new FactoryRouteView(
+                FactoryRouteStatus.NotRecorded,
+                null,
+                null,
+                null,
+                null,
+                null,
+                ReadOnlyCollection<FactoryLaneView>.Empty);
+        }
+
+        return route.Lanes is null
+            ? route with { Lanes = ReadOnlyCollection<FactoryLaneView>.Empty }
+            : route;
+    }
+
+    static (FactoryNodeId Node, FactoryChipState State, string PlainWords) MapStatus(
+        PipelineJobRow job,
+        string lang)
+    {
+        var rawStatus = job.FactoryFacts is not null ? job.FactoryFacts.Status : job.Stage;
+        var trimmedRaw = (rawStatus ?? "").Trim();
+        var normalized = trimmedRaw.ToLowerInvariant();
+
+        return normalized switch
+        {
+            "queued" => (
+                FactoryNodeId.Requests,
+                FactoryChipState.InProgress,
+                Strings.T("Queued for intake", lang)),
+            "intake" => (
+                FactoryNodeId.Requests,
+                FactoryChipState.InProgress,
+                Strings.T("Evaluating request", lang)),
+            "waiting" or "waiting-questions" or "questions" => (
+                FactoryNodeId.Questions,
+                FactoryChipState.WaitingForYou,
+                Strings.T("Awaiting answers to questions", lang)),
+            "specifying" => (
+                FactoryNodeId.Specification,
+                FactoryChipState.InProgress,
+                Strings.T("Specifying tasks and acceptance tests", lang)),
+            "awaiting-approval" => (
+                FactoryNodeId.Specification,
+                FactoryChipState.WaitingForYou,
+                Strings.T("Spec and tests ready for approval", lang)),
+            _ => FallbackUnknown(trimmedRaw, normalized, lang)
+        };
+    }
+
+    static (FactoryNodeId Node, FactoryChipState State, string PlainWords) FallbackUnknown(
+        string trimmedRaw,
+        string normalized,
+        string lang)
+    {
+        var unknown = Strings.T("Unknown", lang);
+        var plainWords = trimmedRaw.Length > 0 && !string.Equals(normalized, "unknown", StringComparison.Ordinal)
+            ? $"{unknown} {trimmedRaw}"
+            : unknown;
+        return (FactoryNodeId.Requests, FactoryChipState.Inactive, plainWords);
     }
 
     public static string? ReadAttemptsDir(JsonNode? appPayload)
