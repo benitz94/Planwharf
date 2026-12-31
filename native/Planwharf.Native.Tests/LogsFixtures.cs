@@ -5,6 +5,8 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Interactivity;
 using Avalonia.VisualTree;
+using Avalonia.Controls.Presenters;
+using Avalonia.Visuals;
 using Planwharf.Engine;
 using Planwharf.Native.Core;
 
@@ -37,18 +39,34 @@ static class LogsFixtures
         return Path.Combine(AppContext.BaseDirectory, "job60-fake", name);
     }
 
-    public static bool HasText(MainWindow window, string text) =>
-        window.GetVisualDescendants().OfType<TextBlock>().Any(block =>
+    public static bool HasText(Control root, string text)
+    {
+        var blocks = FindAllTextBlocks(root).ToList();
+
+        return blocks.Any(block =>
             string.Equals(block.Text, text, StringComparison.Ordinal)
             || (block.Text ?? "").Contains(text, StringComparison.Ordinal));
+    }
 
-    public static string AllRenderedText(MainWindow window) =>
-        string.Join("\n", window.GetVisualDescendants().OfType<TextBlock>()
-            .Select(tb => tb.Text ?? "")
+    public static IEnumerable<TextBlock> FindAllTextBlocks(Control control)
+    {
+        // Get all visual descendants and filter for TextBlock
+        var blocks = control.GetVisualDescendants().OfType<TextBlock>();
+        return blocks;
+    }
+
+    public static string AllRenderedText(Control root) =>
+        string.Join("\n", FindAllTextBlocks(root).Select(tb => tb.Text ?? "")
             .Where(t => t.Length > 0));
 
-    public static SectionCard LogsSection(MainWindow window) =>
-        window.GetVisualDescendants().OfType<SectionCard>().Single(card =>
+    public static string AllVisibleText(Control root)
+    {
+        return string.Join("\n", FindAllTextBlocks(root).Select(tb => tb.Text ?? "")
+            .Where(t => t.Length > 0));
+    }
+
+    public static SectionCard LogsSection(Control root) =>
+        root.GetVisualDescendants().OfType<SectionCard>().Single(card =>
             card.GetVisualDescendants().OfType<TextBlock>().Any(tb => tb.Text == "Logs"));
 
     public static ToggleButton FindToggle(Control root, string exactLabel) =>
@@ -56,24 +74,24 @@ static class LogsFixtures
             btn.GetVisualDescendants().OfType<TextBlock>().Any(block =>
                 string.Equals(block.Text, exactLabel, StringComparison.Ordinal)));
 
-    public static void PickRange(MainWindow window, int minutes)
+    public static void PickRange(Control root, int minutes)
     {
-        LogsSection(window).GetVisualDescendants().OfType<ComboBox>().Single().SelectedIndex = LogsView.RangeOptions.ToList().IndexOf(minutes);
-        window.UpdateLayout();
+        LogsSection(root).GetVisualDescendants().OfType<ComboBox>().Single().SelectedIndex = LogsView.RangeOptions.ToList().IndexOf(minutes);
+        root.UpdateLayout();
     }
 
-    public static Button FindLogsButton(MainWindow window, string labelPrefix) =>
-        LogsSection(window).GetVisualDescendants().OfType<Button>().First(btn =>
+    public static Button FindLogsButton(Control root, string labelPrefix) =>
+        LogsSection(root).GetVisualDescendants().OfType<Button>().First(btn =>
             btn is not ToggleButton &&
             btn.GetVisualDescendants().OfType<TextBlock>().Any(block =>
                 (block.Text ?? "").StartsWith(labelPrefix, StringComparison.Ordinal)));
 
-    public static void Click(MainWindow window, Control control)
+    public static void Click(Control root, Control control)
     {
         if (control is ToggleButton toggle)
             toggle.IsChecked = toggle.IsChecked != true;
         control.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        window.UpdateLayout();
+        root.UpdateLayout();
     }
 
     public static async Task PumpUntilAsync(MainWindow window, Func<bool> condition, int timeoutMs = 5000)

@@ -1,176 +1,121 @@
-using System.Collections.Generic;
-using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
-using Planwharf.Native.Core;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Xunit;
+using Planwharf.Engine;
+using Planwharf.Native.Core;
 
 namespace Planwharf.Native.Tests;
 
 public sealed class FactoryAssemblyLineLocalizationTests : IDisposable
 {
-    readonly string language = Strings.CurrentLanguage;
+    readonly string originalLanguage = Strings.CurrentLanguage;
+    readonly MainWindow mainWindow = new("factory-assembly-line-localization");
+    readonly List<Window> hostWindows = [];
 
     public FactoryAssemblyLineLocalizationTests()
     {
-        Strings.CurrentLanguage = "en";
     }
 
     public void Dispose()
     {
-        Strings.CurrentLanguage = language;
-    }
-
-    [AvaloniaFact]
-    public void English_factory_assembly_line_stage_and_arrow_texts()
-    {
-        var window = new MainWindow("factory-assembly-line-test")
-        {
-            MinWidth = 800,
-            Width = 1200,
-            Height = 600,
-            WindowState = WindowState.Normal
-        };
-
-        using var _ = Strings.SetCurrentLanguage("en");
-
-        var view = new FactoryAssemblyLineView()
-        {
-            Chips = new List<FactoryChip>
-            {
-                new()
-                {
-                    Id = "builds",
-                    Node = "Builds",
-                    ProjectId = "test-project",
-                    JobId = "task-1",
-                    Status = "progress",
-                    PlainWords = "Building task 1 of 2"
-                }
-            }
-        };
-
-        MainWindow.RenderFactoryAssemblyLine(window, view);
-        Settle(window);
-
-        var expectedStageTexts = new[]
-        {
-            "Requests",
-            "Questions",
-            "Specification",
-            "Builds",
-            "Tests",
-            "Reviews chosen by risk",
-            "Approve",
-            "Pull request",
-            "You decide"
-        };
-
-        var expectedArrowTexts = new[]
-        {
-            "unclear? asks you",
-            "doubt",
-            "tests failed: back to the builder",
-            "changes: the same builder corrects"
-        };
-
-        Assert.All(expectedStageTexts, stageText =>
-            Assert.True(HasText(window, stageText), $"Missing expected stage text: {stageText}"));
-
-        Assert.All(expectedArrowTexts, arrowText =>
-            Assert.True(HasText(window, arrowText), $"Missing expected arrow text: {arrowText}"));
-
-        // Verify chip plain words is exactly "Building task 1 of 2"
-        var allText = AllVisibleText(window);
-        Assert.Contains("Building task 1 of 2", allText);
-        Assert.DoesNotContain("building task 1 of 2", allText, StringComparison.OrdinalIgnoreCase);
-
-        window.Close();
-    }
-
-    [AvaloniaFact]
-    public void Italian_factory_assembly_line_stage_and_arrow_texts()
-    {
-        var window = new MainWindow("factory-assembly-line-test-it")
-        {
-            MinWidth = 800,
-            Width = 1200,
-            Height = 600,
-            WindowState = WindowState.Normal
-        };
-
-        using var _ = Strings.SetCurrentLanguage("it");
-
-        var view = new FactoryAssemblyLineView()
-        {
-            Chips = new List<FactoryChip>
-            {
-                new()
-                {
-                    Id = "builds",
-                    Node = "Builds",
-                    ProjectId = "test-project",
-                    JobId = "task-1",
-                    Status = "progress",
-                    PlainWords = "Building task 1 of 2"
-                }
-            }
-        };
-
-        MainWindow.RenderFactoryAssemblyLine(window, view);
-        Settle(window);
-
-        var expectedStageTexts = new[]
-        {
-            "Richieste",
-            "Domande",
-            "Specifica",
-            "Costruisce",
-            "Test",
-            "Revisioni in base al rischio",
-            "Approva",
-            "Pull request",
-            "Decidi tu"
-        };
-
-        var expectedArrowTexts = new[]
-        {
-            "non chiaro? ti chiede",
-            "dubbio",
-            "test falliti: torna al costruttore",
-            "modifiche: lo stesso costruttore corregge"
-        };
-
-        Assert.All(expectedStageTexts, stageText =>
-            Assert.True(HasText(window, stageText), $"Missing expected stage text: {stageText}"));
-
-        Assert.All(expectedArrowTexts, arrowText =>
-            Assert.True(HasText(window, arrowText), $"Missing expected arrow text: {arrowText}"));
-
-        // Verify chip plain words is exactly "Building task 1 of 2" (unchanged in Italian)
-        var allText = AllVisibleText(window);
-        Assert.Contains("Building task 1 of 2", allText);
-
-        window.Close();
-    }
-
-    static void Settle(Control control)
-    {
+        foreach (var window in hostWindows) window.Close();
+        mainWindow.Close();
         Dispatcher.UIThread.RunJobs();
-        control.UpdateLayout();
+        Strings.CurrentLanguage = originalLanguage;
     }
 
-    static bool HasText(Control root, string expectedText)
+    [AvaloniaFact]
+    public void English_factory_assembly_line_uses_English_labels()
     {
-        var found = root.GetVisualDescendants().OfType<TextBlock>()
-            .Any(tb => !string.IsNullOrWhiteSpace(tb.Text) && tb.Text.Equals(expectedText, StringComparison.Ordinal));
-        return found;
+        Strings.CurrentLanguage = "en";
+        var root = RenderLine();
+        AssertLabels(root,
+            [("requests", "Requests"), ("questions", "Questions"), ("specification", "Specification"),
+             ("builds", "Builds"), ("tests", "Tests"), ("reviews", "Reviews chosen by risk"),
+             ("approve", "Approve"), ("pull-request", "Pull request"), ("you-decide", "You decide")],
+            "unclear? asks you", "ok", "doubt", "tests failed: back to the builder",
+            "changes: the same builder corrects",
+            "Requests, questions, specification, builds and tests, reviews chosen by risk, approve, pull request or you decide.");
+        AssertChipPlainWords(root);
     }
 
-    static string AllVisibleText(Control root)
+    [AvaloniaFact]
+    public void Italian_factory_assembly_line_uses_Italian_labels()
     {
-        return string.Join("\n", root.GetVisualDescendants().OfType<TextBlock>()
-            .Where(tb => !string.IsNullOrWhiteSpace(tb.Text))
-            .Select(tb => tb.Text!));
+        Strings.CurrentLanguage = "it";
+        var root = RenderLine();
+        AssertLabels(root,
+            [("requests", "Richieste"), ("questions", "Domande"), ("specification", "Specifica"),
+             ("builds", "Costruisce"), ("tests", "Test"), ("reviews", "Revisioni in base al rischio"),
+             ("approve", "Approva"), ("pull-request", "Pull request"), ("you-decide", "Decidi tu")],
+            "non chiaro? ti chiede", "ok", "dubbio", "test falliti: torna al costruttore",
+            "modifiche: lo stesso costruttore corregge",
+            "Richieste, domande, specifica, costruzione e test, revisioni in base al rischio, approvazione, pull request oppure decidi tu.");
+        AssertChipPlainWords(root);
     }
+
+    Control RenderLine()
+    {
+        var root = mainWindow.RenderFactoryAssemblyLine(new FactoryAssemblyLineView(
+            "factory-project",
+            [new FactoryJobChip(
+                "factory-project", "job-1", "Build task", FactoryNodeId.Builds,
+                FactoryChipState.InProgress, "Building task 1 of 2", "", null, null,
+                new FactoryRouteView(FactoryRouteStatus.NotRecorded, null, null, null, null, null, []))],
+            [],
+            false,
+            null));
+
+        var host = new Window { Width = 1800, Height = 720, Content = root };
+        hostWindows.Add(host);
+        host.Show();
+        Dispatcher.UIThread.RunJobs();
+        host.UpdateLayout();
+        return root;
+    }
+
+    static void AssertLabels(
+        Control root,
+        IReadOnlyList<(string WireId, string Text)> stages,
+        string hint,
+        string ok,
+        string doubt,
+        string testsReturn,
+        string reviewsReturn,
+        string rootName)
+    {
+        Assert.Equal(rootName, AutomationProperties.GetName(root));
+        foreach (var (wireId, text) in stages)
+            Assert.Equal(text, StageLabel(root, wireId));
+
+        Assert.Equal(hint, Id<TextBlock>(root, "FactoryQuestionsHint").Text);
+        Assert.Equal(ok, ArrowLabel(root, "FactoryArrow-approve-pull-request"));
+        Assert.Equal(doubt, ArrowLabel(root, "FactoryArrow-approve-you-decide"));
+        Assert.Equal(testsReturn, ArrowLabel(root, "FactoryReturn-tests-builds"));
+        Assert.Equal(reviewsReturn, ArrowLabel(root, "FactoryReturn-reviews-builds"));
+    }
+
+    static string StageLabel(Control root, string wireId)
+    {
+        var stage = Id<StackPanel>(root, $"FactoryStage-{wireId}");
+        var header = Assert.IsType<Border>(stage.Children[0]);
+        return Assert.IsType<TextBlock>(header.Child).Text!;
+    }
+
+    static string ArrowLabel(Control root, string automationId) =>
+        Assert.Single(Id<Panel>(root, automationId).GetVisualDescendants().OfType<TextBlock>()).Text!;
+
+    static void AssertChipPlainWords(Control root)
+    {
+        var chip = Id<Border>(root, "FactoryJob-factory-project-job-1");
+        Assert.Single(chip.GetVisualDescendants().OfType<TextBlock>(), block =>
+            block.Text == "Building task 1 of 2");
+    }
+
+    static T Id<T>(Control root, string automationId) where T : Control => Assert.Single(
+        root.GetVisualDescendants().OfType<T>(),
+        control => AutomationProperties.GetAutomationId(control) == automationId);
 }
