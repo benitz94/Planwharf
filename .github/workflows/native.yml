@@ -1,7 +1,7 @@
 name: Native app
 
-# Builds and tests the native app (Avalonia, .NET 8) on Windows and Linux.
-# Each run keeps a ready-to-run folder per system as a downloadable artifact: the program,
+# Builds and tests the native app (Avalonia, .NET 8) on Linux.
+# Each run keeps a ready-to-run folder as a downloadable artifact: the program,
 # the app files the C# engine reads in "app" (no Node.js since job 56). No release is published from here.
 on:
   workflow_dispatch:
@@ -17,12 +17,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
-            rid: win-x64
           - os: ubuntu-latest
             rid: linux-x64
           # ARM PCs are no longer built (owner, 10 December 2026). macOS is not built either: GitHub's macOS queue
-          # was slow and often cancelled the job, failing pull requests and releases (owner, 21 December 2026).
+          # was slow and often cancelled the job, failing pull requests and releases (owner, 21 December 2026). Windows is not
+          # supported any more (owner, 31 December 2026).
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

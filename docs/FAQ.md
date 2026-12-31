@@ -6,7 +6,7 @@ For step-by-step instructions, see the [quick start](QUICKSTART.md), the [first 
 
 ### What is Planwharf?
 
-A free app for Windows and Linux that runs a team of AI models on your computer. You tell a lead model what you want built; other models build it and check it, and you follow the work in one chat.
+A free app for Linux that runs a team of AI models on your computer. You tell a lead model what you want built; other models build it and check it, and you follow the work in one chat.
 
 ### Why is it called Planwharf?
 
@@ -18,11 +18,11 @@ You can run Codex, Claude Code and the others directly. Planwharf puts them to w
 
 ### How do I install it?
 
-Download the zip for Windows or Linux from the [latest release](https://github.com/benitz94/Planwharf/releases/latest), extract it and open `Planwharf`. Nothing else is needed to open the app. To do any work you also need at least one AI coding tool, installed and signed in.
+Download the zip from the [latest release](https://github.com/benitz94/Planwharf/releases/latest), extract it and open `Planwharf`. Nothing else is needed to open the app. To do any work you also need at least one AI coding tool, installed and signed in.
 
-### Is there a version for macOS, or one that runs in the browser?
+### Is there a version for Windows or macOS, or one that runs in the browser?
 
-No. The app is for 64-bit Windows and Linux. The earlier browser version and the Electron desktop app are no longer published or updated; their last version is [v0.2.244](https://github.com/benitz94/Planwharf/releases/tag/v0.2.244).
+No. The app is for 64-bit Linux. Windows was supported up to v0.2.412. The earlier browser version and the Electron desktop app are no longer published or updated; their last version is [v0.2.244](https://github.com/benitz94/Planwharf/releases/tag/v0.2.244).
 
 ### Is Planwharf cloud-hosted?
 

@@ -4,7 +4,7 @@ Details for advanced users and contributors. For what Planwharf is and how to in
 
 ## Your data
 
-Projects, settings and results are in your user folder, never in the app folder: `%APPDATA%\Planwharf\data` on Windows, `~/.config/Planwharf/data` on Linux. `PLANWHARF_DATA` selects another folder, for a separate try. Use one Planwharf at a time on the same data.
+Projects, settings and results are in your user folder, never in the app folder: `~/.config/Planwharf/data`. `PLANWHARF_DATA` selects another folder, for a separate try. Use one Planwharf at a time on the same data.
 
 | Path | What it holds |
 |---|---|
@@ -58,7 +58,7 @@ A model at or under its limit starts no new step, and hands over the one it is d
 
 ## Releases
 
-Each merge into `main` publishes the next version for Windows and Linux. The app checks the latest release, and **Settings → Updates → Update now** downloads it, checks it against the digest GitHub publishes, saves running work and restarts.
+Each merge into `main` publishes the next version. The app checks the latest release, and **Settings → Updates → Update now** downloads it, checks it against the digest GitHub publishes, saves running work and restarts.
 
 ## License
 

@@ -13,9 +13,6 @@ jobs:
     strategy:
       matrix:
         include:
-          - os: windows-latest
-            script: dist:win
-            files: electron/dist/*.exe
           - os: ubuntu-latest
             script: dist:linux
             files: |
