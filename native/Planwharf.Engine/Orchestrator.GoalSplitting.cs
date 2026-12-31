@@ -751,8 +751,8 @@ public sealed partial class Orchestrator
         WorkReturnToBranch(projectId, folder);
         var here = GoalSplitPlanFile().CurrentBranch(folder);
         var round = Bridge.PrepareFix(mega, steps);
-        var resumed = here.Length > 0 && here != Text(record["branch"])
-            ? new OrchestratorWorkResult(false, Strings.Format("the folder is on the branch {0}, not on {1}", here, Text(record["branch"])))
+        var resumed = here != Text(record["branch"]) && (here.Length > 0 || GoalSplitPlanFile().IsGit(folder))
+            ? new OrchestratorWorkResult(false, Strings.Format("the folder is on the branch {0}, not on {1}", here.Length > 0 ? here : "(none)", Text(record["branch"])))
             : await ResumeAsync(projectId, new JsonObject { ["megaTaskId"] = megaId, ["checkpointId"] = checkpoint, ["confirmChanges"] = true }, cancellationToken).ConfigureAwait(false);
         if (resumed.Ok)
         {
