@@ -265,7 +265,7 @@ The crews so far use models from Anthropic, OpenAI, Google and xAI.
 - Finished work is not stopped by the list "For the owner to check", nor while Planwharf is still running the tests (#460)
 - A copied log of a stopped project held only timing lines; it now starts with how the project stands, and ordinary timings stay out (#460)
 - "Let the crew do it" on a part whose steps had failed showed "Crew working" and started nothing; the failed steps now start again, or the project says why they cannot (#461)
-- Failed work starts again only when the owner presses "Let the crew do it", and a part only on its own branch, as a review of pull request 461 asked (#NEW)
+- Failed work starts again only when the owner presses "Let the crew do it", and a part only on its own branch, as a review of pull request 461 asked (#462)
 
 ## Details of earlier jobs
 
