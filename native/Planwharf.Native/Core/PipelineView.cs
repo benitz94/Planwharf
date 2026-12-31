@@ -86,6 +86,38 @@ public sealed record PipelineExplainerView(
 
 public sealed record PipelineJobStageDetail(string StageName, string Summary);
 
+// Recorded routing snapshot. FactoryRouteView remains a single edge, so lanes,
+// touch flags and limits live here until that contract can carry them.
+public enum RecordedRouteStatus
+{
+    NotRecorded,
+    Ready,
+    Unavailable
+}
+
+public enum RecordedLaneState
+{
+    Chosen,
+    Skipped,
+    Unknown
+}
+
+public sealed record RecordedLaneView(
+    string LaneId,
+    string Label,
+    RecordedLaneState State,
+    string ModelId,
+    string ProviderId);
+
+public sealed record RecordedRouteView(
+    RecordedRouteStatus Status,
+    string? Risk,
+    bool? TouchesInterface,
+    bool? TouchesSecurity,
+    int? MaxReviewRounds,
+    int? MaxGateReturns,
+    IReadOnlyList<RecordedLaneView> Lanes);
+
 public sealed record PipelineJobRow(
     string JobId,
     string Title,
@@ -102,7 +134,8 @@ public sealed record PipelineJobRow(
     bool CanDrop,
     IReadOnlyList<PipelineJobStageDetail> StageDetails,
     PipelineStageStrip? Strip = null,
-    FactoryJobFacts? FactoryFacts = null);
+    FactoryJobFacts? FactoryFacts = null,
+    RecordedRouteView? RecordedRoute = null);
 
 public sealed record PipelineProjectView(
     string ProjectId,
@@ -517,7 +550,8 @@ public static class PipelineViews
 
             AddStageDetail("Intake", ReadJson(effectiveJobDir, "intake.json"));
             AddStageDetail("Acceptance", ReadJson(effectiveJobDir, "revisions", "1", "acceptance.json"));
-            var routingObj = ReadJson(effectiveJobDir, "routing.json");
+            var routingRead = ReadContainedJson(effectiveJobDir, ["routing.json"], readText);
+            var routingObj = routingRead.Value;
             AddStageDetail("Routing", routingObj);
             var pullRequestObj = ReadJson(effectiveJobDir, "pull-request.json");
             var mergeObj = ReadJson(effectiveJobDir, "merge.json");
@@ -535,6 +569,7 @@ public static class PipelineViews
             if (factsSpec is not null && !MatchesJobIdentity(factsSpec, validProjectId, jobId))
                 factsSpec = null;
 
+            var recordedRoute = ReadRecordedRoute(validProjectId, jobId, jobObj, routingRead);
             rows.Add(new PipelineJobRow(
                 JobId: jobId,
                 Title: title,
@@ -551,7 +586,8 @@ public static class PipelineViews
                 CanDrop: canDrop,
                 StageDetails: stageDetails,
                 Strip: strip,
-                FactoryFacts: ReadFactoryFacts(validProjectId, jobId, jobObj, pullRequestObj, mergeObj, factsSpec)));
+                FactoryFacts: ReadFactoryFacts(validProjectId, jobId, jobObj, pullRequestObj, mergeObj, factsSpec, recordedRoute),
+                RecordedRoute: recordedRoute));
         }
 
         return new PipelineProjectView(validProjectId, rows, GetWorkflowExplainer(validProjectId), recordedMaxConcurrentJobs);
@@ -575,7 +611,8 @@ public static class PipelineViews
         MatchesOptionalId(obj, "id", jobId);
 
     static FactoryJobFacts ReadFactoryFacts(
-        string projectId, string jobId, JsonObject job, JsonObject? pullRequest, JsonObject? merge, JsonObject? spec)
+        string projectId, string jobId, JsonObject job, JsonObject? pullRequest, JsonObject? merge, JsonObject? spec,
+        RecordedRouteView route)
     {
         int? PullRequestNumber(JsonObject? source, string field) =>
             source is not null && MatchesJobIdentity(source, projectId, jobId)
@@ -590,8 +627,7 @@ public static class PipelineViews
             AwaitingOwnerLane: RecordedString(job["awaitingOwnerLane"]) ?? "",
             Risk: RecordedString(job["risk"]) ?? "",
             ReportedTimeMs: RecordedMilliseconds(job["reportedTimeMs"]),
-            // Assignment validation is supplied by the following routing-reader slice.
-            Route: null!,
+            Route: PublishRoute(jobId, route),
             PullRequestNumber: PullRequestNumber(pullRequest, "number") ??
                 PullRequestNumber(merge, "pullRequestNumber") ?? RecordedInt(job["pullRequestNumber"], 1),
             TaskIndex: tasks.Index,
@@ -604,6 +640,201 @@ public static class PipelineViews
             MergeError: RecordedString(job["mergeError"]),
             WorktreeError: RecordedString(job["worktreeError"]));
     }
+
+    // Coarse stand-in for the edge-shaped FactoryRouteView: Pending means not
+    // recorded, Assigned means ready, Rejected means unavailable. Lane evidence
+    // stays on RecordedRoute and is never invented from this edge.
+    static FactoryRouteView PublishRoute(string jobId, RecordedRouteView route) => new(
+        RouteId: jobId,
+        FromLaneId: "",
+        ToLaneId: "",
+        Status: route.Status switch
+        {
+            RecordedRouteStatus.Ready => FactoryRouteStatus.Assigned,
+            RecordedRouteStatus.Unavailable => FactoryRouteStatus.Rejected,
+            _ => FactoryRouteStatus.Pending
+        });
+
+    static RecordedRouteView ReadRecordedRoute(
+        string projectId, string jobId, JsonObject job, ContainedJsonRead routing)
+    {
+        if (routing.Status == ContainedReadStatus.Missing)
+            return RoutingSnapshotExpected(job) ? UnknownRoute() : NotRecordedRoute();
+        if (routing.Status != ContainedReadStatus.Success || routing.Value is not JsonObject snapshot)
+            return UnknownRoute();
+        return ReadRoutingSnapshot(projectId, jobId, snapshot);
+    }
+
+    static bool RoutingSnapshotExpected(JsonObject job)
+    {
+        var status = (RecordedString(job["status"]) ?? "").Trim().ToLowerInvariant();
+        if (status is "building" or "gating" or "reviewing" or "syncing" or "ready-local"
+            or "opening-pr" or "pull-request" or "merging" or "merged")
+            return true;
+        return job["firstBuilderStarted"] is JsonValue started && started.GetValueKind() == JsonValueKind.True;
+    }
+
+    static RecordedRouteView ReadRoutingSnapshot(string projectId, string jobId, JsonObject snapshot)
+    {
+        // A foreign snapshot must not lend its roster to this job.
+        if (!MatchesJobIdentity(snapshot, projectId, jobId))
+            return UnknownRoute();
+
+        var risk = CanonicalRisk(snapshot["risk"]);
+        var touchesInterface = StrictBool(snapshot["touchesInterface"]);
+        var touchesSecurity = StrictBool(snapshot["touchesSecurity"]);
+        // dropped and rowsUsed stay unread so rejected candidates never become assignments.
+        var skipTrusted = !snapshot.ContainsKey("skippedLanes") || snapshot["skippedLanes"] is JsonArray;
+        var skipped = ReadSkippedLanes(snapshot["skippedLanes"]);
+        var chosen = snapshot["chosen"] as JsonObject;
+        var lanes = new RecordedLaneView[PipelineBuild.AllLanes.Length];
+        var coherent = risk is not null && touchesInterface is not null && touchesSecurity is not null && skipTrusted;
+        for (var i = 0; i < lanes.Length; i++)
+        {
+            lanes[i] = ClassifyLane(
+                PipelineBuild.AllLanes[i], chosen, skipped, skipTrusted, touchesInterface, touchesSecurity);
+            if (lanes[i].State == RecordedLaneState.Unknown)
+                coherent = false;
+        }
+
+        return new RecordedRouteView(
+            coherent ? RecordedRouteStatus.Ready : RecordedRouteStatus.Unavailable,
+            risk,
+            touchesInterface,
+            touchesSecurity,
+            StrictPositiveInt(snapshot["maxReviewRounds"]),
+            StrictPositiveInt(snapshot["maxGateReturns"]),
+            Freeze(lanes));
+    }
+
+    static RecordedLaneView ClassifyLane(
+        string laneId, JsonObject? chosen, HashSet<string> skipped, bool skipTrusted,
+        bool? touchesInterface, bool? touchesSecurity)
+    {
+        var choice = ReadChoice(chosen, laneId);
+        var listedSkipped = skipTrusted && skipped.Contains(laneId);
+        if (choice.Present && listedSkipped)
+            return Lane(laneId, RecordedLaneState.Unknown);
+
+        bool? required = laneId switch
+        {
+            "builder" or "reviewer-code" => true,
+            "reviewer-interface" => touchesInterface,
+            "reviewer-security" => touchesSecurity,
+            _ => null
+        };
+        if (required is null || (choice.Present && !choice.Valid))
+            return Lane(laneId, RecordedLaneState.Unknown);
+        if (required == true)
+        {
+            return choice.Valid
+                ? Lane(laneId, RecordedLaneState.Chosen, choice.ModelId, choice.ProviderId)
+                : Lane(laneId, RecordedLaneState.Unknown);
+        }
+        return !choice.Present && listedSkipped
+            ? Lane(laneId, RecordedLaneState.Skipped)
+            : Lane(laneId, RecordedLaneState.Unknown);
+    }
+
+    readonly record struct LaneChoice(bool Present, bool Valid, string ProviderId, string ModelId)
+    {
+        public static LaneChoice Missing { get; } = new(false, false, "", "");
+    }
+
+    static LaneChoice ReadChoice(JsonObject? chosen, string laneId)
+    {
+        if (chosen is null || !chosen.ContainsKey(laneId))
+            return LaneChoice.Missing;
+        if (chosen[laneId] is not JsonObject model ||
+            !StrictId(model["providerId"], out var provider) ||
+            !StrictId(model["modelId"], out var modelId))
+            return new LaneChoice(true, false, "", "");
+        return new LaneChoice(true, true, provider, modelId);
+    }
+
+    static HashSet<string> ReadSkippedLanes(JsonNode? node)
+    {
+        var skipped = new HashSet<string>(StringComparer.Ordinal);
+        if (node is not JsonArray array)
+            return skipped;
+        foreach (var item in array)
+        {
+            if (item is not JsonValue value || value.GetValueKind() != JsonValueKind.String)
+                continue;
+            var lane = value.GetValue<string>();
+            if (Array.IndexOf(PipelineBuild.AllLanes, lane) >= 0)
+                skipped.Add(lane);
+        }
+        return skipped;
+    }
+
+    static string? CanonicalRisk(JsonNode? node)
+    {
+        if (node is not JsonValue value || value.GetValueKind() != JsonValueKind.String)
+            return null;
+        var text = value.GetValue<string>();
+        foreach (var risk in PipelineBuild.ValidRisks)
+        {
+            if (string.Equals(text, risk, StringComparison.OrdinalIgnoreCase))
+                return risk;
+        }
+        return null;
+    }
+
+    static bool? StrictBool(JsonNode? node)
+    {
+        if (node is not JsonValue value)
+            return null;
+        return value.GetValueKind() switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            _ => null
+        };
+    }
+
+    static int? StrictPositiveInt(JsonNode? node)
+    {
+        if (node is not JsonValue value || value.GetValueKind() != JsonValueKind.Number)
+            return null;
+        return value.TryGetValue<int>(out var number) && number >= 1 ? number : null;
+    }
+
+    static bool StrictId(JsonNode? node, out string id)
+    {
+        id = "";
+        if (node is not JsonValue value || value.GetValueKind() != JsonValueKind.String)
+            return false;
+        id = value.GetValue<string>();
+        return !string.IsNullOrWhiteSpace(id);
+    }
+
+    static RecordedLaneView Lane(
+        string laneId, RecordedLaneState state, string modelId = "", string providerId = "") =>
+        new(laneId, LaneLabel(laneId), state, modelId, providerId);
+
+    static string LaneLabel(string laneId) => laneId switch
+    {
+        "builder" => "Builder",
+        "reviewer-code" => "Code",
+        "reviewer-interface" => "Interface",
+        "reviewer-security" => "Security",
+        _ => laneId
+    };
+
+    static RecordedRouteView NotRecordedRoute() => new(
+        RecordedRouteStatus.NotRecorded, null, null, null, null, null, Freeze([]));
+
+    static RecordedRouteView UnknownRoute()
+    {
+        var lanes = new RecordedLaneView[PipelineBuild.AllLanes.Length];
+        for (var i = 0; i < lanes.Length; i++)
+            lanes[i] = Lane(PipelineBuild.AllLanes[i], RecordedLaneState.Unknown);
+        return new(RecordedRouteStatus.Unavailable, null, null, null, null, null, Freeze(lanes));
+    }
+
+    static IReadOnlyList<RecordedLaneView> Freeze(RecordedLaneView[] lanes) =>
+        new System.Collections.ObjectModel.ReadOnlyCollection<RecordedLaneView>(lanes);
 
     static (int? Index, int? Count, int? Round, int? ReviewReturns, int? GateReturns) ReadTaskFacts(
         JsonObject job, JsonObject? spec)
