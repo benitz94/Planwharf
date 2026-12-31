@@ -1,81 +1,79 @@
 # Frequently asked questions
 
-New to Planwharf? This page explains what it does, how AI coding orchestration works, and how to get started. For step-by-step instructions, see the [quick start](QUICKSTART.md), [first project guide](HOW-TO.md), and [complete user guide](USER-GUIDE.md).
+For step-by-step instructions, see the [quick start](QUICKSTART.md), the [first project guide](HOW-TO.md) and the [user guide](USER-GUIDE.md).
 
 ## Getting started
 
 ### What is Planwharf?
 
-Planwharf is a local, project-first notebook and coordinator for AI coding workers. It keeps goals, decisions, plans, execution results, and checkpoints together so you can understand what has happened in a project and what needs to happen next. It is not just a chat interface.
+A free app for Windows and Linux that runs a team of AI models on your computer. You tell a lead model what you want built; other models build it and check it, and you follow the work in one chat.
 
 ### Why is it called Planwharf?
 
-The name combines **plan** — a living project plan — and **wharf** — a dock where arrivals, departures, and work are coordinated. Planwharf evolved from an AI orchestrator into a home for the whole project: plans, approvals, coding agents, results, history, and checkpoints. Like a harbor, it is a place where work comes together and can set off again without losing its progress. The name describes that role rather than tying the product to any particular AI provider.
+The name combines **plan** and **wharf**, the dock where arrivals, departures and work are coordinated. Like a harbor, it is a place where work comes together and can set off again without losing its progress. The name is not tied to any AI provider.
 
-**Planwharf — where projects dock, agents work, and progress stays anchored.**
+### Why use Planwharf instead of running the AI coding tools separately?
 
-### Why use Planwharf instead of running AI coding CLIs separately?
+You can run Codex, Claude Code and the others directly. Planwharf puts them to work on the same goal: one builds, another checks, a third takes over when the quota of the first runs low. It keeps the goal, the results and the checkpoints of each project, so interrupted work goes on from where it was.
 
-You can run Codex, Grok, or other supported connections directly. Planwharf adds a shared project record around those tools: an approved assignment, bounded tasks, visible worker and model identities, recorded outcomes, and checkpoints for interrupted work. It helps you coordinate and review work without relying on a long chat transcript to reconstruct progress.
+### How do I install it?
 
-### How do I download and launch Planwharf?
+Download the zip for Windows or Linux from the [latest release](https://github.com/benitz94/Planwharf/releases/latest), extract it and open `Planwharf`. Nothing else is needed to open the app. To do any work you also need at least one AI coding tool, installed and signed in.
 
-Open [GitHub Releases](https://github.com/benitz94/Planwharf/releases/latest) and download **`Planwharf-vX.Y.Z.zip`** under **Assets**. Extract the complete ZIP. Install Node.js separately; no `npm install` step is required. On Windows, launch `Planwharf.exe`. On macOS or Linux, use `sh ./planwharf.sh` or `node ./planwharf.cjs` from the extracted directory. Windows is the best-verified platform; macOS and Linux have launch paths but less end-to-end validation. See the [quick start](QUICKSTART.md) for details.
+### Is there a version for macOS, or one that runs in the browser?
+
+No. The app is for 64-bit Windows and Linux. The earlier browser version and the Electron desktop app are no longer published or updated; their last version is [v0.2.244](https://github.com/benitz94/Planwharf/releases/tag/v0.2.244).
 
 ### Is Planwharf cloud-hosted?
 
-No. Planwharf runs a local Node.js backend and stores project notebook data locally. AI work through selected providers still depends on those providers' own CLI or API connectivity, authentication, and terms. Running Planwharf locally does not mean every connected model runs offline.
+No. The app, its engine and your project data stay on your computer. The AI tools it runs send your instructions and the code they read to their own provider, under your agreement with that provider. Models on your own computer, with [Ollama or Magnitude](EXTERNAL-PROVIDERS.md#models-on-this-computer), send nothing out.
 
 ### Do I need API keys or paid subscriptions?
 
-You can open and use the local project notebook without invoking AI. To perform AI work, configure and authenticate a supported coding CLI or API connection and use a model available to that account. Access and possible charges depend on the chosen provider. A chat subscription does not automatically grant CLI or API access. See [external provider setup](EXTERNAL-PROVIDERS.md).
+You need access to at least one model: an AI coding tool signed in with your subscription, an API connection, or a model on your own computer. A chat subscription does not always include the command-line tool or API access. Possible charges depend on the provider. See [external providers](EXTERNAL-PROVIDERS.md).
 
-## AI models and orchestration
+## The team
 
-### Can I coordinate Codex, Grok and Gemini in one project?
+### Can models of different companies work on one project?
 
-Planwharf includes native adapters for Codex, Grok, Antigravity and Claude Code, plus documented direct API and compatible CLI connection options. Configure the actual connection and exact model IDs that your account supports. Availability and compatibility vary by provider and environment; not every model/combination has been tested. See [external providers](EXTERNAL-PROVIDERS.md).
+Yes, and it is a good idea: a checker from another company is less likely to miss the builder's mistakes. Planwharf works with Codex, Claude Code, Grok and Antigravity, with direct APIs, and with local models.
 
 ### What is the difference between Lead, Build and Verify?
 
-The **Lead** (Orchestrator in files) talks with you, plans and assigns the work; **Build** (Worker) writes the code and tests; **Verify** checks the whole work and fixes what fails. These are permissions you give each model in Team, not a ranking. The former Review role was removed: checking is Verify's job.
+The **Lead** talks with you, plans and assigns the work; **Build** writes the code and tests; **Verify** checks the whole work and fixes what fails. These are permissions you give each model in **Team**, not a ranking.
 
-### Does Planwharf pick a different AI model if mine is unavailable?
+### Does Planwharf use a model I did not choose?
 
-No. The selected provider and exact model identity remain visible. If an assignment cannot run because the model or role is unavailable, Planwharf reports the problem rather than silently substituting a different model.
+No. Only models with a role in **Team** work. When one runs out of quota, its step moves to another model you gave that role to, and the chat says so. If no other can take it, the work stops and says why.
 
-### Does Planwharf automatically change my source code?
+### Does Planwharf change my source code by itself?
 
-Creating a notebook project, or discussing an idea in **Talk** or **Plan**, does not start coding. For execution, Planwharf prepares a **MegaTask** and its **SubTasks**, and work starts only when you press **Let the crew do it**. Approved workers can then edit files in the linked project folder. Completion does **not** automatically commit, push, or publish those changes.
+Not while you talk. Work starts only when you press **Let the crew do it** or **Approve and start**. The crew then edits files in the project folder, on its own branch, and saves its steps as commits there. It never pushes and never works on `main`.
 
 ## Progress and recovery
 
-### Can I pause or stop a coding run and resume later?
+### Can I stop and resume later?
 
-Yes. **Stop work** terminates active workers and saves a checkpoint while preserving partial work. **Resume** uses checkpoint and repository-state checks to continue unfinished tasks; it does not automatically replay completed SubTasks. See the [user guide](USER-GUIDE.md).
+Yes. **Stop the crew** ends the running workers and saves a checkpoint. **Resume** continues the unfinished steps and keeps the finished ones, also after a restart.
 
-### Can I import a project I exported on another PC?
+### What happens if a worker fails?
 
-Yes. **Settings → Move a project → Open a project file** restores a Planwharf export as a new project. Set its folder on this PC in Settings; the export does not overwrite an existing project or start workers. Press **Resume** when a checkpoint was restored. Source files and credentials are not inside the export. See [Continue work](CONTINUE-WORK.md).
+A step that ends with no result is tried once more, then moves to another model. When a step stops part way, the lead hears what was done and plans the rest. If the crew makes no progress twice, it stops and asks you.
 
-### What happens if an AI worker fails?
+### Can Planwharf manage several projects?
 
-Planwharf retains execution evidence and reconciles process status rather than treating a successful process exit as proof of successful work. The run may need review, correction, and a fresh attempt. Examine results and changed files before accepting them.
+Yes. Each has its own folder, chat, team and history, and they can work at the same time.
 
-### Can Planwharf manage multiple projects?
+### Can I see how much quota is left?
 
-Yes. Projects have their own plans, histories, notes, and linked source folders. The selected project is the operational focus: an instruction for one project should not dispatch work for another unless you explicitly request it.
+Yes, in **Usage** and on each model in **Team**, when the provider reports it. When it does not, Planwharf says so instead of inventing a number. It is not a billing calculator.
 
-### Can I see AI usage and remaining quota?
+## Limits and help
 
-Planwharf records available invocation and attempt metadata, such as model identity, timing and outcomes. It displays **remaining** provider quota when a reliable reading exists. When a provider cannot expose quota or token counts, Planwharf marks them unavailable instead of inventing values. This is not a billing calculator.
+### Does Planwharf sandbox the AI workers?
 
-## Limitations and help
+No. Workers may have broad access to local files and processes, depending on the tool and its permissions. Use folders you trust, and look at the result before you use it.
 
-### Does Planwharf securely sandbox every AI worker?
+### Where can I report a bug?
 
-No. Depending on the configured provider and permissions, workers may have broad access to local files and processes. Role restrictions and assignment instructions are not a security sandbox. Use trusted project folders, inspect proposed work, and understand provider permissions before running workers.
-
-### Where can I report a bug or find instructions?
-
-Start with the [quick start](QUICKSTART.md), [first project guide](HOW-TO.md) and [user guide](USER-GUIDE.md). Check [project status](PROJECT-STATUS.md) for known limitations. For bugs, share reproducible steps and sanitized diagnostics via [GitHub Issues](https://github.com/benitz94/Planwharf/issues); never include credentials or private source code in public reports.
+On [GitHub Issues](https://github.com/benitz94/Planwharf/issues), with the steps to reproduce it. Never include credentials or private source code.

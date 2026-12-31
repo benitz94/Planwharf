@@ -38,4 +38,4 @@ Record acceptance in the pull request with the applicable CLA version. Do not pu
 
 ## Validation
 
-Describe what changed and how it was verified. Run checks appropriate to the affected behavior; use [the README validation guidance](README.md#validation-and-historical-evidence). Do not fabricate model access, provider IDs, quotas, launches, or completion evidence. Keep original third-party notices with any included code or assets.
+Describe what changed and how it was verified. Run checks appropriate to the affected behavior; see [how to build and test](native/README.md#build-and-test). Do not fabricate model access, provider IDs, quotas, launches, or completion evidence. Keep original third-party notices with any included code or assets.

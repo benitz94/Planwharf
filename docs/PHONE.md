@@ -18,15 +18,13 @@ The status under the steps also follows background checks without clearing anyth
 - **Telegram Conflict:** another app, computer or webhook is using this bot. Stop the other listener and try again.
 - **No message yet:** send the displayed code to your bot, then check again.
 
-The setup messages support English and Italian, following the saved Phone language.
-
 ![Phone setup with three numbered Telegram steps, one save/check button and connection status, rendered from sample data](images/phone-settings.png)
 
 The Telegram bot speaks like a ship's crew: you are the captain, the project is the ship, the goal is the mission. It
-writes in English or Italian, like the app (**Settings → Look → Language**).
+writes in English; `/language` in the bot's chat changes it to Italian.
 
 Messages carry only the project name, the goal, the state, the times and the names of the models: never code, file names or paths.
-Alerts and `/status` also name the project's saving mode: **Saving: Normal**, **Safe** or **Ultra safe** (in Italian, **Risparmio: Normale**, **Sicura** or **Ultra sicura**).
+Alerts and `/status` also name the project's saving mode: **Saving: Normal**, **Safe** or **Ultra safe**.
 
 ## Examples
 
@@ -83,20 +81,20 @@ project's own team, and a new lead sends a message of its own.
 🦜 The new lead steers the crew from here.
 ```
 
-**The work is finished** (in Italian)
+**The work is finished**
 
 ```text
-🏴‍☠️ AHOY, CAPITANO!
-🏆 Missione compiuta!
+🏴‍☠️ AHOY, CAPTAIN!
+🏆 Mission accomplished!
 🚢 Recipe app
 🎯 Add a shopping list to the recipes
-🧭 Fatto ✅
+🧭 Done ✅
 ■■ 2/2
 ⏱️ 31m
 👑 Lead Grok 4.7
 🔨 Build Opus 5.5 ✅
 🔍 Verify Gemini 3.8 Flash ✅
-🍻 Il bottino è nella stiva. Controllalo e fai il push quando ti piace.
+🍻 The work is in the hold. Inspect the treasure and push it when you like it.
 ```
 
 Other messages follow the same pattern: the crew dropped anchor (stopped), back at sea (resumed), rough seas (failed),
@@ -108,14 +106,16 @@ At the bottom of the chat the bot keeps three buttons: **📊 Status**, **⏹ St
 
 | Command | What it does |
 |---|---|
-| `/status` | The state of each project: who is working, the step, the time left, the chat mode (Talk or Plan; in Italian Chat or Piano), and the saving mode (Normal, Safe or Ultra safe; in Italian Normale, Sicura or Ultra sicura) |
+| `/status` | The state of each project: who is working, the step, the time left, the chat mode (Talk or Plan), and the saving mode (Normal, Safe or Ultra safe) |
 | `/stop <project>` | Stops the crew, after you answer "yes" |
 | `/resume <project>` | Resumes the work from its checkpoint |
+| `/decisions` | The open decisions, with buttons to answer or to let the lead decide |
+| `/details` | The short technical note of the last problem |
+| `/language` | English or Italian |
 | `/ask <project>: <question>` | Asks that project's configured lead; a question in plain words works when there is only one project |
 
 Questions use the lead chosen in **Team**, with the same provider, model and account.
-There is no separate local reply model to install or configure. With several projects,
-name the recipient, for example `/ask Recipe app: What is the crew doing?`.
+With several projects, name the recipient, for example `/ask Recipe app: What is the crew doing?`.
 Commands and status messages continue to work without a model call.
 
 Replies use bounded project facts and do not start work or apply model-proposed actions.
@@ -123,5 +123,4 @@ They use an isolated working folder, disabled tool access for Claude and Grok, a
 Codex sandbox, or an API request without tools. Antigravity and custom CLI adapters do
 not yet have this Phone transport: the bot says the lead could not answer, and does
 not substitute another model. The same message is shown when a provider fails.
-A reply has a 45-second process deadline. Each question stands alone; old local chat
-memory files are left untouched and are no longer used.
+A reply has a 45-second process deadline. Each question stands alone.

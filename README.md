@@ -28,11 +28,11 @@ The owner writes one line to the lead, *"Read docs/NEXT-WORK.md and continue."*;
 job of the plan, one model builds it, another model checks it and fixes what fails, and every pull request
 is reviewed before it is merged.
 
-| Where it stands | 30 December 2026 |
+| Where it stands | 31 December 2026 |
 |---|---|
-| Engine | The app runs **only on the C# engine**. The JavaScript one stays in the repository as a reference until its last step, when it is removed |
+| Engine | The app runs **only on the C# engine**. The old JavaScript code is still in the repository as a reference, until it is removed |
 | Automatic tests | More than **5,700**, run on Linux and Windows before each merge |
-| Now in progress | The new look: the chat with the lead, then the factory view |
+| Now in progress | The new look: the factory view, then a home page with every project |
 | Companies in the crew so far | Anthropic, OpenAI, Google and xAI |
 
 The full record, job by job, with each crew and what the review changed: [Built with Planwharf](docs/BUILT-WITH-PLANWHARF.md).
@@ -47,7 +47,7 @@ When the work is done, a summary says what happened, who did what and what is le
 
 ![Work finished: a summary in plain English, what the checks said and what to do next](docs/images/work-finished.png)
 
-![Team: the lead, and who can build, verify or review](docs/images/team.png)
+![Team: the lead, and who can build and verify](docs/images/team.png)
 
 ![Usage: quota left for each provider and what each model used](docs/images/usage.png)
 
@@ -73,67 +73,20 @@ On the phone, a Telegram bot keeps you posted, in the voice of a ship's crew ([m
 
 ## Download
 
-**Use the native app.** It is the only version still developed, and it **updates itself**: **Settings → Updates → Update now**, no new download. The desktop app (Electron) and the web app are **no longer published**: their last version is v0.2.244.
+| System | File in the [latest release](https://github.com/benitz94/Planwharf/releases/latest) |
+|---|---|
+| **Windows** (64-bit) | `Planwharf-native-win-x64-vX.Y.Z.zip` |
+| **Linux** (64-bit) | `Planwharf-native-linux-x64-vX.Y.Z.zip` |
 
-| Kind | Windows | Linux | macOS | Needs Node.js | Status |
-|---|---|---|---|---|---|
-| **Native app** (recommended) | ✅ `Planwharf-native-win-x64-vX.Y.Z.zip` | ✅ `…-linux-x64-…zip` | no | No: its engine is written in C# and runs inside the app | **In development** |
-| **Desktop app** (Electron) | ✅ `Planwharf-Setup-X.Y.Z.exe` | ✅ `.AppImage` or `.deb` | not yet | No, included | No longer published (last: v0.2.244) |
-| **Web app** (portable ZIP) | ✅ | ✅ | ✅ | Yes, 18 or newer | No longer published (last: v0.2.244) |
+1. Download the zip for your system, under **Assets**, and extract it.
+2. Open `Planwharf` (`Planwharf.exe` on Windows). Nothing else to install: the zip carries what the app needs. From its first start it is in your app list (Linux) or Start menu (Windows).
+3. Install and sign in to at least one AI coding tool: [Claude Code](https://github.com/anthropics/claude-code), [Codex](https://github.com/openai/codex), Grok CLI or Antigravity. A chat subscription alone does not include the command-line tool.
 
-With any kind you also need at least one AI coding tool, installed and signed in: [Claude Code](https://github.com/anthropics/claude-code), [Codex](https://github.com/openai/codex), Grok CLI or Antigravity. A chat subscription alone does not include the command-line tool.
+The app is not code-signed yet: on Windows choose **More info > Run anyway**, only if you downloaded it from this page. There is no version for macOS or for ARM computers.
 
-### Native app
+**Updates** arrive inside the app: **Settings → Updates → Update now** downloads the new version, checks it and restarts. Your projects and settings are kept.
 
-A native window instead of a web page, much lighter than the desktop app, with everything in one place: chat with the lead, the crew at work, Team, Progress, Usage, Files, Decisions, Logs, Settings, commit and push. Download the zip for your system from the [latest release](https://github.com/benitz94/Planwharf/releases/latest), extract it and open `Planwharf` (`Planwharf.exe` on Windows). From its first start it is in your app list (Linux) or Start menu (Windows), so you open it like any other app. ARM PCs and Macs have no build.
-
-- **What is native:** the window and the engine. The engine was ported from Node.js to C# ([the plan](native/porting/PLAN.md)) and runs inside the app, so the zip contains no Node.js.
-- To update, press **Settings → Updates → Update now**: the app downloads the new zip, checks it and restarts itself (a copy without that button: download the new zip once).
-- It is not code-signed yet: on Windows choose **More info > Run anyway**.
-- It uses the same projects as the desktop app: close one before you open the other.
-
-More in [native/README.md](native/README.md).
-
-### Desktop app (Electron), no longer published
-
-Its own window, with Node.js included. Its last version is in the [v0.2.244 release](https://github.com/benitz94/Planwharf/releases/tag/v0.2.244), under **Assets**:
-
-- **Windows 10 / 11 (64-bit):** run `Planwharf-Setup-X.Y.Z.exe`. The installer is not code-signed yet, so Windows SmartScreen may say it "protected your PC": choose **More info > Run anyway** only if you downloaded it from this page.
-- **Linux (64-bit):** make `Planwharf-X.Y.Z.AppImage` executable and open it, or on Debian/Ubuntu run `sudo apt install ./planwharf-desktop_X.Y.Z_amd64.deb`.
-
-To update, install the new version over the old one: your projects are kept. More in [docs/DESKTOP.md](docs/DESKTOP.md).
-
-
-### Web app (portable ZIP), no longer published
-
-Its last version is in the [v0.2.244 release](https://github.com/benitz94/Planwharf/releases/tag/v0.2.244).
-
-Opens in your browser's app window and updates itself from **Settings > Updates**. Needs [Node.js](https://nodejs.org/) 18 or newer.
-
-**Linux:** one command installs it for your user, without `sudo`:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/benitz94/Planwharf/main/install.sh | sh
-```
-
-Then start it with `planwharf`. To read the script before running it:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/benitz94/Planwharf/main/install.sh -o install.sh
-less install.sh
-sh install.sh
-```
-
-**macOS:** download **`Planwharf-vX.Y.Z.zip`** from the [v0.2.244 release](https://github.com/benitz94/Planwharf/releases/tag/v0.2.244), extract it, open Terminal and run:
-
-```sh
-cd ~/Downloads/Planwharf
-sh planwharf.sh
-```
-
-**Windows:** download **`Planwharf-vX.Y.Z.zip`** from the [v0.2.244 release](https://github.com/benitz94/Planwharf/releases/tag/v0.2.244) (under **Assets**), extract the whole folder and double-click **`Planwharf.exe`**.
-
-Something not working on your system? Please [tell us](https://github.com/benitz94/Planwharf/issues): so far Windows has been tested the most.
+Something not working on your system? Please [tell us](https://github.com/benitz94/Planwharf/issues).
 
 ## Commits and pushes
 
@@ -142,8 +95,8 @@ All git work runs with the git on your computer, under your own name and GitHub 
 1. **Safe start.** When you press **Let the crew do it**, Planwharf checks that the project folder has no
    uncommitted changes (if it has, it tells you which files and waits), fetches GitHub, and creates a new
    branch for the work from the latest `main`. It never works on `main` itself.
-2. **The crew commits on that branch** when the goal asks it to, as a developer would. The commits carry
-   your git name and email; which model did what is in the commit messages and in the chat.
+2. **Each finished step is saved as a commit on that branch**, on your computer only. The commits carry
+   your git name and email.
 3. **The crew never pushes.** Every worker runs with a git setting that makes any push fail.
 4. **You push.** Under a finished work, **Push** sends the branch to GitHub under its own name. If
    changes are still uncommitted, the card offers a commit message first, which you can edit. Push never
@@ -151,16 +104,15 @@ All git work runs with the git on your computer, under your own name and GitHub 
 5. **Private email.** If GitHub refuses the push because a commit shows your private email (GH007), the
    commits not yet on GitHub get your GitHub noreply address, the project keeps it for later commits, and
    the push is tried again. Commits already on GitHub are never rewritten.
-6. Then you open a pull request on GitHub, review it and merge it as usual.
+6. **Push** also opens the pull request, with the names of the models that built and checked each step.
+   You review it and merge it on GitHub.
 
 ## First steps
 
 1. **Team:** choose the lead, give one model **Build** and another **Verify**.
-2. **+ New project:** give it a name and a folder.
+2. **New project:** give it a name and a folder.
 3. In the chat, tell the lead what you want built. It suggests a goal.
 4. Press **Let the crew do it** and follow the work in the chat.
-
-Updates arrive inside the app: **Settings > Updates**. Your projects and settings are kept.
 
 ## Learn more
 

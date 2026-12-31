@@ -15,13 +15,15 @@ public sealed class ProjectSwitchTests
     sealed class HeldEngine : IEngineConnection
     {
         public bool Held;
+        // The timer reads every two seconds: on a slow computer it reads this project before the test leaves it.
+        public string? NotRead;
         public readonly List<(string Team, TaskCompletionSource<EngineReply> Reply)> Waiting = [];
         public Task StartAsync(string version, TimeSpan timeout, CancellationToken ct = default) => Task.CompletedTask;
         public Task<EngineReply> SendAsync(string method, string path, string? body, CancellationToken ct = default)
         {
             if (!path.StartsWith("/api/orchestrator?", StringComparison.Ordinal)) return Task.FromResult(new EngineReply(200, "{}"));
             var team = path.Contains("&team=") ? path[(path.IndexOf("&team=", StringComparison.Ordinal) + 6)..] : "";
-            if (!Held) return Task.FromResult(Reply(team));
+            if (!Held) return Task.FromResult(Reply(team == NotRead ? "" : team));
             var wait = new TaskCompletionSource<EngineReply>();
             Waiting.Add((team, wait));
             return wait.Task;
@@ -89,7 +91,7 @@ public sealed class ProjectSwitchTests
     [AvaloniaFact]
     public async Task A_team_not_seen_yet_says_it_is_being_read()
     {
-        var engine = new HeldEngine();
+        var engine = new HeldEngine { NotRead = "weather" };
         var window = new MainWindow("v0.0.1") { Width = 1920, Height = 1080 };
         window.Show();
         try
@@ -103,7 +105,7 @@ public sealed class ProjectSwitchTests
             Assert.True(Shows(window, "Reading this project's team\u2026"));
             Assert.False(Shows(window, "AI tools"));
             for (var i = 0; i < 60 && engine.Waiting.Count == 0; i++) await Settle();
-            engine.Held = false;
+            engine.Held = false; engine.NotRead = null;
             foreach (var (team, reply) in engine.Waiting.ToArray()) reply.SetResult(HeldEngine.Reply(team));
             await Settle();
             Assert.True(Shows(window, "Opus 5.5"));
