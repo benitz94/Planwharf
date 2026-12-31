@@ -517,4 +517,239 @@ public sealed class FactoryAssemblyLineTests
         Assert.Equal(route, chip.Route);
         Assert.Equal("Security", chip.Route.Lanes[1].Label);
     }
+
+    static FactoryJobChip OneChip(
+        string status,
+        string language = "en",
+        FactoryJobFacts? factsOverride = null,
+        JsonNode? snapshot = null,
+        Func<FactoryJobFacts, FactoryJobFacts>? tweak = null)
+    {
+        var facts = factsOverride ?? MakeFacts("proj-1", "j", status);
+        if (tweak is not null) facts = tweak(facts);
+        var row = MakeRow("j", "queued", facts: facts);
+        return Assert.Single(
+            FactoryViews.AssemblyLine(new PipelineProjectView("proj-1", [row]), snapshot, language).Jobs);
+    }
+
+    [Theory]
+    [InlineData("ready-local", "en", "Checks passed on local branch Needs you: merge locally or push")]
+    [InlineData("ready-local", "it", "Controlli superati sul branch locale Serve il tuo intervento: esegui il merge in locale o fai push")]
+    public void ReadyLocal_WithoutReason_JoinsTwoKeys(string status, string lang, string words)
+    {
+        var chip = OneChip(" " + status.ToUpperInvariant() + " ", lang);
+        Assert.Equal(FactoryNodeId.YouDecide, chip.Node);
+        Assert.Equal(FactoryChipState.WaitingForYou, chip.State);
+        Assert.Equal(words, chip.PlainWords);
+        Assert.Null(chip.PullRequestNumber);
+    }
+
+    [Fact]
+    public void ReadyLocal_WithReason_AppendsRawReason()
+    {
+        var chip = OneChip("ready-local", tweak: f => f with { AwaitingOwnerReason = "push blocked" });
+        Assert.Equal("Checks passed on local branch Needs you: merge locally or push push blocked", chip.PlainWords);
+        Assert.DoesNotContain("pull request", chip.PlainWords, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("en", "Opening pull request")]
+    [InlineData("it", "Apertura della pull request")]
+    public void OpeningPr_InProgress(string lang, string words)
+    {
+        var chip = OneChip("opening-pr", lang);
+        Assert.Equal(FactoryNodeId.PullRequest, chip.Node);
+        Assert.Equal(FactoryChipState.InProgress, chip.State);
+        Assert.Equal(words, chip.PlainWords);
+    }
+
+    [Fact]
+    public void OpeningPr_WithPushError_AppendsRawError()
+    {
+        var chip = OneChip("opening-pr", tweak: f => f with { PushError = "remote rejected" });
+        Assert.Equal("Opening pull request remote rejected", chip.PlainWords);
+        Assert.DoesNotContain("open ", chip.PlainWords + " ", StringComparison.Ordinal);
+    }
+
+    static JsonNode Snap(string json) => JsonNode.Parse(json)!;
+
+    [Theory]
+    [InlineData("low", "{\"mergeLowRisk\":true}", true)]
+    [InlineData(" low ", "{\"pipeline.run.mergeLowRisk\":true}", true)]
+    [InlineData("low", "{\"mergeLowRisk\":false}", false)]
+    [InlineData("low", "{\"mergeLowRisk\":\"true\"}", false)]
+    [InlineData("low", "{\"mergeLowRisk\":1}", false)]
+    [InlineData("low", "{}", false)]
+    [InlineData("low", null, false)]
+    [InlineData("low", "[true]", false)]
+    [InlineData("medium", "{\"mergeLowRisk\":true}", false)]
+    [InlineData("high", "{\"mergeLowRisk\":true}", false)]
+    [InlineData("LOW", "{\"mergeLowRisk\":true}", false)]
+    [InlineData("", "{\"mergeLowRisk\":true}", false)]
+    public void PullRequest_AutoMergeOnlyWhenRiskLowAndFlagExplicitTrue(string risk, string? snapshot, bool inProgress)
+    {
+        var chip = OneChip(
+            "pull-request",
+            snapshot: snapshot is null ? null : Snap(snapshot),
+            tweak: f => f with { Risk = risk, PullRequestNumber = 12 });
+
+        Assert.Equal(FactoryNodeId.PullRequest, chip.Node);
+        Assert.Equal(12, chip.PullRequestNumber);
+        if (inProgress)
+        {
+            Assert.Equal(FactoryChipState.InProgress, chip.State);
+            Assert.Equal("Pull request #12 open", chip.PlainWords);
+        }
+        else
+        {
+            Assert.Equal(FactoryChipState.WaitingForYou, chip.State);
+            Assert.Equal("Pull request #12 open Needs you: merge pull request", chip.PlainWords);
+        }
+    }
+
+    [Fact]
+    public void PullRequest_MissingRisk_Waits_RowDecisionFlagIgnored()
+    {
+        var row = MakeRow("j", "queued", needsYourDecision: false,
+            facts: MakeFacts("proj-1", "j", "pull-request"));
+        var chip = Assert.Single(FactoryViews.AssemblyLine(
+            new PipelineProjectView("proj-1", [row]), Snap("{\"mergeLowRisk\":true}"), "en").Jobs);
+        Assert.Equal(FactoryChipState.WaitingForYou, chip.State);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(0)]
+    [InlineData(-3)]
+    public void PullRequest_NoPositiveNumber_UsesGenericWords(int? number)
+    {
+        var chip = OneChip("pull-request", tweak: f => f with { PullRequestNumber = number });
+        Assert.Equal("Pull request open Needs you: merge pull request", chip.PlainWords);
+    }
+
+    [Fact]
+    public void PullRequest_Italian_NumberedAndAutoMerge()
+    {
+        var waiting = OneChip("pull-request", "it", tweak: f => f with { PullRequestNumber = 7 });
+        Assert.Equal(
+            "Pull request #7 aperta Serve il tuo intervento: esegui il merge della pull request",
+            waiting.PlainWords);
+
+        var auto = OneChip("pull-request", "it", snapshot: Snap("{\"mergeLowRisk\":true}"),
+            tweak: f => f with { PullRequestNumber = 7, Risk = "low" });
+        Assert.Equal(FactoryChipState.InProgress, auto.State);
+        Assert.Equal("Pull request #7 aperta", auto.PlainWords);
+    }
+
+    [Fact]
+    public void PullRequest_SnapshotNotMutated()
+    {
+        var snap = Snap("{\"mergeLowRisk\":true}");
+        var before = snap.ToJsonString();
+        OneChip("pull-request", snapshot: snap, tweak: f => f with { Risk = "low" });
+        Assert.Equal(before, snap.ToJsonString());
+    }
+
+    [Theory]
+    [InlineData("merging", "en", FactoryChipState.InProgress, "Merging pull request into main")]
+    [InlineData("merging", "it", FactoryChipState.InProgress, "Merge della pull request in main")]
+    [InlineData("merged", "en", FactoryChipState.Done, "Merged into main")]
+    [InlineData("merged", "it", FactoryChipState.Done, "Integrata in main")]
+    public void MergingAndMerged(string status, string lang, FactoryChipState state, string words)
+    {
+        var chip = OneChip(status, lang);
+        Assert.Equal(FactoryNodeId.PullRequest, chip.Node);
+        Assert.Equal(state, chip.State);
+        Assert.Equal(words, chip.PlainWords);
+    }
+
+    [Fact]
+    public void OnlyMerged_IsDone()
+    {
+        string[] statuses =
+        [
+            "queued", "intake", "waiting", "questions", "specifying", "awaiting-approval", "approved",
+            "routing", "building", "gating", "reviewing", "syncing", "ready-local", "opening-pr",
+            "pull-request", "merging", "awaiting-owner", "dropped", "stopped", "rejected", "withdrawn",
+            "unknown", "", "  ", "completed", "done", "weird"
+        ];
+        foreach (var st in statuses)
+        {
+            Assert.NotEqual(FactoryChipState.Done, OneChip(st).State);
+        }
+
+        Assert.Equal(FactoryChipState.Done, OneChip(" MERGED ").State);
+    }
+
+    [Theory]
+    [InlineData("", "Needs you", "Serve il tuo intervento")]
+    [InlineData("  ", "Needs you", "Serve il tuo intervento")]
+    [InlineData("question", "Needs you: question", "Serve il tuo intervento: question")]
+    [InlineData("merge failed (conflict)", "Needs you: merge failed (conflict)", "Serve il tuo intervento: merge failed (conflict)")]
+    [InlineData("quota exhausted", "Needs you: quota exhausted", "Serve il tuo intervento: quota exhausted")]
+    [InlineData("cap", "Needs you: cap", "Serve il tuo intervento: cap")]
+    [InlineData("model-busy", "Needs you: model-busy", "Serve il tuo intervento: model-busy")]
+    [InlineData("approval needed", "Needs you: approval needed", "Serve il tuo intervento: approval needed")]
+    public void AwaitingOwner_IsGenericOnYouDecide(string reason, string en, string it)
+    {
+        var enChip = OneChip("awaiting-owner", "en", tweak: f => f with { AwaitingOwnerReason = reason });
+        var itChip = OneChip("awaiting-owner", "it", tweak: f => f with { AwaitingOwnerReason = reason });
+        foreach (var chip in new[] { enChip, itChip })
+        {
+            Assert.Equal(FactoryNodeId.YouDecide, chip.Node);
+            Assert.Equal(FactoryChipState.WaitingForYou, chip.State);
+        }
+
+        Assert.Equal(en, enChip.PlainWords);
+        Assert.Equal(it, itChip.PlainWords);
+    }
+
+    [Theory]
+    [InlineData("dropped", "en", "Job dropped")]
+    [InlineData("dropped", "it", "Attività scartata")]
+    [InlineData("stopped", "en", "Job stopped")]
+    [InlineData("stopped", "it", "Attività interrotta")]
+    [InlineData("withdrawn", "en", "Request withdrawn")]
+    [InlineData("withdrawn", "it", "Richiesta ritirata")]
+    [InlineData("rejected", "en", "Request rejected")]
+    [InlineData("rejected", "it", "Richiesta rifiutata")]
+    public void InactiveStatuses_StayInResultOnRequests(string status, string lang, string words)
+    {
+        var chip = OneChip(" " + status + " ", lang);
+        Assert.Equal(FactoryNodeId.Requests, chip.Node);
+        Assert.Equal(FactoryChipState.Inactive, chip.State);
+        Assert.Equal(words, chip.PlainWords);
+    }
+
+    [Fact]
+    public void Rejected_AppendsReasonWhenPresent()
+    {
+        var chip = OneChip("rejected", tweak: f => f with { RejectionReason = "out of scope" });
+        Assert.Equal("Request rejected out of scope", chip.PlainWords);
+    }
+
+    [Theory]
+    [InlineData("unknown", "en", "Unknown")]
+    [InlineData(" UNKNOWN ", "it", "Sconosciuto")]
+    [InlineData("", "en", "Unknown")]
+    [InlineData("   ", "it", "Sconosciuto")]
+    [InlineData("completed", "en", "Unknown completed")]
+    [InlineData(" Completed ", "it", "Sconosciuto Completed")]
+    [InlineData("whatever", "en", "Unknown whatever")]
+    public void UnknownAndLegacy_AreInactive(string status, string lang, string words)
+    {
+        var chip = OneChip(status, lang);
+        Assert.Equal(FactoryNodeId.Requests, chip.Node);
+        Assert.Equal(FactoryChipState.Inactive, chip.State);
+        Assert.Equal(words, chip.PlainWords);
+    }
+
+    [Fact]
+    public void InactiveJobs_KeepOrderAmongOthers()
+    {
+        var rows = new[] { "dropped", "merged", "mystery" }
+            .Select((st, i) => MakeRow($"j{i}", st)).ToArray();
+        var result = FactoryViews.AssemblyLine(new PipelineProjectView("p", rows), null, "en");
+        Assert.Equal(["j0", "j1", "j2"], result.Jobs.Select(j => j.JobId));
+    }
 }

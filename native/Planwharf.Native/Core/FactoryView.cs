@@ -188,13 +188,13 @@ public static class FactoryViews
         string language)
     {
         ArgumentNullException.ThrowIfNull(view);
-        _ = snapshot;
+        var mergeLowRisk = snapshot is JsonObject snapObj && PipelineRun.PipelineRunSettings.FromJson(snapObj).MergeLowRisk;
 
         var lang = NormalizeLanguage(language);
         var projectId = view.ProjectId ?? "";
         var jobs = view.Jobs is null || view.Jobs.Count == 0
             ? ReadOnlyCollection<FactoryJobChip>.Empty
-            : Array.AsReadOnly(view.Jobs.Select(job => ProjectChip(projectId, job, lang)).ToArray());
+            : Array.AsReadOnly(view.Jobs.Select(job => ProjectChip(projectId, job, lang, mergeLowRisk)).ToArray());
 
         return new FactoryAssemblyLineView(
             ProjectId: projectId,
@@ -207,9 +207,9 @@ public static class FactoryViews
     static string NormalizeLanguage(string? language) =>
         string.Equals(language?.Trim(), "it", StringComparison.OrdinalIgnoreCase) ? "it" : "en";
 
-    static FactoryJobChip ProjectChip(string projectId, PipelineJobRow job, string lang)
+    static FactoryJobChip ProjectChip(string projectId, PipelineJobRow job, string lang, bool mergeLowRisk)
     {
-        var (node, state, plainWords) = MapStatus(job, lang);
+        var (node, state, plainWords) = MapStatus(job, lang, mergeLowRisk);
         var facts = job.FactoryFacts;
 
         return new FactoryJobChip(
@@ -246,7 +246,8 @@ public static class FactoryViews
 
     static (FactoryNodeId Node, FactoryChipState State, string PlainWords) MapStatus(
         PipelineJobRow job,
-        string lang)
+        string lang,
+        bool mergeLowRisk)
     {
         var rawStatus = job.FactoryFacts is not null ? job.FactoryFacts.Status : job.Stage;
         var trimmedRaw = (rawStatus ?? "").Trim();
@@ -298,8 +299,70 @@ public static class FactoryViews
                 FactoryNodeId.Approve,
                 FactoryChipState.InProgress,
                 Strings.T("Syncing changes with main", lang)),
+            "ready-local" => (
+                FactoryNodeId.YouDecide,
+                FactoryChipState.WaitingForYou,
+                Join(
+                    Strings.T("Checks passed on local branch", lang),
+                    Strings.T("Needs you: merge locally or push", lang),
+                    job.FactoryFacts?.AwaitingOwnerReason)),
+            "opening-pr" => (
+                FactoryNodeId.PullRequest,
+                FactoryChipState.InProgress,
+                Join(Strings.T("Opening pull request", lang), job.FactoryFacts?.PushError)),
+            "pull-request" => PullRequestChip(job.FactoryFacts, lang, mergeLowRisk),
+            "merging" => (
+                FactoryNodeId.PullRequest,
+                FactoryChipState.InProgress,
+                Strings.T("Merging pull request into main", lang)),
+            "merged" => (
+                FactoryNodeId.PullRequest,
+                FactoryChipState.Done,
+                Strings.T("Merged into main", lang)),
+            "awaiting-owner" => (
+                FactoryNodeId.YouDecide,
+                FactoryChipState.WaitingForYou,
+                string.IsNullOrWhiteSpace(job.FactoryFacts?.AwaitingOwnerReason)
+                    ? Strings.T("Needs you", lang)
+                    : string.Format(
+                        FormatCulture(lang),
+                        Strings.T("Needs you: {0}", lang),
+                        job.FactoryFacts!.AwaitingOwnerReason)),
+            "dropped" => Inactive(Strings.T("Job dropped", lang)),
+            "stopped" => Inactive(Strings.T("Job stopped", lang)),
+            "rejected" => Inactive(Join(
+                Strings.T("Request rejected", lang),
+                job.FactoryFacts?.RejectionReason)),
+            "withdrawn" => Inactive(Strings.T("Request withdrawn", lang)),
             _ => FallbackUnknown(trimmedRaw, normalized, lang)
         };
+    }
+
+    static (FactoryNodeId, FactoryChipState, string) Inactive(string words) =>
+        (FactoryNodeId.Requests, FactoryChipState.Inactive, words);
+
+    static string Join(params string?[] parts) =>
+        string.Join(" ", parts.Where(p => !string.IsNullOrWhiteSpace(p)));
+
+    static (FactoryNodeId Node, FactoryChipState State, string PlainWords) PullRequestChip(
+        FactoryJobFacts? facts,
+        string lang,
+        bool mergeLowRisk)
+    {
+        var number = facts?.PullRequestNumber;
+        var open = number is int n && n > 0
+            ? string.Format(FormatCulture(lang), Strings.T("Pull request #{0} open", lang), n)
+            : Strings.T("Pull request open", lang);
+
+        if (mergeLowRisk && string.Equals(facts?.Risk?.Trim(), "low", StringComparison.Ordinal))
+        {
+            return (FactoryNodeId.PullRequest, FactoryChipState.InProgress, open);
+        }
+
+        return (
+            FactoryNodeId.PullRequest,
+            FactoryChipState.WaitingForYou,
+            Join(open, Strings.T("Needs you: merge pull request", lang)));
     }
 
     static string ApprovedWords(string? scheduleReason, string lang)
