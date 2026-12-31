@@ -461,7 +461,7 @@ public sealed partial class MainWindow : Window
             }
             await RefreshPhoneStatusAsync();
             if (closed || generation != snapshotRequestGeneration) return;
-            if (sideMode == "team" || DateTime.UtcNow < localFollowUntil) _ = LoadLocalStateAsync();
+            if (sideMode == "team") _ = LoadLocalStateAsync();
             if (sideMode == "pulls" && pullPayload?["fixing"] is JsonArray { Count: > 0 } && ticks % 2 == 0) _ = LoadPullsAsync(false);
         }
         catch (Exception error)
@@ -1486,7 +1486,7 @@ public sealed partial class MainWindow : Window
         var row = (snapshot["projects"] as JsonArray ?? []).OfType<JsonObject>().FirstOrDefault(item => item["id"]?.GetValue<string>() == projectId);
         var folder = row?["folder"]?.GetValue<string>() ?? "";
         var sig = sideMode + projectId + TeamRead + (view?.SavingMode ?? "") + folder + projectsRoot + (sideMode == "settings" ? SettingsSignature() : "") + team.LeadId + string.Join(",", team.Models.Select(m => m.Id + m.Build + m.Verify + m.Review + m.QuotaLeft + m.Available + m.Bench + m.Enabled + m.UnavailableReason)) + string.Join(",", team.Providers);
-        if (sideMode == "team") sig += localState + localSwitching + ollamaOn + snapshot["projectToolSettings"]?[projectId ?? ""]?.ToJsonString();
+        if (sideMode == "team") sig += localOn + " " + localConnecting + snapshot["projectToolSettings"]?[projectId ?? ""]?.ToJsonString();
         var progress = sideMode == "progress" && projectId != null ? PanelViews.Progress(snapshot, projectId, view?.Status ?? "") : null;
         var usage = sideMode == "usage" ? PanelViews.Usage(snapshot) : null;
         var raw = projectId != null && repoRaw.TryGetValue(projectId, out var found) ? found : (null, null);
@@ -1841,6 +1841,7 @@ public sealed partial class MainWindow : Window
             quota.Children.Add(card);
         }
         side.Children.Add(quota);
+        if (panel.Ranking is { } ranking) side.Children.Add(RankingSection(ranking));
         foreach (var (heading, icon, color, soft, rows) in new[] { (Strings.T("Lead calls"), "lead", Palette.Lead, Palette.LeadSoft, panel.Lead), (Strings.T("Crew work"), "build", Palette.Build, Palette.BuildSoft, panel.Crew) })
         {
             var section = Look.Section(icon, color, soft, heading);
@@ -1866,6 +1867,37 @@ public sealed partial class MainWindow : Window
             side.Children.Add(section);
         }
         side.Children.Add(Explain(Strings.T("Calls, time and output tokens. A provider that does not report tokens shows \u0022not reported\u0022, never a guess.")));
+    }
+
+    // Who worked most: the companies, then the models, the most used first (owner, 31 December 2026).
+    Control RankingSection(UsageRanking ranking)
+    {
+        const int first = 10;
+        var section = Look.Section("progress", Palette.Lead, Palette.LeadSoft, Strings.T("Most used"), ranking.Total);
+        Control Row(RankRow row, string name)
+        {
+            var used = new TextBlock { Text = row.Used, Foreground = Palette.Text, FontSize = 14, Margin = new Thickness(12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+            DockPanel.SetDock(used, Dock.Right);
+            var title = new DockPanel { Children = { used, Look.Dot(Look.ProviderColour(row.Company)), new TextBlock { Text = name, Foreground = Palette.Text, FontSize = 14, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap } } };
+            var card = new StackPanel { Children = { title, Look.Bar(row.Share, false) }, Margin = new Thickness(0, 0, 0, 6) };
+            if (row.Details.Length > 0) card.Children.Add(Explain(row.Details));
+            return card;
+        }
+        section.Children.Add(Row(ranking.Local, Strings.T("Models on this computer")));
+        section.Children.Add(Heading(Strings.T("By company")));
+        foreach (var row in ranking.Companies) section.Children.Add(Row(row, row.Place + ". " + row.Name));
+        section.Children.Add(Heading(Strings.T("By model")));
+        foreach (var row in ranking.Models.Take(first)) section.Children.Add(Row(row, row.Place + ". " + row.Name));
+        if (ranking.Models.Count > first)
+        {
+            var rest = new StackPanel { Spacing = 6 };
+            foreach (var row in ranking.Models.Skip(first)) rest.Children.Add(Row(row, row.Place + ". " + row.Name));
+            var more = Fold(Strings.Format("{0} more", ranking.Models.Count - first), rest);
+            more.IsExpanded = false;
+            section.Children.Add(more);
+        }
+        section.Children.Add(Explain(Strings.T("One question to the lead or one step of the crew counts as one time. \u0022Replaced\u0022 means another model took over its step or its place as lead.")));
+        return section;
     }
 
     void FilesSide(FilesPanel panel, string folder, WorkView? work, RepoView repo)

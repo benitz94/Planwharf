@@ -10,7 +10,7 @@ Planwharf is a free app for Linux. You tell a lead model what you want built, in
 - **One model builds, another checks.** The checker can come from another company, so mistakes are less likely to slip through.
 - **No Planwharf account, no Planwharf server.** Your project files stay in your folder on your computer.
 - **Your AI providers do see your work.** The tools Planwharf runs (Claude Code, Codex, Grok CLI, Antigravity) or the API you connect send your instructions and the code they read to their provider (Anthropic, OpenAI, xAI, Google), under your own agreement with that provider.
-- **Models on your own computer work too.** With [Ollama](https://ollama.com/) or Magnitude, a local model can join the crew: it has no quota, and what that model reads stays on your computer.
+- **Models on your own computer work too.** With [Ollama](https://ollama.com/), a local model can join the crew: it has no quota, and what that model reads stays on your computer.
 - **No passwords.** Planwharf uses the sign-ins you already have. For an API it stores only the name of the environment variable that holds the key, never the key.
 - **Your crew decides the cost.** Planwharf does not save tokens or time by itself: what a goal costs depends on the models you choose and on the task.
 - **Nothing is published without you.** The crew works on its own branch in your project folder and never pushes; only you publish the result, with one button, and never to `main`. See [Commits and pushes](#commits-and-pushes).

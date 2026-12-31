@@ -1,35 +1,30 @@
 using System.Globalization;
-using System.Net.Http;
-using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace Planwharf.Engine;
 
-// Models that run on the owner's own computer, served by Magnitude (owner, 21 December 2026: the local Qwen4 as a
-// worker). The worker is the Claude Code CLI pointed at the local server, so its log and its result are read as any
-// Claude worker's. There is no company behind it: no quota, no sign-in, and nothing is sent to one.
+// Models that run on the owner's own computer, served by Ollama. The worker is the Claude Code CLI pointed at the local
+// server, so its log and its result are read as any Claude worker's. There is no company behind it: no quota, no
+// sign-in, and nothing is sent to one. "Local" and "Ollama" were two companies until 31 December 2026, when the owner
+// had Magnitude, the other program, taken out.
 public static class LocalModels
 {
-    public const string ProviderId = "local";
+    // Saved teams and model ids carry it, so it keeps the name of the program; on screen the company is "Local".
+    public const string ProviderId = "ollama";
     public const string Label = "Local";
-    public const string DefaultAddress = "http://127.0.0.1:10100";
+    // The models of Magnitude. Only the history and old settings name it.
+    public const string RetiredId = "local";
     // With less, Claude Code spends its turns compacting the conversation (owner's trial, 20 December 2026).
     public const int SmallestContext = 49152;
     const int OutputTokens = 16000;
-    const string NotAnswering = "The local models do not answer at {0}. Turn them on in Team, under Models on this computer.";
-    static readonly HttpClient Http = new(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(5) };
 
     static string S(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : "";
 
-    // The two programs that serve models here: Magnitude and Ollama.
-    public static bool IsProvider(string? id) => id is ProviderId or Ollama.ProviderId;
+    public static bool IsProvider(string? id) => id is ProviderId or RetiredId;
 
     // A provider or one of its models.
     public static bool Is(JsonObject? item) => item is not null
         && (IsProvider(S(item["providerId"])) || IsProvider(S(item["provider"])) || (IsProvider(S(item["id"])) && S(item["adapter"]) == "claude"));
-
-    static bool IsOllama(JsonObject? item) => item is not null
-        && (S(item["providerId"]) == Ollama.ProviderId || S(item["provider"]) == Ollama.ProviderId || S(item["id"]) == Ollama.ProviderId);
 
     // A lead that runs low hands over to any model that may lead. A local one takes over only when the owner gave it
     // the Lead role: being connected is not enough.
@@ -63,23 +58,23 @@ public static class LocalModels
     public static string Address(JsonObject? item)
     {
         var address = S(item?["baseUrl"]) is { Length: > 0 } own ? own : S(item?["providerConfig"]?["baseUrl"]);
-        return address.Length > 0 ? address : IsOllama(item) ? Ollama.HomeAddress : DefaultAddress;
+        return address.Length > 0 ? address : Ollama.HomeAddress;
     }
 
     // Only this computer: a "local" model must never send the project somewhere else.
     public static string CheckedAddress(string? address)
     {
-        var text = string.IsNullOrWhiteSpace(address) ? DefaultAddress : address.Trim().TrimEnd('/');
+        var text = string.IsNullOrWhiteSpace(address) ? Ollama.DefaultAddress : address.Trim().TrimEnd('/');
         if (!Uri.TryCreate(text, UriKind.Absolute, out var uri) || uri.Scheme != "http" || !uri.IsLoopback || uri.UserInfo.Length > 0
             || uri.AbsolutePath != "/" || uri.Query.Length > 0 || uri.Fragment.Length > 0)
-            throw new InvalidOperationException(Strings.Format("A local model must be on this computer, such as {0}.", DefaultAddress));
+            throw new InvalidOperationException(Strings.Format("A local model must be on this computer, such as {0}.", Ollama.DefaultAddress));
         return text;
     }
 
-    public static JsonObject Provider(string? address, string id = ProviderId) => new()
+    public static JsonObject Provider(string? address) => new()
     {
-        ["id"] = id, ["label"] = id == Ollama.ProviderId ? Ollama.Label : Label, ["adapter"] = "claude", ["quotaPoolId"] = id == Ollama.ProviderId ? Ollama.Label : Label, ["enabled"] = true,
-        ["baseUrl"] = CheckedAddress(string.IsNullOrWhiteSpace(address) && id == Ollama.ProviderId ? Ollama.HomeAddress : address), ["policy"] = new JsonObject { ["alwaysApprove"] = false }, ["models"] = new JsonArray()
+        ["id"] = ProviderId, ["label"] = Label, ["adapter"] = "claude", ["quotaPoolId"] = Label, ["enabled"] = true,
+        ["baseUrl"] = CheckedAddress(string.IsNullOrWhiteSpace(address) ? Ollama.HomeAddress : address), ["policy"] = new JsonObject { ["alwaysApprove"] = false }, ["models"] = new JsonArray()
     };
 
     // No company: never a limit, and never "not signed in" read from the owner's Claude account.
@@ -92,70 +87,20 @@ public static class LocalModels
         ["capabilities"] = new JsonObject { ["canCode"] = true, ["canUseTools"] = true, ["canOrchestrate"] = true, ["canResearch"] = false }
     };
 
-    // The models the local server offers now. They start on the bench: the owner gives them a role.
-    public static async Task<JsonObject> DiscoverAsync(JsonObject provider, CancellationToken cancellationToken = default)
-    {
-        if (IsOllama(provider)) return await Ollama.DiscoverAsync(Address(provider), cancellationToken).ConfigureAwait(false);
-        try
-        {
-            var models = new JsonArray();
-            foreach (var row in await ListAsync(Address(provider), cancellationToken).ConfigureAwait(false))
-                models.Add((JsonNode)Found(S(row["id"]), S(row["name"]) is { Length: > 0 } name ? name : S(row["id"])));
-            // Just turned on, the server answers before it has read its models. Taken as its real list, that made the
-            // local models disappear from Team until the next look (owner, 22 December 2026).
-            if (models.Count == 0)
-                return new JsonObject { ["ok"] = false, ["offline"] = true, ["reason"] = Strings.T("The local models are not ready yet. If they were just turned on, wait a moment.") };
-            return new JsonObject { ["ok"] = true, ["models"] = models };
-        }
-        catch (Exception error) when (error is HttpRequestException or OperationCanceledException or JsonException or InvalidOperationException)
-        {
-            if (cancellationToken.IsCancellationRequested) throw;
-            return new JsonObject { ["ok"] = false, ["offline"] = true, ["reason"] = Strings.Format(NotAnswering, Address(provider)) };
-        }
-    }
+    // The models Ollama offers now. They start on the bench: the owner gives them a role.
+    public static Task<JsonObject> DiscoverAsync(JsonObject provider, CancellationToken cancellationToken = default) =>
+        Ollama.DiscoverAsync(Address(provider), cancellationToken);
 
-    static async Task<List<JsonObject>> ListAsync(string address, CancellationToken cancellationToken)
-    {
-        var text = await Http.GetStringAsync(CheckedAddress(address) + "/inference/v1/models", cancellationToken).ConfigureAwait(false);
-        if (JsonNode.Parse(text) is not JsonObject body || body["data"] is not JsonArray data)
-            throw new InvalidOperationException(Strings.T("The local server returned no model list."));
-        return data.OfType<JsonObject>().Where(row => S(row["id"]) is { Length: > 0 } id && !id.Any(c => char.IsWhiteSpace(c) || char.IsControl(c))).ToList();
-    }
-
-    static int? Context(JsonObject row)
-    {
-        static int? Read(JsonNode? node) => node is JsonValue value && value.TryGetValue<int>(out var number) && number > 0 ? number : null;
-        var whole = Read(row["context_length"]);
-        var served = Read(row["top_provider"]?["context_length"]);
-        return whole is { } a && served is { } b ? Math.Min(a, b) : served ?? whole;
-    }
-
-    // Just before a step: the server answers, still has the model, and gives it enough room. Null means ready.
-    // The context is read here each time, because the owner can change it while Planwharf is open.
-    public static async Task<(string? Problem, int? Context)> ReadyAsync(JsonObject model, CancellationToken cancellationToken = default)
-    {
-        var id = S(model["cli"]);
-        if (IsOllama(model)) return await Ollama.ReadyAsync(Address(model), id, cancellationToken).ConfigureAwait(false);
-        List<JsonObject> rows;
-        try { rows = await ListAsync(Address(model), cancellationToken).ConfigureAwait(false); }
-        catch (Exception error) when (error is HttpRequestException or OperationCanceledException or JsonException or InvalidOperationException)
-        {
-            return (Strings.Format(NotAnswering, Address(model)), null);
-        }
-        var row = rows.FirstOrDefault(item => S(item["id"]) == id);
-        if (row is null) return (Strings.Format("The local server no longer has the model {0}. Look for models again in Team.", id), null);
-        var context = Context(row);
-        return context < SmallestContext
-            ? (Strings.Format("The local model {0} has a context of {1} tokens, too small to build. Raise it with: magnitude models context {0} 65536", id, context), context)
-            : (null, context);
-    }
+    // Just before a step: Ollama answers, still has the model, and gives it enough room. Null means ready.
+    public static Task<(string? Problem, int? Context)> ReadyAsync(JsonObject model, CancellationToken cancellationToken = default) =>
+        Ollama.ReadyAsync(Address(model), S(model["cli"]), cancellationToken);
 
     // What the Claude Code CLI needs to talk only to the local server. Every value is set, never removed: the child
     // process starts from Planwharf's own environment, where a variable taken out of this list would still be there.
     public static void Apply(IDictionary<string, string> env, JsonObject model, int? context)
     {
         var id = S(model["cli"]);
-        env["ANTHROPIC_BASE_URL"] = CheckedAddress(Address(model)) + (IsOllama(model) ? "" : "/inference/anthropic");
+        env["ANTHROPIC_BASE_URL"] = CheckedAddress(Address(model));
         env["ANTHROPIC_AUTH_TOKEN"] = "local";
         foreach (var name in new[] { "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "ANTHROPIC_CUSTOM_HEADERS" })
             env[name] = "";

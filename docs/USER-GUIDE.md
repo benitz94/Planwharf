@@ -56,7 +56,7 @@ Each model card shows its quota left (5-hour and weekly windows), its **weight**
 
 **Find models** has **Look for models again**, which asks every company signed in on this computer and names the new models it finds, and filters by company, weight and state, with **All / None** to give or take a role for every model shown. **AI tools** turns each program on or off. A model that just came out may need the latest version of its program. Models of an expired plan or a signed-out account are hidden, with one line saying why. A model that answers it needs usage credits (outside your plan) is hidden for a day, and the lead and the crew move on to the next model. Where a program allows it (Claude Code, Codex), **Add another account** uses a second subscription of the same company before moving to another company.
 
-**Models on this computer** connects the models Ollama runs on your computer, and turns the ones Magnitude runs on and off: no quota, no cost, one step at a time. See [external providers](EXTERNAL-PROVIDERS.md).
+**Models on this computer** connects the models Ollama runs on your computer, shown as the company **Local**: no quota, no cost, one step at a time. See [external providers](EXTERNAL-PROVIDERS.md).
 
 **Connect a model by API** adds an OpenAI-compatible or Anthropic Messages API (DeepSeek, Kimi…): the key stays in an environment variable, Planwharf stores only its name. See [external providers](EXTERNAL-PROVIDERS.md).
 
@@ -109,7 +109,7 @@ When a step finishes, Planwharf saves its files as a commit on the work's branch
 
 **Text size and columns.** **Settings → Look → Text size** makes everything smaller or larger; Ctrl with + or − does the same and Ctrl with 0 goes back. Drag the edge of the project list or of the right column to change its width, and double-click the edge to put it back. Planwharf keeps both.
 
-**Usage** shows how full the memory, the processor and an NVIDIA graphics card of this computer are, and the local models that Ollama holds in memory; it is read every three seconds while the panel is open, and nothing of it leaves the computer. It also shows the quota left for each company and window, with reset times, the status of each company, and the calls, time and tokens of the lead and the crew. A provider that does not report a value shows "not reported", never a guess.
+**Usage** shows how full the memory, the processor and an NVIDIA graphics card of this computer are, and the local models that Ollama holds in memory; it is read every three seconds while the panel is open, and nothing of it leaves the computer. It also shows the quota left for each company and window, with reset times, the status of each company, and the calls, time and tokens of the lead and the crew. **Most used** ranks the companies and the models by how many times they worked, in all projects since the first saved call, with their time, how often another model replaced them, and how much the models on this computer did. A provider that does not report a value shows "not reported", never a guess.
 
 ## Troubleshooting
 

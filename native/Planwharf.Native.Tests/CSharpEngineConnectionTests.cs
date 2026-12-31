@@ -1015,60 +1015,26 @@ public sealed partial class CSharpEngineConnectionTests : IDisposable
         Assert.Equal("Model ID already exists.", takenErr.Message);
     }
 
-    // Owner, 23 December 2026: after "Turn on" only one of seven local models was left in Team, without the one at work.
+    // Owner, 31 December 2026: Magnitude is gone. The connection and the lead it left behind do not stop the start.
     [Fact]
-    public async Task Local_models_that_the_server_lists_later_come_in_and_keep_their_role()
+    public async Task A_saved_Magnitude_connection_is_left_out_and_Ollamas_stays()
     {
-        var appRoot = CreateAppRoot(new JsonObject { ["schema"] = 3, ["providers"] = new JsonArray() });
-        await using var engine = new CSharpEngineConnection(Path.Combine(_root, "local-later"))
+        var data = Path.Combine(_root, "retired-local");
+        var attempts = Path.Combine(data, ".attempts-plan");
+        Directory.CreateDirectory(attempts);
+        await File.WriteAllTextAsync(Path.Combine(attempts, "provider-connections.json"), """
+            [{"id":"local","label":"Local","adapter":"local","baseUrl":"http://127.0.0.1:10100"},{"id":"ollama","label":"Ollama","adapter":"local","baseUrl":"http://127.0.0.1:11434"}]
+            """);
+        await File.WriteAllTextAsync(Path.Combine(attempts, "orchestrator.json"), """{"orchestratorId":"local:qwen4","modelRoles":{"local:qwen4":{"orchestrator":true,"worker":true}}}""");
+        await using var engine = new CSharpEngineConnection(data)
         {
-            AppRootOverride = appRoot, RefreshModelsOverride = false,
-            DiscoverModels = provider => Planwharf.Engine.LocalModels.DiscoverAsync(provider!)
+            AppRootOverride = CreateAppRoot(new JsonObject { ["schema"] = 3, ["providers"] = new JsonArray() }), RefreshModelsOverride = false
         };
         await engine.StartAsync("test", TimeSpan.FromSeconds(5));
-        var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
-        probe.Start();
-        var address = "http://127.0.0.1:" + ((System.Net.IPEndPoint)probe.LocalEndpoint).Port;
-        probe.Stop();
-        const string small = "{\"id\":\"small\"}", large = "{\"id\":\"large\"}";
-        var list = small + "," + large;
-        using var server = new System.Net.HttpListener();
-        server.Prefixes.Add(address + "/");
-        server.Start();
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                while (true)
-                {
-                    var call = await server.GetContextAsync();
-                    await call.Response.OutputStream.WriteAsync(System.Text.Encoding.UTF8.GetBytes("{\"data\":[" + Volatile.Read(ref list) + "]}"));
-                    call.Response.Close();
-                }
-            }
-            catch (Exception) { /* the test closed the server */ }
-        });
-        Planwharf.Engine.LocalServer.TestPlace.Value = (address, _root);
-        try
-        {
-            await engine.AddConnectionAsync(new JsonObject { ["id"] = "local", ["label"] = "Local", ["adapter"] = "local", ["baseUrl"] = address });
-            await engine.ProviderModels!.RefreshAsync(true, "local");
-            JsonObject Large() => engine.Orchestrator.Roster().OfType<JsonObject>().Single(model => (string?)model["id"] == "local:large");
-            async Task<bool> Changed() => JsonNode.Parse((await engine.SendAsync("GET", "/api/local-models", null)).Body)!["changed"]!.GetValue<bool>();
-            Assert.Equal(200, (await engine.SendAsync("POST", "/api/models/roles", "{\"id\":\"local:large\",\"roles\":{\"worker\":true}}")).StatusCode);
-            Assert.False(await Changed());
-
-            Volatile.Write(ref list, small);
-            Assert.True(await Changed());
-            Assert.False(Large()["available"]!.GetValue<bool>());
-
-            Volatile.Write(ref list, small + "," + large);
-            Assert.True(await Changed());
-            Assert.True(Large()["available"]!.GetValue<bool>());
-            Assert.True(Large()["roles"]!["worker"]!.GetValue<bool>());
-            Assert.False(await Changed());
-        }
-        finally { Planwharf.Engine.LocalServer.TestPlace.Value = null; }
+        var provider = Assert.Single(engine.Orchestrator.SnapshotProviderDefinitions().OfType<JsonObject>());
+        Assert.Equal("ollama Local", (string?)provider["id"] + " " + (string?)provider["label"]);
+        Assert.Null(engine.Orchestrator.LeadModel());
+        Assert.Equal(200, (await engine.SendAsync("GET", "/api/orchestrator", null)).StatusCode);
     }
 
     // Job 81: a local server that is off saves nothing; once it answers, its models come in on the bench, without a role.
@@ -1086,9 +1052,9 @@ public sealed partial class CSharpEngineConnectionTests : IDisposable
         probe.Start();
         var address = "http://127.0.0.1:" + ((System.Net.IPEndPoint)probe.LocalEndpoint).Port;
         probe.Stop();
-        var input = new JsonObject { ["id"] = "local", ["label"] = "Local", ["adapter"] = "local", ["baseUrl"] = address };
+        var input = new JsonObject { ["id"] = "ollama", ["label"] = "Local", ["adapter"] = "local", ["baseUrl"] = address };
         var off = await Assert.ThrowsAsync<EngineStatusException>(() => engine.AddConnectionAsync(input));
-        Assert.Contains("Turn them on in Team", off.Message);
+        Assert.Contains("Ollama does not answer", off.Message);
         Assert.False(File.Exists(Path.Combine(engine.AttemptsFolder, "provider-connections.json")));
 
         using var server = new System.Net.HttpListener();
@@ -1101,30 +1067,30 @@ public sealed partial class CSharpEngineConnectionTests : IDisposable
                 while (true)
                 {
                     var call = await server.GetContextAsync();
-                    await call.Response.OutputStream.WriteAsync("""{"data":[{"id":"local:qwen:1","name":"Qwen4 35B","context_length":65536}]}"""u8.ToArray());
+                    await call.Response.OutputStream.WriteAsync("""{"models":[{"name":"qwen3.5:9b"}],"capabilities":["tools"],"model_info":{"x.context_length":65536}}"""u8.ToArray());
                     call.Response.Close();
                 }
             }
             catch (Exception) { /* the test closed the server */ }
         });
         await engine.AddConnectionAsync(input);
-        await engine.ProviderModels!.RefreshAsync(true, "local");
-        var model = Assert.Single(engine.Orchestrator.Roster().OfType<JsonObject>(), m => (string?)m["id"] == "local:local:qwen:1");
+        await engine.ProviderModels!.RefreshAsync(true, "ollama");
+        var model = Assert.Single(engine.Orchestrator.Roster().OfType<JsonObject>(), m => (string?)m["id"] == "ollama:planwharf-qwen3.5:9b");
         Assert.True(model["available"]!.GetValue<bool>());
         Assert.All(model["roles"]!.AsObject(), role => Assert.False(role.Value!.GetValue<bool>()));
         Assert.True(model["roleEligibility"]!["orchestrator"]!.GetValue<bool>());
         var api = await engine.Orchestrator.SnapshotAsync();
-        Assert.DoesNotContain("local:local:qwen:1", api.LeadBackups);
-        Assert.DoesNotContain("local:local:qwen:1", api.LeadBackupsAtLimit);
+        Assert.DoesNotContain("ollama:planwharf-qwen3.5:9b", api.LeadBackups);
+        Assert.DoesNotContain("ollama:planwharf-qwen3.5:9b", api.LeadBackupsAtLimit);
         Assert.True(model["roleEligibility"]!["worker"]!.GetValue<bool>());
         // The owner can choose it as lead, as the lead menu does.
-        Assert.True(engine.Orchestrator.SetModelRoles("local:local:qwen:1", new JsonObject { ["orchestrator"] = true })["ok"]!.GetValue<bool>());
-        Assert.True(engine.Orchestrator.SetOrchestrator("local:local:qwen:1")["ok"]!.GetValue<bool>());
-        Assert.Equal("local:local:qwen:1", (string?)engine.Orchestrator.LeadModel()?["id"]);
+        Assert.True(engine.Orchestrator.SetModelRoles("ollama:planwharf-qwen3.5:9b", new JsonObject { ["orchestrator"] = true })["ok"]!.GetValue<bool>());
+        Assert.True(engine.Orchestrator.SetOrchestrator("ollama:planwharf-qwen3.5:9b")["ok"]!.GetValue<bool>());
+        Assert.Equal("ollama:planwharf-qwen3.5:9b", (string?)engine.Orchestrator.LeadModel()?["id"]);
         var pool = Assert.Single(await engine.FetchPlansAsync(), p => (string?)p!["id"] == "Local");
         Assert.False(pool!["readable"]!.GetValue<bool>());
         Assert.Null(pool["planStatus"]);
-        Assert.Equal(address, (string?)engine.Orchestrator.ModelCatalog.OfType<JsonObject>().Single(m => (string?)m["id"] == "local:local:qwen:1")["providerConfig"]!["baseUrl"]);
+        Assert.Equal(address, (string?)engine.Orchestrator.ModelCatalog.OfType<JsonObject>().Single(m => (string?)m["id"] == "ollama:planwharf-qwen3.5:9b")["providerConfig"]!["baseUrl"]);
         server.Close();
     }
 

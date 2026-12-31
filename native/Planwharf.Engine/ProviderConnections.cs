@@ -20,8 +20,8 @@ public static class ProviderConnections
         var adapter = ExternalAdapters.Text(obj["adapter"]);
         if (adapter == "local")
         {
-            if (!LocalModels.IsProvider(id)) throw ExternalAdapters.Error("The models on this computer use the connection ID " + LocalModels.ProviderId + " or " + Ollama.ProviderId + ".");
-            return LocalModels.Provider(ExternalAdapters.Text(obj["baseUrl"]), id!);
+            if (id != LocalModels.ProviderId) throw ExternalAdapters.Error("The models on this computer use the connection ID " + LocalModels.ProviderId + ".");
+            return LocalModels.Provider(ExternalAdapters.Text(obj["baseUrl"]));
         }
         if (LocalModels.IsProvider(id)) throw ExternalAdapters.Error("The ID " + id + " is for the models on this computer.");
         if (adapter is not ("api" or "configured-cli")) throw ExternalAdapters.Error("Unsupported connection adapter.");

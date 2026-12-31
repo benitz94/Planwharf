@@ -1079,6 +1079,7 @@ public sealed class OrchestratorTests
             Assert.Equal(1, supRow["calls"]!.GetValue<int>());
             Assert.Equal(1, supRow["COMPLETE"]!.GetValue<int>());
             Assert.Equal(0, supRow["BLOCKED"]!.GetValue<int>());
+            Assert.Equal(1, aiUsage["ranking"]!["calls"]!.GetValue<int>());
         }
         finally { try { Directory.Delete(dir, true); } catch { } }
     }

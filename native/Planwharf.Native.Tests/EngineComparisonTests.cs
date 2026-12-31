@@ -435,6 +435,8 @@ public sealed partial class EngineComparisonTests : IAsyncLifetime
             obj.Remove("checkOutcomes");
             // Models that could lead but are at their quota limit: Team names them (native only).
             obj.Remove("leadBackupsAtLimit");
+            // Only the C# engine ranks the models (31 December 2026).
+            (obj["aiUsage"] as JsonObject)?.Remove("ranking");
             // A worker result record (it has a resultId and its evidence kind) also keeps its log and exit files.
             if (obj.ContainsKey("resultId") && obj.ContainsKey("evidenceKind")) { obj.Remove("logPath"); obj.Remove("exitPath"); }
             foreach (var child in obj.Select(pair => pair.Value).ToArray()) WithoutNativeOnlyKeys(child);

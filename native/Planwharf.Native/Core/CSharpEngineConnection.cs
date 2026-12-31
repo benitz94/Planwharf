@@ -747,6 +747,8 @@ public sealed class CSharpEngineConnection(string dataFolder) : IEngineConnectio
                 throw Fail("Invalid provider connections file.");
             foreach (var saved in connArray)
             {
+                // The models of Magnitude, which Planwharf no longer uses. The next save leaves the row out.
+                if (Text(saved?["id"]) == LocalModels.RetiredId) continue;
                 var provider = ProviderConnections.Connection(saved);
                 var providerId = Text(provider["id"]);
                 if (providers.Any(item => Text(item["id"]) == providerId))

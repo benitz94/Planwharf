@@ -74,25 +74,19 @@ public class LeadAllowedTests
         {
             window.Show(state);
             window.OpenSide("team");
-            window.ShowLocalState("off");
-            Assert.Contains("Off", Texts(window));
-            Assert.Contains("Turn on", Texts(window));
+            window.ShowLocalState(false);
+            Assert.Contains("Get Ollama", Texts(window));
             Assert.DoesNotContain("Connect the local models", Texts(window));
-            Assert.DoesNotContain("Connect Ollama's models", Texts(window));
-            window.ShowLocalState("off", ollama: true);
-            Assert.Contains("Connect Ollama's models", Texts(window));
-            Assert.Contains("Turn on", Texts(window));
-            window.ShowLocalState("missing");
-            Assert.Contains("Get Magnitude", Texts(window));
-            window.ShowLocalState("on");
+            window.ShowLocalState(true);
             Assert.Contains("Connect the local models", Texts(window));
+            Assert.DoesNotContain("Get Ollama", Texts(window));
 
             state["models"]!.AsArray().Insert(0, System.Text.Json.Nodes.JsonNode.Parse("""
-                {"id":"local:qwen","label":"hf.co/bartowski/Qwen4-35B-A3B-Instruct-Distilled-GGUF:Q3_K_M","plan":"Local","providerId":"local","provider":"local","adapter":"claude","enabled":true,"available":true,
+                {"id":"ollama:qwen","label":"hf.co/bartowski/Qwen4-35B-A3B-Instruct-Distilled-GGUF:Q3_K_M","plan":"Local","providerId":"ollama","provider":"ollama","adapter":"claude","enabled":true,"available":true,
                  "roles":{"worker":true},"roleEligibility":{"orchestrator":true,"worker":true,"verifier":true}}
                 """));
             if (state["providers"] is not System.Text.Json.Nodes.JsonArray) state["providers"] = new System.Text.Json.Nodes.JsonArray();
-            state["providers"]!.AsArray().Add(System.Text.Json.Nodes.JsonNode.Parse("""{"id":"local","label":"Local","adapter":"claude","enabled":true,"models":[{}]}"""));
+            state["providers"]!.AsArray().Add(System.Text.Json.Nodes.JsonNode.Parse("""{"id":"ollama","label":"Local","adapter":"claude","enabled":true,"models":[{}]}"""));
             state["updatedAt"] = "2026-12-21T10:00:00Z";
             window.Show(state);
             window.OpenSide("team");
@@ -103,12 +97,10 @@ public class LeadAllowedTests
             var texts = Texts(window);
             Assert.Contains("Local, on this computer, no quota", texts);
             Assert.DoesNotContain("Connect the local models", texts);
-            Assert.Contains("On, ready to work", texts);
-            Assert.Contains("Turn off", texts);
-            Assert.DoesNotContain("Turn on", texts);
-            Assert.DoesNotContain(TeamViews.Leads(TeamViews.Team(state)), model => model.Id == "local:qwen");
+            Assert.Contains(texts, text => text.StartsWith("On. It loads a model when a step needs it", StringComparison.Ordinal));
+            Assert.DoesNotContain(TeamViews.Leads(TeamViews.Team(state)), model => model.Id == "ollama:qwen");
             state["models"]![0]!["roles"]!["orchestrator"] = true;
-            Assert.Contains(TeamViews.Leads(TeamViews.Team(state)), model => model.Id == "local:qwen");
+            Assert.Contains(TeamViews.Leads(TeamViews.Team(state)), model => model.Id == "ollama:qwen");
             if (Environment.GetEnvironmentVariable("PLANWHARF_LOCAL_SHOT") is { Length: > 0 } shot)
             {
                 longName.BringIntoView();

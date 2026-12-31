@@ -602,7 +602,7 @@ public static class GoalSidebarViews
             "antigravity" or "gemini" or "google" => "Gemini",
             "grok" or "xai" => "Grok",
             "api" => "API",
-            "local" or "ollama" => providerLabels.TryGetValue(providerId, out var lbl) ? lbl : "Ollama",
+            "local" or "ollama" => LocalModels.Label,
             "" => "",
             _ => providerLabels.TryGetValue(providerId, out var custom) ? custom : ""
         };

@@ -26,7 +26,7 @@ No. The app is for 64-bit Linux. Windows was supported up to v0.2.412. The earli
 
 ### Is Planwharf cloud-hosted?
 
-No. The app, its engine and your project data stay on your computer. The AI tools it runs send your instructions and the code they read to their own provider, under your agreement with that provider. Models on your own computer, with [Ollama or Magnitude](EXTERNAL-PROVIDERS.md#models-on-this-computer), send nothing out.
+No. The app, its engine and your project data stay on your computer. The AI tools it runs send your instructions and the code they read to their own provider, under your agreement with that provider. Models on your own computer, with [Ollama](EXTERNAL-PROVIDERS.md#models-on-this-computer), send nothing out.
 
 ### Do I need API keys or paid subscriptions?
 

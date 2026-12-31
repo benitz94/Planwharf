@@ -16,16 +16,15 @@ public sealed class TeamAtOnceTests
     // An engine whose saves wait until the test lets them go.
     sealed class SlowEngine(JsonNode state) : IEngineConnection
     {
-        public readonly List<string> Saves = [], Switches = [];
+        public readonly List<string> Saves = [];
         public readonly Queue<TaskCompletionSource<EngineReply>> Waiting = new();
         public JsonNode State = state;
-        public string Local = "off";
+        public bool Local;
         public int Looks;
         public Task StartAsync(string version, TimeSpan timeout, CancellationToken ct = default) => Task.CompletedTask;
         public Task<EngineReply> SendAsync(string method, string path, string? body, CancellationToken ct = default)
         {
-            if (path == "/api/local-models" && method == "POST") { Switches.Add(body!); Local = "on"; Model(State, "m1")["available"] = true; }
-            if (path == "/api/local-models") return Task.FromResult(new EngineReply(200, "{\"state\":\"" + Local + "\"}"));
+            if (path == "/api/local-models") return Task.FromResult(new EngineReply(200, "{\"on\":" + (Local ? "true" : "false") + "}"));
             if (path == "/api/models/refresh") { Looks++; return Task.FromResult(new EngineReply(200, State.ToJsonString())); }
             if (path.StartsWith("/api/orchestrator?", StringComparison.Ordinal)) return Task.FromResult(new EngineReply(200, State.ToJsonString()));
             if (path != "/api/models/roles") return Task.FromResult(new EngineReply(200, "{}"));
@@ -43,10 +42,10 @@ public sealed class TeamAtOnceTests
     {
         var state = SampleState.Working();
         state["models"]!.AsArray().Insert(0, JsonNode.Parse("""
-            {"id":"m1","label":"First model","plan":"Local","providerId":"local","provider":"local","adapter":"claude","enabled":true,"available":true,
+            {"id":"m1","label":"First model","plan":"Local","providerId":"ollama","provider":"ollama","adapter":"claude","enabled":true,"available":true,
              "roles":{"worker":true,"verifier":false},"roleEligibility":{"orchestrator":false,"worker":true,"verifier":true}}
             """));
-        state["providers"] = new JsonArray(JsonNode.Parse("""{"id":"local","label":"Local","adapter":"claude","enabled":true,"models":[{}]}"""));
+        state["providers"] = new JsonArray(JsonNode.Parse("""{"id":"ollama","label":"Local","adapter":"claude","enabled":true,"models":[{}]}"""));
         return state;
     }
 
@@ -122,11 +121,11 @@ public sealed class TeamAtOnceTests
 
     // Owner, 23 December 2026: with a green dot and "not available now", a model that was only turned off looked on.
     [AvaloniaFact]
-    public async Task A_local_model_that_is_off_says_so_and_is_turned_on_from_its_card()
+    public async Task A_local_model_says_off_while_Ollama_is_closed_and_is_looked_for_when_it_opens()
     {
         var state = State();
         Model(state, "m1")["available"] = false;
-        Model(state, "m1")["unavailableReason"] = "The local models do not answer.";
+        Model(state, "m1")["unavailableReason"] = "Ollama does not answer.";
         var engine = new SlowEngine(state);
         var window = await Open(engine);
         List<string> Card() => window.GetLogicalDescendants().OfType<TextBlock>().First(block => block.Text == "First model")
@@ -136,31 +135,14 @@ public sealed class TeamAtOnceTests
         {
             Assert.Contains(Card(), text => text.EndsWith("Off", StringComparison.Ordinal));
             Assert.DoesNotContain(Card(), text => text.Contains("not available now"));
-            var name = window.GetLogicalDescendants().OfType<TextBlock>().First(block => block.Text == "First model");
-            var button = name.GetLogicalAncestors().OfType<StackPanel>().First(up => up.GetLogicalDescendants().OfType<ToggleButton>().Any())
-                .GetLogicalDescendants().OfType<Button>().First(item => item is not ToggleButton && item.GetLogicalDescendants().OfType<TextBlock>().Any(block => block.Text == "Turn on"));
-            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            await Settle();
-            Assert.Contains("true", Assert.Single(engine.Switches));
-            Assert.DoesNotContain("Turn on", Card());
-            Assert.Contains(Card(), text => text.EndsWith("on this computer, no quota", StringComparison.Ordinal));
-        }
-        finally { window.Close(); }
-    }
-
-    [AvaloniaFact]
-    public async Task Local_models_that_are_on_but_missing_are_looked_for_again()
-    {
-        var state = State();
-        Model(state, "m1")["available"] = false;
-        Model(state, "m1")["catalogExcluded"] = true;
-        var engine = new SlowEngine(state) { Local = "on" };
-        var window = await Open(engine);
-        try
-        {
-            window.Connect(new PlanwharfApi(engine));
+            engine.Local = true;
+            Model(engine.State, "m1")["available"] = true;
+            window.OpenSide("team");
+            window.OpenSide("usage");
+            window.OpenSide("team");
             await Settle();
             Assert.Equal(1, engine.Looks);
+            Assert.Contains(Card(), text => text.EndsWith("on this computer, no quota", StringComparison.Ordinal));
         }
         finally { window.Close(); }
     }

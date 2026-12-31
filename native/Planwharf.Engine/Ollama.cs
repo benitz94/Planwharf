@@ -6,12 +6,12 @@ using System.Text.Json.Nodes;
 namespace Planwharf.Engine;
 
 // The models Ollama serves on this computer (owner, 23 December 2026: a small one that stays whole in the graphics card
-// and leaves the memory to the crew; Magnitude cannot run it). Ollama gives a model only 4,096 tokens of context on such
+// and leaves the memory to the crew). Ollama gives a model only 4,096 tokens of context on such
 // a card, so Planwharf works with a copy of its own, "planwharf-<name>", with room to build. The copy takes no space.
 public static class Ollama
 {
-    public const string ProviderId = "ollama", Label = "Ollama", DefaultAddress = "http://127.0.0.1:11434";
-    const string OwnName = "planwharf-";
+    public const string DefaultAddress = "http://127.0.0.1:11434";
+    internal const string OwnName = "planwharf-";
     const int Context = 65536;
     const string NotAnswering = "Ollama does not answer at {0}. Open it, or restart the computer, then try again.";
     // The first load reads the whole model from the disk.
@@ -126,7 +126,7 @@ public static class Ollama
             if (loaded is not null && N(loaded["size_vram"]) < N(loaded["size"]))
             {
                 await CallAsync(address, "/api/generate", new JsonObject { ["model"] = id, ["keep_alive"] = 0, ["stream"] = false }, Quick, cancellationToken).ConfigureAwait(false);
-                return (Strings.Format("Ollama's model {0} does not fit in the free memory of the graphics card and would slow down the whole computer. Turn off Magnitude and the programs that use the card, or choose a smaller model.", name), null);
+                return (Strings.Format("Ollama's model {0} does not fit in the free memory of the graphics card and would slow down the whole computer. Close the programs that use the card, or choose a smaller model.", name), null);
             }
             return (null, loaded is not null && N(loaded["context_length"]) is > 0 and < int.MaxValue and var served ? (int)served : context);
         }
