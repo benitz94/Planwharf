@@ -372,7 +372,8 @@ public sealed partial class Orchestrator
             Files = options.Files ?? new ExecutionFiles(),
             Plan = options.WorkPlan,
             OwnerRequest = AskedFor,
-            OwnerAnswers = OwnerAnswersFor
+            OwnerAnswers = OwnerAnswersFor,
+            Alone = work => _state.WithStore(work, "a change of the steps")
         });
         // The state reuses this very bridge; it refuses a bridge over a different store or row.
         _state.AttachExecutionBridge(_bridge);

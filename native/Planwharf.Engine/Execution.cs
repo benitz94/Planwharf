@@ -125,6 +125,10 @@ public sealed class ExecutionOptions
     // What the owner already answered in this project (OwnerNeeds), for every worker of every work.
     public Func<string, string>? OwnerAnswers { get; init; }
     public Func<string, bool>? SafeGitWorkspace { get; init; }
+    // Whoever starts, stops, checks or changes the steps does it alone. A model switch stopped a worker while the regular
+    // check read the same step: the check took it for a worker that ended by itself, and the work was planned again while
+    // the new model was still working (owner's log, 31 December 2026).
+    public Func<Func<JsonObject>, JsonObject>? Alone { get; init; }
 }
 
 public sealed partial class ExecutionBridge
@@ -1520,7 +1524,12 @@ public sealed partial class ExecutionBridge
                 new JsonObject { ["megaTaskId"] = mega["id"]?.DeepClone(), ["repoHead"] = head }, "commit:" + Execution.Text(mega["projectId"]) + ":" + head);
     }
 
+    JsonObject Alone(Func<JsonObject> work) => Options.Alone is null ? work() : Options.Alone(work);
+
     public JsonObject Advance(JsonObject item, JsonObject job, IReadOnlyList<JsonObject> parts, bool schedule = true)
+        => Alone(() => AdvanceNow(item, job, parts, schedule));
+
+    JsonObject AdvanceNow(JsonObject item, JsonObject job, IReadOnlyList<JsonObject> parts, bool schedule)
     {
         Observe(item);
         var mega = Propose(item, job, parts);
@@ -1835,6 +1844,9 @@ public sealed partial class ExecutionBridge
     }
 
     public JsonObject Stop(JsonObject item, JsonObject job, string megaTaskId, bool graceful = false, string reason = "stop")
+        => Alone(() => StopNow(item, job, megaTaskId, graceful, reason));
+
+    JsonObject StopNow(JsonObject item, JsonObject job, string megaTaskId, bool graceful, string reason)
     {
         var projectId = Execution.Text(item["project"]?["id"]);
         var mega = Target(projectId, megaTaskId);
@@ -1920,6 +1932,9 @@ public sealed partial class ExecutionBridge
     }
 
     public JsonObject DropWork(JsonObject item, string megaTaskId)
+        => Alone(() => DropWorkNow(item, megaTaskId));
+
+    JsonObject DropWorkNow(JsonObject item, string megaTaskId)
     {
         var projectId = Execution.Text(item["project"]?["id"]);
         var mega = Target(projectId, megaTaskId);
@@ -1993,6 +2008,9 @@ public sealed partial class ExecutionBridge
         : null;
 
     public JsonObject Resume(JsonObject item, JsonObject job, JsonObject request)
+        => Alone(() => ResumeNow(item, job, request));
+
+    JsonObject ResumeNow(JsonObject item, JsonObject job, JsonObject request)
     {
         var projectId = Execution.Text(item["project"]?["id"]);
         var choices = Data.Checkpoints.OfType<JsonObject>().Where(cp => Execution.Text(cp["projectId"]) == projectId &&
@@ -2091,6 +2109,9 @@ public sealed partial class ExecutionBridge
     }
 
     public JsonObject ReassignRemaining(string projectId, string megaTaskId, JsonObject assignments, string why = "", string by = "lead")
+        => Alone(() => ReassignRemainingNow(projectId, megaTaskId, assignments, why, by));
+
+    JsonObject ReassignRemainingNow(string projectId, string megaTaskId, JsonObject assignments, string why, string by)
     {
         var mega = Target(projectId, megaTaskId);
         Reconcile(mega);
