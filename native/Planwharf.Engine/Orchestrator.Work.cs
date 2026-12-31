@@ -454,7 +454,6 @@ public sealed partial class Orchestrator
             Note(projectId, $"Added to this work: {Text(sub?["detail"])} ({modelLabel}).");
             row["authorizedSessionId"] = SessionId; row["approved"] = true; row["holdApproval"] = false;
             row["addition"] = null;
-            if (Text(row["status"]) == "checkpointed") { row["status"] = "watching"; row["checkpoint"] = null; }
             if (status is "PAUSED" or "FAILED") GoalSplitUnpause(projectId);
             Persist();
             return new(true, Snapshot: await TickAsync(projectId, cancellationToken).ConfigureAwait(false),

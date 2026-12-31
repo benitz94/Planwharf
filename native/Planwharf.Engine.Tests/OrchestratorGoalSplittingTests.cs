@@ -2442,6 +2442,44 @@ public sealed class OrchestratorGoalSplittingTests
         Assert.Equal(1, f.Notes("The failed work could not start again"));
     }
 
+    async Task<Fixture> StoppedWorkAsync()
+    {
+        var f = new Fixture(canSplit: true);
+        await SplitByApprovalAsync(f);
+        f.Finished.Add(4001);
+        Assert.True((await f.Root.StopAsync("a")).Ok);
+        return f;
+    }
+
+    static async Task<ProjectSnapshot> SeenAsync(Fixture f) => (await f.Root.SnapshotAsync()).Projects.First(project => project.Id == "a");
+
+    // Paused work without its saved point showed neither Resume nor Drop this work, and Let the crew do it
+    // started nothing (owner, 31 December 2026).
+    [Fact]
+    public async Task Stopped_work_that_lost_its_saved_point_gets_it_back()
+    {
+        using var f = await StoppedWorkAsync();
+        f.Root.EntryRow("a")["checkpoint"] = null;
+        await f.Root.TickAsync("a");
+        var seen = await SeenAsync(f);
+        Assert.Equal("checkpointed", seen.Status);
+        Assert.True(seen.CanResume);
+    }
+
+    // The app was restarted for an update, then a step was added to the stopped work: it stopped again at once.
+    [Fact]
+    public async Task A_step_added_to_stopped_work_after_a_restart_starts_it()
+    {
+        using var f = await StoppedWorkAsync();
+        f.Root = f.Open();
+        await f.Root.TickAsync("a");
+        var before = f.Spawned.Count;
+        var added = await f.Root.AddToWorkAsync("a", new JsonObject { ["addition"] = "Keep the unsaved edits" });
+        Assert.True(added.Ok, added.Reason);
+        Assert.Equal("watching", (await SeenAsync(f)).Status);
+        Assert.True(f.Spawned.Count > before);
+    }
+
     // Let the crew do it after a failed part clears the pause; the same failure does not pause it again.
     [Fact]
     public async Task Let_the_crew_do_it_after_a_failed_part_clears_the_pause_without_repausing()

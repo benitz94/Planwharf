@@ -1393,6 +1393,10 @@ public sealed partial class ExecutionBridge
         row["subTasks"] = new JsonArray(subs.Select(s => (JsonNode?)s.DeepClone()).ToArray());
         row["status"] = Execution.Text(mega["status"]) switch { "READY_FOR_APPROVAL" => "needs_approval", "RUNNING" => "watching",
             "PAUSED" => "checkpointed", "COMPLETE" => "complete", "FAILED" => "failed", _ => "idle" };
+        // Stopped work always shows its own saved point: without it neither Resume nor Drop this work is offered.
+        if (Execution.Text(mega["status"]) is "PAUSED" or "FAILED" && Execution.Truthy(mega["currentCheckpointId"]) && row["checkpoint"] is not JsonObject
+            && Data.Checkpoints.OfType<JsonObject>().LastOrDefault(cp => JsonNode.DeepEquals(cp["id"], mega["currentCheckpointId"])) is { } savedPoint)
+            row["checkpoint"] = savedPoint.DeepClone();
         row["doing"] = $"{Execution.Text(mega["title"])}: {subs.Count(s => Execution.Text(s["status"]) == "COMPLETE")}/{subs.Count} slices complete.";
         if (Execution.Truthy(mega["deadlineError"])) row["doing"] = Execution.Text(row["doing"]) + " Deadline reached. " + Execution.Text(mega["deadlineError"]);
         row["workerActivity"] = row["doing"]?.DeepClone();
@@ -2364,6 +2368,8 @@ public sealed partial class ExecutionBridge
             mega["status"] = "RUNNING";
             mega["pauseRequested"] = false;
             mega["interruptedAttemptIds"] = new JsonArray();
+            // Like Resume: work from before a restart belongs to this session now, or it stops again at once.
+            mega["authorizedSessionId"] = Options.SessionId;
             mega["nextAction"] = "Resume with the new addition step.";
             Event(projectId, "MEGATASK_RESUMED", $"Resumed {Execution.Text(mega["title"])} with addition.", new JsonObject { ["megaTaskId"] = mega["id"]?.DeepClone() });
         }
