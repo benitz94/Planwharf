@@ -2,25 +2,27 @@
 
 Planwharf runs a team of AI models on your computer to build what you describe. **You are the captain**: you set the goal, choose the team, and start or stop the work. A **lead** model talks with you and plans; **builders** write the code and tests; **verifiers** check that work and fix it.
 
-This guide describes the **native app**, the version developed from now on. The desktop app (Electron) and the web app are deprecated: they still work, see [Desktop app and web app](DESKTOP.md). For a two-minute tour of the screen, read [the chat view](CHAT-VIEW.md); to build something right away, follow the [first project guide](HOW-TO.md).
+For a two-minute tour of the window, read [the screen](CHAT-VIEW.md); to build something right away, follow the [first project guide](HOW-TO.md).
 
 ## Install and launch
 
 1. Install and sign in to at least one AI coding tool: Codex (ChatGPT), Claude Code, Grok CLI or Antigravity (Gemini). Planwharf uses those sign-ins and never asks for a password.
-2. Download the native app for your system from the [latest release](https://github.com/benitz94/Planwharf/releases/latest): `Planwharf-native-win-x64-vX.Y.Z.zip` (or `…-win-arm64-…`), `…-linux-x64-…` (or `…-linux-arm64-…`), `…-osx-arm64-…` or `…-osx-x64-…`.
+2. Download the zip for your system from the [latest release](https://github.com/benitz94/Planwharf/releases/latest): `Planwharf-native-win-x64-vX.Y.Z.zip` for Windows or `Planwharf-native-linux-x64-vX.Y.Z.zip` for Linux.
 3. Extract the zip anywhere and open `Planwharf` (`Planwharf.exe` on Windows). Nothing else to install: the zip carries what it needs.
 
-Your projects and settings are kept in your user folder (`%APPDATA%\Planwharf\data`, `~/.config/Planwharf/data`, `~/Library/Application Support/Planwharf/data`), never in the app folder, so updating or moving the app does not touch them. Use one Planwharf at a time on the same data.
+Your projects and settings are kept in your user folder (`%APPDATA%\Planwharf\data`, `~/.config/Planwharf/data`), never in the app folder, so updating or moving the app does not touch them. Use one Planwharf at a time on the same data.
 
 **Updates:** **Settings → Updates → Update now** downloads the new version, checks it against the digest GitHub publishes, saves running work, and restarts. After the restart, press **Resume** if work was running.
 
-**Settings:** Everyday settings (new project folders, look, phone alerts, updates) are shown first. Advanced settings (approvals, automatic model switches, project tools, skills, project moving) start closed in an **Advanced settings** section.
+**Settings:** Everyday settings (new project folders, look, phone alerts, limits for the crew's commands, updates) are shown first. Advanced settings (tools, approvals, automatic model switch, skills) start closed in an **Advanced settings** section.
 
 **Language:** the app is in English.
 
 ## Projects and folders
 
-**+ New project** asks for a name and a folder; leave the folder empty to create one inside the projects folder (**Settings**). The project list on the left shows the project you used last first, with its status and who is working. **Settings → Remove project** removes it from Planwharf; its folder stays on disk.
+**New project** asks for a name and a folder; leave the folder empty to create one inside the projects folder (**Settings**). The project list on the left shows the project you used last first, with its status and who is working. **Settings → Remove project** removes it from Planwharf; its folder stays on disk.
+
+To give a project another name, click it with the right mouse button in the list and choose **Rename project…**. The folder and the GitHub repository keep theirs.
 
 Workers run only inside the project folder. This is a check on where work starts, not an operating-system sandbox for the AI tools.
 
@@ -28,19 +30,17 @@ Workers run only inside the project folder. This is a check on where work starts
 
 Open **Team**. Each project has its own team.
 
-To give a project another name, click it with the right mouse button in the list and choose **Rename project…**. The folder and the GitHub repository keep theirs.
-
 At the top of Team, **Saving** chooses which models this project may use. The choice is saved, shown beside the project name and on the Crew at work card when it is not Normal, and it applies from the next step. Work that is already running keeps its model.
 
 | Mode | Who may work |
 | --- | --- |
-| **Normal** | Today's picking. Flagship, mid and light models can work. This is the default. |
+| **Normal** | Flagship, mid and light models can work. This is the default. |
 | **Safe** | No flagship model of any company. Mid and light only, for the lead and the crew. |
 | **Ultra safe** | Light models only, for the lead and the crew. A light model verifies, and the chat says so once. |
 
 A model's class comes from its company's line-up (the same ranking as the lead). Gemini Flash (High) stays light. A weight you set on the model in Team wins over that line-up. Quota limits still hold inside the mode. If the mode leaves every model out, the step does not start and the chat says which models were left out and which are under their limit. If no lead is allowed, Planwharf keeps the best model of the lowest class that can still answer, and says so once.
 
-The same choice can be typed: `mode normal`, `mode safe`, `mode ultra safe`, or in Italian `modalità normale`, `modalità sicura`, `modalità ultra sicura`.
+The same choice can be typed: `mode normal`, `mode safe`, `mode ultra safe`.
 
 | On screen | Job |
 | --- | --- |
@@ -64,14 +64,14 @@ Each model card shows its quota left (5-hour and weekly windows), its **weight**
 
 Above the chat, a switch chooses how this project talks to the lead. **Plan** is the default; the choice is saved for the project.
 
-- **Talk.** A conversation, to think an idea through. The lead does not suggest a goal for the crew, and the chat offers neither **Use as the goal** nor **Let the crew do it**. Nothing starts.
-- **Plan.** Today's behaviour. The lead shapes a goal, and you press **Let the crew do it**.
+- **Talk.** A conversation, to think an idea through. The lead does not suggest a goal for the crew, and **Let the crew do it** is not there. Nothing starts.
+- **Plan.** The lead shapes a goal, and you press **Let the crew do it**.
 
-Moving the switch leaves running work going. **Stop the crew** is what stops the work at once. Work never starts by itself: only **Let the crew do it** starts it.
+Moving the switch leaves running work going. **Stop the crew** is what stops the work at once. Work never starts by itself: only **Let the crew do it** or **Approve and start** starts it.
 
-The same positions can be typed: `mode talk` or `modalità chat`, `mode plan`, `mode auto`, and `mode manual` (Plan, and you approve each start). The lead's answer names the same position as the switch.
+The same positions can be typed: `mode talk`, `mode plan`, and `mode manual` (Plan, and you approve each start).
 
-Write in the chat what you want. In Talk and Plan, ordinary conversation never starts work by itself. Under each of your messages, **Copy** copies it and **Use again** puts it back in the box. Short orders such as `usage`, `files`, `settings`, `bench <model>`, `stop` are handled by Planwharf without calling a model ([the chat view](CHAT-VIEW.md#commands-in-the-chat)).
+Write in the chat what you want. Ordinary conversation never starts work by itself. Under each of your messages, **Copy** copies it and **Use again** puts it back in the box. Short orders such as `usage`, `files`, `settings`, `bench <model>`, `stop` are handled by Planwharf without calling a model ([the screen](CHAT-VIEW.md#commands-in-the-chat)).
 
 In Plan, when the lead suggests a goal, **Let the crew do it** starts it. The crew then works on its own: the lead splits the work, approves its own steps within limits, and stops when the goal is reached or a limit is hit. **Stop the crew** stops it at any time.
 
@@ -88,18 +88,18 @@ While work is running, if you talk with the lead about something to add, the lea
 
 A goal too big for one pull request is split into parts, and each part starts once the one before it is merged. When a part is finished, the lead may propose to check or complete it: **Approve and start** goes on with the same part, on its branch, without splitting the goal again. If you merge the part instead, the next part starts and that proposal is set aside. When a proposal cannot start because of the split, the button becomes **Start the goal again**: the lead plans the goal anew, and the work already saved stays on its branch.
 
-The **Crew at work** card shows the steps with plain lines from the lead ("Opus is building the weather page"), with worker instructions tucked inside closed details. The event timeline joins repeated events (showing a multiplier like `(×3)`) and keeps long text behind a "more" button. **Progress**, **Usage**, **Files** and **Pull requests** are in the panel on the right.
+The **Crew at work** card shows the steps with plain lines from the lead ("Opus is building the weather page"), with worker instructions tucked inside closed details. The event timeline joins repeated events (showing a multiplier like `(×3)`) and keeps long text behind a "more" button. **Overview**, **Team**, **Progress**, **Usage**, **Files**, **Decisions**, **Logs** and **Settings** open in the panel on the right.
 
 ## Commits and pushes
 
 When a work stops, Planwharf reads main on GitHub before it tries again. If main changed a file that the goal, your request or a step names (a roadmap, for example), the chat says so, the lead plans from the new text, and the crew follows it over the old copy on its branch. The files in the folder are not touched.
 
-When a step finishes, Planwharf saves its files as a commit on the work's branch, on this computer only. When several steps work in the same folder at the same time, the last one to finish saves them all. It never commits on `main` or on a branch it did not make. It does not save, and the chat says why, when a file may hold a password or a key, is larger than 50 MB, or git refuses the commit: the files then stay in the folder and **Commit** is still there. The crew never pushes: every worker runs with a git setting that makes any push fail. You publish: **Push** sends the branch to GitHub under its own name, opens the pull request (named after the work, with a **Crew** section naming the lead and the models that built and verified each step), and never pushes `main`. If GitHub refuses a private email address in the commits, they get your GitHub noreply address and the push is tried again. You merge the pull request on GitHub. **Pull requests**, next to Team, Progress, Usage, Files and Settings, lists the open pull requests (number, title, branch, dates, named checks and conflicts) and the merged and closed ones, 30 at a time. The top of the panel summarises the last 30 days. **Fix in the background** on a pull request with conflicts or red checks fixes that one pull request on a copy of the folder and pushes to the same pull request. While it runs, the pull request's card shows who is fixing it, for how long, the stage, and what it did last. **Stop the fix** ends it: the model stops and nothing is pushed. A check GitHub cancelled (no free machine) shows as **Not run**; Fix in the background runs it again without calling a model. If the push is refused, that copy and its commit stay on this computer. No work opens in the chat: a line says when it starts and when it is done, and while it runs the pull request's card in **Pull requests** shows who is fixing it, for how long, the stage and what it did last. Without the GitHub CLI (`gh`), the panel says what to install and the rest of the app keeps working.
+When a step finishes, Planwharf saves its files as a commit on the work's branch, on this computer only. When several steps work in the same folder at the same time, the last one to finish saves them all. It never commits on `main` or on a branch it did not make. It does not save, and the chat says why, when a file may hold a password or a key, is larger than 50 MB, or git refuses the commit: the files then stay in the folder and **Commit** is still there. The crew never pushes: every worker runs with a git setting that makes any push fail. You publish: **Push** sends the branch to GitHub under its own name, opens the pull request (named after the work, with a **Crew** section naming the lead and the models that built and verified each step), and never pushes `main`. If GitHub refuses a private email address in the commits, they get your GitHub noreply address and the push is tried again. You merge the pull request on GitHub.
 
 ## Alerts
 
 - **On the computer:** when a work ends, fails or needs you: a notification, the taskbar flashing and a short sound, each switchable in **Settings → Look**.
-- **On the phone:** **Settings → Phone**: ntfy (a private topic name, no account), or a Telegram bot you create with BotFather and pair with the code shown there. The bot reports stops, resumes, verification, decisions and model switches, and answers `/status`, `/decisions` (listing open decisions with quick answer options or lead delegation), `/stop <project>` (after "yes") and `/resume <project>`. Each message has one item per line and names the project's lead and the Build and Verify models, with an arrow when one took over; a new lead sends a message of its own. Messages carry only the project name, the goal, the state, the times and the model names: never code, file names or paths. Examples of the messages: [Planwharf on your phone](PHONE.md).
+- **On the phone:** **Settings → Phone**: ntfy (a private topic name, no account), or a Telegram bot you create with BotFather and pair with the code shown there. The bot reports stops, resumes, verification, decisions and model switches, and answers `/status`, `/decisions`, `/stop <project>` (after "yes") and `/resume <project>`. Each message has one item per line and names the project's lead and the Build and Verify models, with an arrow when one took over; a new lead sends a message of its own. Messages carry only the project name, the goal, the state, the times and the model names: never code, file names or paths. Examples of the messages: [Planwharf on your phone](PHONE.md).
 
 ## Stop and resume
 
@@ -111,10 +111,6 @@ When a step finishes, Planwharf saves its files as a commit on the work's branch
 
 **Usage** shows how full the memory, the processor and an NVIDIA graphics card of this computer are, and the local models that Ollama holds in memory; it is read every three seconds while the panel is open, and nothing of it leaves the computer. It also shows the quota left for each company and window, with reset times, the status of each company, and the calls, time and tokens of the lead and the crew. A provider that does not report a value shows "not reported", never a guess.
 
-## Move a project to another computer
-
-**Settings → Move a project → Save … to a file** saves the project's plan, notes, tasks, results, checkpoints and history as JSON (never source code, raw logs or credentials). **Open a project file** adds it as a new project. See [Continue work](CONTINUE-WORK.md).
-
 ## Troubleshooting
 
 | Symptom | Check |
@@ -125,7 +121,6 @@ When a step finishes, Planwharf saves its files as a commit on the work's branch
 | A model is missing | Sign in to that tool, check it is **On** in Team, then **Look for models again**. A hidden model may have an expired plan. |
 | No model can take a step | Give a model the role the step needs (Build or Verify), and check its quota and limit. |
 | A quota shows a reason instead of a number | The provider did not report it; Planwharf does not guess. |
-| "An earlier Planwharf is stuck" at start | A Planwharf engine from before (after an update, or a window closed without Quit) still holds your data. In Task Manager, Details, end `node.exe`, then open Planwharf again. An engine that still answers is reused by itself. |
 | The push is refused | The message under the card says why; a private email is fixed by itself when the GitHub CLI (`gh`) is signed in. |
 
-More: [the chat view](CHAT-VIEW.md) · [FAQ](FAQ.md) · [technical reference](REFERENCE.md) · [Built with Planwharf](BUILT-WITH-PLANWHARF.md).
+More: [the screen](CHAT-VIEW.md) · [FAQ](FAQ.md) · [technical reference](REFERENCE.md) · [Built with Planwharf](BUILT-WITH-PLANWHARF.md).

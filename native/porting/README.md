@@ -1,8 +1,8 @@
 # Porting the engine to C#
 
-Planwharf's engine is moving from JavaScript (`engine/*.cjs`, `server.cjs`, `plan.js`) to C#
-(`native/Planwharf.Engine`), so that no kind of Planwharf needs Node.js. The JavaScript engine keeps
-working, unchanged, until the C# one replaces it. Each piece is ported by a job described in
+Planwharf's engine was moved from JavaScript (`engine/*.cjs`, `server.cjs`, `plan.js`) to C#
+(`native/Planwharf.Engine`). The app runs only on the C# engine; the JavaScript one stays, unchanged,
+as the reference until it is removed. These are the rules the port followed. Each piece is ported by a job described in
 `jobs/`, then reviewed before it is merged. The phases are in [PLAN.md](PLAN.md).
 
 ## Rules for every job

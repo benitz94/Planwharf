@@ -8,7 +8,7 @@ Use isolated notebooks and attempts for validation. Repository inspection must n
 
 Do not report work as done, tested, or verified without having run the command and seen its result. Applies to every model and provider. State what was not run. A check that cannot fail is not evidence.
 
-Tests run on Windows, Linux and macOS in CI, and most crews test on only one of them. Write tests that hold on all three: build expected paths with `Path.Combine` and the code's own helpers, never with `/` or `\\` written by hand; do not assume case-sensitive file names, `\n` line endings or a writable read-only file (CI may run as root); guard code that only works on one system with `OperatingSystem.IsWindows()` and friends, in the code and in its test. If a pull request check fails, the Pull requests panel's **Fix in the background** hands it to the crew.
+Tests run on Windows and Linux in CI, and most crews test on only one of them. Write tests that hold on both: build expected paths with `Path.Combine` and the code's own helpers, never with `/` or `\\` written by hand; do not assume case-sensitive file names, `\n` line endings or a writable read-only file (CI may run as root); guard code that only works on one system with `OperatingSystem.IsWindows()` and friends, in the code and in its test.
 
 Keep provider/model IDs explicit. The lead has full tool access for inspection and coordination; workers implement jobs. Never silently substitute another provider or fabricate model access, quotas, or completion evidence.
 
@@ -40,7 +40,7 @@ deliver skills to the models it runs.
 After the required project documentation reads, at the start of each working
 session, read `.agents/README.md` and inspect `.agents/SKILLS.md`. Run
 `python3 .agents/check-updates.py` from the project root (on Windows: `python`
-or `py -3`). Linux and macOS often have no `python`: where these instructions or
+or `py -3`). Linux often has no `python`: where these instructions or
 a goal say `python`, `python3` is the same check. Report available upstream changes
 and local differences briefly. If Python, network access, or GitHub is
 unavailable, report the check as unavailable; never claim the skills are current.
