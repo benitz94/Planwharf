@@ -6,16 +6,20 @@ using Avalonia.Interactivity;
 using Planwharf.Engine;
 using Planwharf.Native.Core;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace Planwharf.Native.Tests;
 
 public sealed class PipelineViewTests : IDisposable
 {
+    readonly ITestOutputHelper output;
     readonly string root = RealRoot(Directory.CreateTempSubdirectory("pw view é ").FullName);
     const string ProjectAlpha = "proj-alpha";
     const string ProjectBeta = "proj-beta";
     const string Job1 = "job-1";
     const string Job2 = "job-2";
+
+    public PipelineViewTests(ITestOutputHelper output) => this.output = output;
 
     public void Dispose()
     {
@@ -498,7 +502,7 @@ public sealed class PipelineViewTests : IDisposable
         }.ToJsonString());
 
         var outerLink = Path.Combine(root, "attempts-link");
-        if (!TryCreateDirectoryLink(outerLink, Attempts()))
+        if (!TryCreateLinkForTest(outerLink, Attempts(), isDirectory: true))
         {
             return;
         }
@@ -512,9 +516,9 @@ public sealed class PipelineViewTests : IDisposable
         var escapingJobLink = JobDir(ProjectAlpha, "job-escape");
         var escapingJobJsonDir = JobDir(ProjectAlpha, "job-escape-json");
         Directory.CreateDirectory(escapingJobJsonDir);
-        if (!TryCreateDirectoryLink(escapingJobLink, outsideDir) ||
-            !TryCreateFileLink(Path.Combine(escapingJobJsonDir, "job.json"), Path.Combine(outsideDir, "job.json")) ||
-            !TryCreateFileLink(Path.Combine(job1Dir, "merge.json"), Path.Combine(outsideDir, "secret-stage.json")))
+        if (!TryCreateLinkForTest(escapingJobLink, outsideDir, isDirectory: true) ||
+            !TryCreateLinkForTest(Path.Combine(escapingJobJsonDir, "job.json"), Path.Combine(outsideDir, "job.json"), isDirectory: false) ||
+            !TryCreateLinkForTest(Path.Combine(job1Dir, "merge.json"), Path.Combine(outsideDir, "secret-stage.json"), isDirectory: false))
         {
             return;
         }
@@ -2358,14 +2362,18 @@ public sealed class PipelineViewTests : IDisposable
         return new JsonObject { ["tasks"] = tasks };
     }
 
-    static bool TryCreateLinkForTest(string linkPath, string targetPath, bool isDirectory)
+    bool TryCreateLinkForTest(string linkPath, string targetPath, bool isDirectory)
     {
         var created = isDirectory
             ? TryCreateDirectoryLink(linkPath, targetPath)
             : TryCreateFileLink(linkPath, targetPath);
-        if (!created && !OperatingSystem.IsWindows())
+        if (!created)
         {
-            Assert.Fail($"Expected symbolic link creation to succeed on non-Windows host: {linkPath} -> {targetPath}");
+            if (!OperatingSystem.IsWindows())
+            {
+                Assert.Fail($"Expected symbolic link creation to succeed on non-Windows host: {linkPath} -> {targetPath}");
+            }
+            output.WriteLine($"SKIPPED symlink check on Windows (cannot create link): {linkPath} -> {targetPath}");
         }
         return created;
     }
@@ -2644,5 +2652,260 @@ public sealed class PipelineViewTests : IDisposable
         Assert.Equal(FactoryLaneState.Skipped, earlierRoute.Lanes[2].State);
         Assert.Equal(2, earlierRoute.MaxReviewRounds);
         Assert.Equal(earlierLanes, earlierRoute.Lanes.ToArray());
+    }
+
+    [Fact]
+    public void FactoryFacts_ReportedTimeMs_ZeroStaysZeroAndFractionalZeroIsNullAcrossReads()
+    {
+        WriteRawJobJson(ProjectAlpha, "job-zero", new JsonObject
+        {
+            ["summary"] = "Zero time",
+            ["id"] = "job-zero",
+            ["projectId"] = ProjectAlpha,
+            ["status"] = "building",
+            ["reportedTimeMs"] = 0
+        });
+        var fractionalDir = JobDir(ProjectAlpha, "job-zero-fractional");
+        Directory.CreateDirectory(fractionalDir);
+        File.WriteAllText(Path.Combine(fractionalDir, "job.json"), $$"""
+            {
+              "summary": "Fractional zero time",
+              "id": "job-zero-fractional",
+              "projectId": "{{ProjectAlpha}}",
+              "status": "building",
+              "reportedTimeMs": 0.0
+            }
+            """);
+
+        var first = PipelineViews.ReadProjectView(Attempts(), ProjectAlpha).Jobs.ToDictionary(j => j.JobId);
+        var second = PipelineViews.ReadProjectView(Attempts(), ProjectAlpha).Jobs.ToDictionary(j => j.JobId);
+
+        Assert.NotNull(first["job-zero"].FactoryFacts!.ReportedTimeMs);
+        Assert.Equal(0L, first["job-zero"].FactoryFacts!.ReportedTimeMs);
+        Assert.Equal(0L, second["job-zero"].FactoryFacts!.ReportedTimeMs);
+        Assert.Equal("time not reported", first["job-zero"].ElapsedTimeDisplay);
+
+        Assert.Null(first["job-zero-fractional"].FactoryFacts!.ReportedTimeMs);
+        Assert.Null(second["job-zero-fractional"].FactoryFacts!.ReportedTimeMs);
+    }
+
+    [Fact]
+    public void FactoryFacts_RawVerbatimWhitespace_IsNotTrimmedOrNormalized()
+    {
+        WriteRawJobJson(ProjectAlpha, Job1, new JsonObject
+        {
+            ["summary"] = "Verbatim fields",
+            ["id"] = Job1,
+            ["projectId"] = ProjectAlpha,
+            ["status"] = "  Building  ",
+            ["risk"] = "  LOW  ",
+            ["awaitingOwnerReason"] = "  no-row  ",
+            ["awaitingOwnerLane"] = "  reviewer-security  "
+        });
+
+        var row = Assert.Single(PipelineViews.ReadProjectView(Attempts(), ProjectAlpha).Jobs);
+        var facts = Assert.IsType<FactoryJobFacts>(row.FactoryFacts);
+        Assert.Equal("  Building  ", facts.Status);
+        Assert.Equal("  LOW  ", facts.Risk);
+        Assert.Equal("  no-row  ", facts.AwaitingOwnerReason);
+        Assert.Equal("  reviewer-security  ", facts.AwaitingOwnerLane);
+    }
+
+    [Fact]
+    public void FactoryFacts_PullRequestNumber_RejectsMismatchedProjectAndId_AndFallsBackToMatchingSource()
+    {
+        // Mismatched projectId in pull-request.json must fall back to matching merge.json
+        WriteRawJobJson(ProjectAlpha, "job-pr-proj-mismatch", new JsonObject
+        {
+            ["summary"] = "PR project mismatch",
+            ["id"] = "job-pr-proj-mismatch",
+            ["projectId"] = ProjectAlpha,
+            ["status"] = "merged",
+            ["pullRequestNumber"] = 12
+        });
+        WriteJsonFile(Path.Combine(JobDir(ProjectAlpha, "job-pr-proj-mismatch"), "pull-request.json"), new JsonObject
+        {
+            ["projectId"] = ProjectBeta,
+            ["jobId"] = "job-pr-proj-mismatch",
+            ["number"] = 91
+        });
+        WriteJsonFile(Path.Combine(JobDir(ProjectAlpha, "job-pr-proj-mismatch"), "merge.json"), new JsonObject
+        {
+            ["projectId"] = ProjectAlpha,
+            ["jobId"] = "job-pr-proj-mismatch",
+            ["pullRequestNumber"] = 34
+        });
+
+        // Mismatched id in pull-request.json and mismatched projectId in merge.json must fall back to legacy job.json number
+        WriteRawJobJson(ProjectAlpha, "job-pr-both-mismatch", new JsonObject
+        {
+            ["summary"] = "Both files mismatched",
+            ["id"] = "job-pr-both-mismatch",
+            ["projectId"] = ProjectAlpha,
+            ["status"] = "merged",
+            ["pullRequestNumber"] = 12
+        });
+        WriteJsonFile(Path.Combine(JobDir(ProjectAlpha, "job-pr-both-mismatch"), "pull-request.json"), new JsonObject
+        {
+            ["id"] = "other-job",
+            ["number"] = 92
+        });
+        WriteJsonFile(Path.Combine(JobDir(ProjectAlpha, "job-pr-both-mismatch"), "merge.json"), new JsonObject
+        {
+            ["projectId"] = ProjectBeta,
+            ["pullRequestNumber"] = 35
+        });
+
+        // All external files mismatched with no legacy job number -> null
+        WriteRawJobJson(ProjectAlpha, "job-pr-none", new JsonObject
+        {
+            ["summary"] = "No matching PR source",
+            ["id"] = "job-pr-none",
+            ["projectId"] = ProjectAlpha,
+            ["status"] = "merged"
+        });
+        WriteJsonFile(Path.Combine(JobDir(ProjectAlpha, "job-pr-none"), "pull-request.json"), new JsonObject
+        {
+            ["projectId"] = ProjectBeta,
+            ["number"] = 93
+        });
+        WriteJsonFile(Path.Combine(JobDir(ProjectAlpha, "job-pr-none"), "merge.json"), new JsonObject
+        {
+            ["id"] = "other-job",
+            ["pullRequestNumber"] = 36
+        });
+
+        var map = PipelineViews.ReadProjectView(Attempts(), ProjectAlpha).Jobs.ToDictionary(j => j.JobId);
+        Assert.Equal(34, map["job-pr-proj-mismatch"].FactoryFacts!.PullRequestNumber);
+        Assert.Equal(12, map["job-pr-both-mismatch"].FactoryFacts!.PullRequestNumber);
+        Assert.Null(map["job-pr-none"].FactoryFacts!.PullRequestNumber);
+    }
+
+    [Fact]
+    public void FactoryFacts_ExplicitCurrentTaskWithoutSpec_AndHigherSpecRevision_UseExactSource()
+    {
+        WriteRawJobJson(ProjectAlpha, "job-explicit-no-spec", new JsonObject
+        {
+            ["summary"] = "Explicit task without spec",
+            ["id"] = "job-explicit-no-spec",
+            ["projectId"] = ProjectAlpha,
+            ["status"] = "building",
+            ["currentTaskId"] = "T2",
+            ["currentRound_T2"] = 3,
+            ["reviewReturns_T2"] = 2,
+            ["gateReturns_T2"] = 0
+        });
+
+        WriteRawJobJson(ProjectAlpha, "job-rev-2", new JsonObject
+        {
+            ["summary"] = "Spec revision 2",
+            ["id"] = "job-rev-2",
+            ["projectId"] = ProjectAlpha,
+            ["status"] = "building",
+            ["specRevision"] = 2,
+            ["task_T1_status"] = "accepted"
+        });
+        var rev2JobDir = JobDir(ProjectAlpha, "job-rev-2");
+        WriteJsonFile(Path.Combine(rev2JobDir, "revisions", "1", "spec.json"), MakeSpec(2));
+        WriteJsonFile(Path.Combine(rev2JobDir, "revisions", "2", "spec.json"), MakeSpec(4));
+
+        var map = PipelineViews.ReadProjectView(Attempts(), ProjectAlpha).Jobs.ToDictionary(j => j.JobId);
+
+        var noSpec = map["job-explicit-no-spec"].FactoryFacts!;
+        Assert.Null(noSpec.TaskIndex);
+        Assert.Null(noSpec.TaskCount);
+        Assert.Equal(3, noSpec.CurrentRound);
+        Assert.Equal(2, noSpec.ReviewReturns);
+        Assert.Equal(0, noSpec.GateReturns);
+
+        var rev2 = map["job-rev-2"].FactoryFacts!;
+        Assert.Equal(2, rev2.TaskIndex);
+        Assert.Equal(4, rev2.TaskCount);
+    }
+
+    [Theory]
+    [InlineData("\"true\"")]
+    [InlineData("1")]
+    [InlineData("false")]
+    [InlineData("null")]
+    public void RecordedRoute_NonTrueFirstBuilderStarted_StaysNotRecorded(string rawStarted)
+    {
+        var jobJson = $$"""
+            {
+              "summary": "Pre-routing with non-true firstBuilderStarted",
+              "id": "{{Job1}}",
+              "projectId": "{{ProjectAlpha}}",
+              "status": "approved",
+              "firstBuilderStarted": {{rawStarted}}
+            }
+            """;
+        var dir = JobDir(ProjectAlpha, Job1);
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "job.json"), jobJson);
+
+        var row = Assert.Single(PipelineViews.ReadProjectView(Attempts(), ProjectAlpha).Jobs);
+        Assert.Equal(FactoryRouteStatus.NotRecorded, row.FactoryFacts!.Route.Status);
+        Assert.Empty(row.FactoryFacts!.Route.Lanes);
+    }
+
+    [Theory]
+    [InlineData("jobId", "other-job")]
+    [InlineData("projectId", ProjectBeta)]
+    public void RecordedRoute_MismatchedRoutingFile_DoesNotLeakIntoSevenStageStripOrDetails(string idField, string wrongValue)
+    {
+        var previous = Strings.CurrentLanguage;
+        try
+        {
+            Strings.CurrentLanguage = "en";
+            WriteJob(ProjectAlpha, Job1, "reviewing", risk: "medium");
+            var foreignRouting = BuildRoutingSnapshot(
+                Job1, "medium", touchesInterface: true, touchesSecurity: true, projectId: ProjectAlpha,
+                maxReviewRounds: 9,
+                builderProvider: "foreign-prov", builderModel: "foreign-builder",
+                codeProvider: "foreign-rev-prov", codeModel: "foreign-reviewer-model");
+            foreignRouting["summary"] = "Foreign routing summary";
+            foreignRouting[idField] = wrongValue;
+            WriteJsonFile(Path.Combine(JobDir(ProjectAlpha, Job1), "routing.json"), foreignRouting);
+
+            var row = Assert.Single(PipelineViews.ReadProjectView(Attempts(), ProjectAlpha).Jobs);
+            Assert.Equal(FactoryRouteStatus.Unavailable, row.FactoryFacts!.Route.Status);
+            Assert.All(row.FactoryFacts!.Route.Lanes, lane => Assert.Equal(FactoryLaneState.Unknown, lane.State));
+            Assert.DoesNotContain(row.StageDetails, d => d.StageName == "Routing" || d.Summary.Contains("Foreign routing summary", StringComparison.Ordinal));
+            Assert.NotNull(row.Strip);
+            Assert.DoesNotContain("foreign", row.Strip!.ActiveStagePlainWords, StringComparison.OrdinalIgnoreCase);
+            Assert.NotEqual(9, row.Strip.ReviewLoop?.MaxRounds);
+        }
+        finally
+        {
+            Strings.CurrentLanguage = previous;
+        }
+    }
+
+    [Fact]
+    public void Compatibility_StripStageIdsMatchPipelineStageNames_AndEmptyFactoryProjectKeepsCap()
+    {
+        var previous = Strings.CurrentLanguage;
+        try
+        {
+            Strings.CurrentLanguage = "en";
+            WriteJob(ProjectAlpha, Job1, "building");
+            var view = PipelineViews.ReadProjectView(Attempts(), ProjectAlpha);
+            var row = Assert.Single(view.Jobs);
+            Assert.Equal(PipelineStageNames.All, row.Strip!.Stages.Select(s => s.Id).ToArray());
+
+            var emptyWithCap = new PipelineProjectView(
+                ProjectBeta,
+                [],
+                PipelineViews.GetWorkflowExplainer(ProjectBeta),
+                RecordedMaxConcurrentJobs: 3);
+            var emptyState = FactoryViews.Project(emptyWithCap);
+            Assert.Equal(FactoryLoadStatus.Empty, emptyState.Status);
+            Assert.Same(emptyWithCap, emptyState.PipelineView);
+            Assert.Equal(3, emptyState.PipelineView!.RecordedMaxConcurrentJobs);
+        }
+        finally
+        {
+            Strings.CurrentLanguage = previous;
+        }
     }
 }
