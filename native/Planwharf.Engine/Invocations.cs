@@ -168,6 +168,9 @@ public sealed class InvocationLedger
         }
     }
 
+    /// <summary>Every saved call, oldest first. Read them only while the ledger is not written.</summary>
+    internal IEnumerable<JsonObject> Calls => _order.Select(key => _records[key]);
+
     public JsonObject View(string? projectId = null)
     {
         var rows = new List<JsonObject>();

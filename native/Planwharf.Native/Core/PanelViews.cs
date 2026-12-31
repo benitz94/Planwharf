@@ -18,7 +18,12 @@ public sealed record QuotaPlan(string Label, string? Note, IReadOnlyList<QuotaWi
 public sealed record UsagePanel(IReadOnlyList<QuotaPlan> Plans, IReadOnlyList<(string Model, string Text)> Lead, IReadOnlyList<(string Model, string Text)> Crew, IReadOnlyList<(string Model, string Text)>? Outcomes = null)
 {
     public IReadOnlyList<(string Model, string Text)> Outcomes { get; init; } = Outcomes ?? [];
+    // Null until a first call was saved.
+    public UsageRanking? Ranking { get; init; }
 }
+// Company is the id its colour is chosen by; Share is the part of all calls, in percent.
+public sealed record RankRow(int Place, string Name, string Company, int Share, string Used, string Details);
+public sealed record UsageRanking(string Total, RankRow Local, IReadOnlyList<RankRow> Companies, IReadOnlyList<RankRow> Models);
 public sealed record ChangedFile(string Kind, string Path);
 public sealed record FilesPanel(string? Message, string Branch, IReadOnlyList<ChangedFile> Files, int Total, string CheckedAt);
 public sealed record PullCheck(string Name, string State);
@@ -109,7 +114,46 @@ public static class PanelViews
                 return (model, Strings.Format("{0} steps, {1} accepted, {2} fixed by Verify", steps, accepted, fixedCount));
             }).ToList();
         }
-        return new UsagePanel(plans, Rows("orchestrator"), Rows("workers"), OutcomeRows());
+        return new UsagePanel(plans, Rows("orchestrator"), Rows("workers"), OutcomeRows()) { Ranking = Ranking(snapshot, tz) };
+    }
+
+    // The companies and models that worked most, first the most used. Counted by calls: a question to the lead is one, a
+    // step of the crew is one.
+    static UsageRanking? Ranking(JsonNode snapshot, TimeZoneInfo zone)
+    {
+        if (snapshot["aiUsage"]?["ranking"] is not JsonObject ranking || N(ranking["calls"]) is not > 0) return null;
+        var all = N(ranking["calls"])!.Value;
+        var companyLabels = (snapshot["providers"] as JsonArray ?? []).OfType<JsonObject>().GroupBy(row => S(row["id"])).ToDictionary(group => group.Key, group => S(group.First()["label"]));
+        var modelLabels = (snapshot["models"] as JsonArray ?? []).OfType<JsonObject>().Where(row => S(row["label"]).Length > 0 && !S(row["providerId"]).Contains('@'))
+            .GroupBy(row => S(row["cli"])).ToDictionary(group => group.Key, group => S(group.First()["label"]));
+        string Company(string id) => id switch
+        {
+            "codex" or "openai" => "ChatGPT", "claude" or "anthropic" => "Claude", "antigravity" or "gemini" or "google" => "Gemini", "grok" or "xai" => "Grok",
+            LocalModels.ProviderId => LocalModels.Label, "" => Strings.T("Unknown company"),
+            _ => companyLabels.TryGetValue(id, out var label) && label.Length > 0 ? label : id
+        };
+        static string Hours(double ms) => ms < 60000 ? Strings.Format("{0} s", Math.Round(ms / 1000)) : ms < 3600000 ? Strings.Format("{0} min", Math.Round(ms / 60000))
+            : Strings.Format("{0} h", (ms / 3600000).ToString(ms < 36000000 ? "0.#" : "#,0", Strings.Culture));
+        static string Times(double calls) => Strings.Format(calls == 1 ? "{0} time" : "{0} times", calls.ToString("#,0", Strings.Culture));
+        RankRow Row(JsonObject row, int place, string name)
+        {
+            var calls = N(row["calls"]) ?? 0;
+            var share = 100 * calls / all;
+            var replaced = N(row["replaced"]) ?? 0;
+            return new RankRow(place, name, S(row["company"]), (int)Math.Round(share),
+                Times(calls) + ", " + (share is > 0 and < 1 ? Strings.T("under 1%") : Math.Round(share).ToString(Strings.Culture) + "%"),
+                Hours(N(row["durationMs"]) ?? 0) + ", " + (replaced == 0 ? Strings.T("never replaced") : replaced == 1 ? Strings.T("replaced once") : Strings.Format("replaced {0} times", replaced.ToString("#,0", Strings.Culture))));
+        }
+        List<RankRow> Rows(string key, Func<JsonObject, string> name) =>
+            (ranking[key] as JsonArray ?? []).OfType<JsonObject>().Select((row, at) => Row(row, at + 1, name(row))).ToList();
+        var companies = Rows("companies", row => Company(S(row["company"])));
+        var local = companies.FirstOrDefault(row => row.Company == LocalModels.ProviderId)
+            ?? new RankRow(0, LocalModels.Label, LocalModels.ProviderId, 0, Strings.T("Not used yet"), "");
+        var since = DateTimeOffset.TryParse(S(ranking["since"]), CultureInfo.InvariantCulture, DateTimeStyles.None, out var first)
+            ? TimeZoneInfo.ConvertTime(first, zone).ToString("d MMM yyyy", Strings.Culture) : "";
+        return new UsageRanking(Strings.Format("All projects since {0}: used {1}, {2} of work.", since, Times(all), Hours(N(ranking["durationMs"]) ?? 0)), local, companies,
+            Rows("models", row => modelLabels.TryGetValue(S(row["model"]), out var label) ? label
+                : S(row["company"]) == LocalModels.ProviderId && modelLabels.TryGetValue(Ollama.OwnCopy(S(row["model"])), out var own) ? own : S(row["model"])));
     }
 
     static readonly Dictionary<string, string> Kinds = new() { ["M"] = "changed", ["A"] = "added", ["D"] = "deleted", ["R"] = "renamed", ["??"] = "new", ["U"] = "conflict" };

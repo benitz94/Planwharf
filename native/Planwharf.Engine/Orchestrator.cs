@@ -1272,10 +1272,12 @@ public sealed partial class Orchestrator
                     (v.TryGetValue<int>(out var pidInt) && _options.IsProcessAlive(pidInt)) ||
                     (v.TryGetValue<long>(out var pidLong) && pidLong >= int.MinValue && pidLong <= int.MaxValue && _options.IsProcessAlive((int)pidLong)));
             var reconcileSnap = new JsonObject { ["execution"] = Store["execution"]?.DeepClone() };
+            var catalog = SnapshotModelCatalog().OfType<JsonObject>().ToList();
             lock (_ledgerLock)
             {
                 _ledger.Reconcile(reconcileSnap, isAlive);
                 aiUsage = _ledger.View();
+                aiUsage["ranking"] = ModelRanking.Build(_ledger.Calls, reconcileSnap["execution"]?["timeline"] as JsonArray, catalog);
             }
         }
         else

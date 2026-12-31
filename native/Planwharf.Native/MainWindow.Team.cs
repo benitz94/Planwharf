@@ -128,7 +128,7 @@ public sealed partial class MainWindow
         if (accountSignInCommand.Length > 0) tools.Children.Add(new SelectableTextBlock { Text = accountSignInCommand, TextWrapping = TextWrapping.Wrap, Foreground = Palette.Text });
         side.Children.Add(tools);
 
-        side.Children.Add(LocalSection(team.Providers.Any(provider => provider.Id == LocalModels.ProviderId), team.Providers.Any(provider => provider.Id == Ollama.ProviderId)));
+        side.Children.Add(LocalSection(team.Providers.Any(provider => provider.Id == LocalModels.ProviderId)));
 
         var connect = Look.Section("plug", Palette.Lead, Palette.LeadSoft, Strings.T("Connect a model by API"), Strings.T("For a model you reach through an API, such as DeepSeek or Kimi. The key stays in an environment variable on this computer; Planwharf stores only the variable\u0027s name."));
         var fold2 = Fold(Strings.T("Add an API connection"), ConnectionForm());
@@ -157,134 +157,59 @@ public sealed partial class MainWindow
         await RefreshAsync(readOnly: false, queueAfterCurrent: true);
     }
 
-    // The models this computer runs: how their program is, and one button to turn it on or off.
-    string localState = "";
-    bool localSwitching, localLoading, ollamaOn;
-    DateTime localLooked, localFollowUntil;
+    // The models this computer runs: whether Ollama is open (null until it was asked), and the button that connects them.
+    // Ollama has no switch: it uses the graphics card only while a model works.
+    bool? localOn;
+    bool localConnecting, localLoading;
 
-    Control LocalSection(bool connected, bool ollamaConnected)
+    Control LocalSection(bool connected)
     {
         var section = Look.Section("chip", Palette.Accent, Palette.AccentSoft, Strings.T("Models on this computer"),
-            Strings.T("For the models Magnitude or Ollama runs on this computer. They have no quota and cost nothing."));
-        var (text, colour, soft) = localState switch
+            Strings.T("The models Ollama runs on this computer. They have no quota and cost nothing."));
+        section.Children.Add(Explain(localOn switch
         {
-            LocalServer.On => (Strings.T("On, ready to work"), Palette.Accent, Palette.AccentSoft),
-            LocalServer.Starting => (Strings.T("Starting…"), Palette.Warn, Palette.WarnSoft),
-            LocalServer.Off => (Strings.T("Off"), Palette.Muted, Palette.Surface2),
-            LocalServer.Missing => (Strings.T("Magnitude is not installed"), Palette.Muted, Palette.Surface2),
-            _ => (Strings.T("Checking…"), Palette.Muted, Palette.Surface2)
-        };
-        if (localSwitching) (text, colour, soft) = (localState == LocalServer.On ? Strings.T("Turning off…") : Strings.T("Starting…"), Palette.Warn, Palette.WarnSoft);
-        var status = Look.Badge(text, colour, soft);
-        status.HorizontalAlignment = HorizontalAlignment.Left;
-        // Ollama has no switch: it uses the graphics card only while a model works.
-        if (ollamaOn)
-        {
-            section.Children.Add(new TextBlock { Text = Ollama.Label, Foreground = Palette.Text, FontWeight = FontWeight.SemiBold });
-            section.Children.Add(Explain(Strings.T("On. It loads a model when a step needs it, and frees the graphics card after five minutes without work.")));
-            if (!ollamaConnected && !localSwitching)
-            {
-                var add = Look.Button(Strings.T("Connect Ollama's models"), "plug", Look.Kind.Primary);
-                add.HorizontalAlignment = HorizontalAlignment.Left;
-                add.Click += async (_, _) => await ConnectOllamaAsync();
-                section.Children.Add(add);
-            }
-            section.Children.Add(new TextBlock { Text = Strings.T("Magnitude"), Foreground = Palette.Text, FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 8, 0, 0) });
-        }
-        section.Children.Add(status);
-        if (localSwitching) return section;
-
-        var buttons = new WrapPanel();
-        void Offer(string label, string icon, Look.Kind kind, Func<Task> press)
-        {
-            var button = Look.Button(label, icon, kind);
-            button.Margin = new Thickness(0, 0, 8, 0);
-            button.Click += async (_, _) => await press();
-            buttons.Children.Add(button);
-        }
-        if (localState == LocalServer.Off) Offer(Strings.T("Turn on"), "power", Look.Kind.Primary, () => SwitchLocalAsync(true, connected));
-        if (localState == LocalServer.On && !connected) Offer(Strings.T("Connect the local models"), "plug", Look.Kind.Primary, () => SwitchLocalAsync(true, false));
-        if (localState is LocalServer.On or LocalServer.Starting) Offer(Strings.T("Turn off"), "power", Look.Kind.Small, () => SwitchLocalAsync(false, connected));
-        if (localState == LocalServer.Missing) Offer(Strings.T("Get Magnitude"), "plug", Look.Kind.Small, () => OpenLink("https://magnitude.dev"));
-        if (buttons.Children.Count > 0) section.Children.Add(buttons);
+            true => Strings.T("On. It loads a model when a step needs it, and frees the graphics card after five minutes without work."),
+            false => Strings.T("Ollama is not open or not installed. Open it, or install it, and its models can be connected here."),
+            _ => Strings.T("Checking…")
+        }));
+        if (localConnecting || localOn is null || (localOn == true && connected)) return section;
+        var button = localOn == true ? Look.Button(Strings.T("Connect the local models"), "plug", Look.Kind.Primary) : Look.Button(Strings.T("Get Ollama"), "plug", Look.Kind.Small);
+        button.HorizontalAlignment = HorizontalAlignment.Left;
+        button.Click += async (_, _) => await (localOn == true ? ConnectLocalAsync() : OpenLink("https://ollama.com/download"));
+        section.Children.Add(button);
         return section;
     }
 
-    async Task ConnectOllamaAsync()
+    async Task ConnectLocalAsync()
     {
-        if (api == null || localSwitching) return;
-        localSwitching = true; sideSig = null; Render();
+        if (api == null || localConnecting) return;
+        localConnecting = true; sideSig = null; Render();
         try
         {
             actionError = null;
-            await api.AddOllamaModelsAsync();
+            await api.AddLocalModelsAsync();
             await api.RefreshModelsAsync();
             hint.Text = Strings.T("Local models connected. They are on the bench: press Lead, Build or Verify on the one you want.");
             hint.Foreground = Palette.Accent;
         }
         catch (Exception error) { ShowActionError(error.Message); }
-        finally { localSwitching = false; }
-        sideSig = null;
-        await RefreshAsync(readOnly: false, queueAfterCurrent: true);
-    }
-
-    async Task SwitchLocalAsync(bool on, bool connected)
-    {
-        if (api == null || localSwitching) return;
-        var before = localState;
-        localSwitching = true; Render();
-        var done = "";
-        try
-        {
-            actionError = null;
-            localState = await api.SwitchLocalAsync(on);
-            // Its models keep arriving for a while, also when Team is closed.
-            localFollowUntil = on ? DateTime.UtcNow.AddMinutes(10) : default;
-            if (on && localState != LocalServer.On) done = Strings.T("The local models are still starting. Look here again in a minute.");
-            else
-            {
-                if (on && !connected) await api.AddLocalModelsAsync();
-                await api.RefreshModelsAsync();
-                done = !on ? Strings.T("Local models turned off.") : connected ? Strings.T("Local models turned on.")
-                    : Strings.T("Local models connected. They are on the bench: press Lead, Build or Verify on the one you want.");
-            }
-            hint.Text = done; hint.Foreground = Palette.Accent;
-        }
-        catch (Exception error) { if (localState.Length == 0) localState = before; ShowActionError(error.Message); }
-        finally { localSwitching = false; }
+        finally { localConnecting = false; }
         sideSig = null;
         await RefreshAsync(readOnly: false, queueAfterCurrent: true);
     }
 
     async Task LoadLocalStateAsync()
     {
-        if (api == null || localLoading || localSwitching) return;
+        if (api == null || localLoading || localConnecting) return;
         localLoading = true;
         try
         {
-            var before = localState;
-            var (now, changed, ollama) = await api.LocalStateAsync();
-            if (closed || localSwitching) return;
-            var ollamaSwitched = ollama != ollamaOn;
-            if (now != before || ollamaSwitched) { localState = now; ollamaOn = ollama; sideSig = null; Render(); }
-            if (snapshot is not { } state) return;
-            var team = TeamViews.Team(state);
+            var before = localOn;
+            var now = await api.LocalOnAsync();
+            if (closed || localConnecting || now == before) return;
+            localOn = now; sideSig = null; Render();
             // Ollama was opened or closed: its models become available or not.
-            if (ollamaSwitched && before.Length > 0 && team.Providers.Any(provider => provider.Id == Ollama.ProviderId && provider.Enabled))
-            {
-                await api.RefreshModelsAsync();
-                await RefreshAsync(readOnly: true, queueAfterCurrent: true);
-                return;
-            }
-            if (!team.Providers.Any(provider => provider.Id == LocalModels.ProviderId && provider.Enabled)) return;
-            // Turned on or off outside Planwharf: its models become available or not. On, but none of them can be used:
-            // the server was still reading them at the last look, so look again now and then.
-            var switched = now != before && before.Length > 0 && now is LocalServer.On or LocalServer.Off;
-            var notSeen = now == LocalServer.On && DateTime.UtcNow - localLooked > TimeSpan.FromSeconds(20)
-                && !team.Models.Any(model => model.ProviderId == LocalModels.ProviderId && model.Available && !model.NotOffered);
-            if (changed) { await RefreshAsync(readOnly: true, queueAfterCurrent: true); return; }
-            if (!switched && !notSeen) return;
-            localLooked = DateTime.UtcNow;
+            if (before is null || snapshot is not { } state || !TeamViews.Team(state).Providers.Any(provider => provider.Id == LocalModels.ProviderId && provider.Enabled)) return;
             await api.RefreshModelsAsync();
             await RefreshAsync(readOnly: true, queueAfterCurrent: true);
         }
@@ -292,8 +217,8 @@ public sealed partial class MainWindow
         finally { localLoading = false; }
     }
 
-    // For the window tests: the local models as the computer would report them.
-    public void ShowLocalState(string state, bool ollama = false) { localState = state; ollamaOn = ollama; Render(); }
+    // For the window tests: Ollama as the computer would report it.
+    public void ShowLocalState(bool on) { localOn = on; Render(); }
 
     // Team filters: by company, by weight and by state. "All" and "None" act on the models shown only.
     readonly Dictionary<string, string> teamFilter = new() { ["company"] = "", ["weight"] = "", ["state"] = "" };
@@ -387,12 +312,10 @@ public sealed partial class MainWindow
     Control Member(TeamModel model, string? leadId)
     {
         var isLocal = LocalModels.IsProvider(model.ProviderId);
-        var switched = model.ProviderId == LocalModels.ProviderId;
         var project = projectId!;
-        // Turned off is not a fault: the card says so in grey, with the button that turns it on (owner, 23 December 2026).
-        var starting = switched && (localState == LocalServer.Starting || (localSwitching && localState != LocalServer.On));
-        var off = switched && !starting && localState == LocalServer.Off;
-        var status = starting ? Strings.T("Starting…") : off ? Strings.T("Off") : model.Available && isLocal ? Strings.T("on this computer, no quota") : !model.Available ? Strings.T("not available now") + (model.UnavailableReason != null ? ": " + model.UnavailableReason[..Math.Min(140, model.UnavailableReason.Length)] : "") + (model.RetrySoon ? Strings.T(" (tried again in a few minutes)") : "")
+        // Closed is not a fault: the card says so in grey (owner, 23 December 2026).
+        var off = isLocal && localOn == false;
+        var status = off ? Strings.T("Off") : model.Available && isLocal ? Strings.T("on this computer, no quota") : !model.Available ? Strings.T("not available now") + (model.UnavailableReason != null ? ": " + model.UnavailableReason[..Math.Min(140, model.UnavailableReason.Length)] : "") + (model.RetrySoon ? Strings.T(" (tried again in a few minutes)") : "")
             : model.FiveHourLeft != null || model.WeeklyLeft != null
                 ? string.Join(", ", new[] { model.FiveHourLeft is { } f ? Strings.Format("5h {0}%", f) : "", model.WeeklyLeft is { } w ? Strings.Format("week {0}%", w) : "" }.Where(part => part.Length > 0)) + Strings.T(" left") + (model.LowQuota ? Strings.T(", under its limit") : "")
             : model.QuotaLeft is { } left ? Strings.Format("{0}% quota left", left) + (model.LowQuota ? Strings.T(", under its limit") : "") : Strings.T("quota not reported");
@@ -421,7 +344,7 @@ public sealed partial class MainWindow
         }
         // A long name wraps in its card (owner, 22 December 2026), and the badge follows it.
         var name = new WrapPanel { Children = { new TextBlock { Text = model.Label, Foreground = Palette.Text, FontWeight = FontWeight.SemiBold, FontSize = 15, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center } } };
-        var named = new DockPanel { Children = { Look.Dot(isLocal && (off || starting || !model.Available) ? Palette.Muted : Look.ProviderColour(model.ProviderId.Length > 0 ? model.ProviderId : model.Provider)), name } };
+        var named = new DockPanel { Children = { Look.Dot(isLocal && (off || !model.Available) ? Palette.Muted : Look.ProviderColour(model.ProviderId.Length > 0 ? model.ProviderId : model.Provider)), name } };
         if (model.Lead || model.Id == leadId) name.Children.Add(Look.Badge(Strings.T("Lead"), Palette.Lead, Palette.LeadSoft).With(b => b.Margin = new Thickness(8, 0, 0, 0)));
         var info = new StackPanel { Spacing = 2, Children = { named,
             new TextBlock { Text = string.Join(", ", new[] { model.Provider, status }.Where(part => part.Length > 0)), Foreground = model.Available || off ? Palette.Muted : Palette.Warn, FontSize = 14, TextWrapping = TextWrapping.Wrap } } };
@@ -441,13 +364,6 @@ public sealed partial class MainWindow
         }
         else if (model.QuotaLeft is { } quota && !model.Bench) info.Children.Add(Look.Bar(quota, model.LowQuota));
         var card = new StackPanel { Spacing = 8, Children = { info, chips } };
-        if (off && !model.Bench)
-        {
-            var turnOn = Look.Button(Strings.T("Turn on"), "power", Look.Kind.Primary);
-            turnOn.HorizontalAlignment = HorizontalAlignment.Left;
-            turnOn.Click += async (_, _) => await SwitchLocalAsync(true, connected: true);
-            card.Children.Insert(1, turnOn);
-        }
         var toolsProject = projectId!;
         var tools = ModelToolsEditor.Create(ModelToolsView.Read(snapshot, toolsProject, model.Id),
             chosen => TeamDoAsync(() => api!.SetToolsAsync(toolsProject, chosen, model.Id), Strings.Format("Tools for {0} saved.", model.Label)));

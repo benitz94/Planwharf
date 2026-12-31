@@ -108,6 +108,28 @@ public class PanelViewsTests
         Assert.Equal([("Opus 5.5", "2, 9 min, not reported")], usage.Crew);
     }
 
+    // Owner, 31 December 2026: who worked most, how much this computer did, how often a model was replaced.
+    [Fact]
+    public void Usage_ranks_companies_and_models_and_says_how_much_this_computer_did()
+    {
+        var snapshot = JsonNode.Parse("""
+        { "plans": [], "models": [ { "cli": "planwharf-qwen3.5:9b", "label": "Qwen small", "providerId": "ollama" }, { "cli": "opus-5", "label": "Opus 5", "providerId": "claude" } ],
+          "aiUsage": { "ranking": { "since": "2026-11-12T10:00:00Z", "calls": 1201, "durationMs": 90000000,
+            "companies": [ { "company": "claude", "calls": 1200, "durationMs": 86400000, "replaced": 2 }, { "company": "ollama", "calls": 1, "durationMs": 3600000, "replaced": 1 } ],
+            "models": [ { "company": "claude", "model": "opus-5", "calls": 1200, "durationMs": 86400000, "replaced": 2 }, { "company": "ollama", "model": "qwen3.5:9b", "calls": 1, "durationMs": 45000, "replaced": 0 } ] } } }
+        """)!;
+        var ranking = PanelViews.Usage(snapshot, zone: TimeZoneInfo.Utc).Ranking!;
+        Assert.Equal("All projects since 12 Nov 2026: used 1,201 times, 25 h of work.", ranking.Total);
+        Assert.Equal([new RankRow(1, "Claude", "claude", 100, "1,200 times, 100%", "24 h, replaced 2 times"), new RankRow(2, "Local", "ollama", 0, "1 time, under 1%", "1 h, replaced once")], ranking.Companies);
+        Assert.Equal(["Opus 5", "Qwen small"], ranking.Models.Select(row => row.Name));
+        Assert.Equal("45 s, never replaced", ranking.Models[1].Details);
+        Assert.Equal(ranking.Companies[1], ranking.Local);
+
+        snapshot["aiUsage"]!["ranking"]!["companies"]!.AsArray().RemoveAt(1);
+        Assert.Equal("Not used yet", PanelViews.Usage(snapshot).Ranking!.Local.Used);
+        Assert.Null(PanelViews.Usage(JsonNode.Parse("""{ "aiUsage": { "ranking": { "calls": 0 } } }""")!).Ranking);
+    }
+
     [Fact]
     public void Usage_shows_step_outcomes_summary()
     {

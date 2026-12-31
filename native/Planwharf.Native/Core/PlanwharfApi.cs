@@ -144,18 +144,9 @@ public sealed class PlanwharfApi
     public Task<JsonNode?> RefreshModelsAsync() => PostAsync("/api/models/refresh", new { });
     public Task<JsonNode?> AddAccountAsync(string providerId) => PostAsync("/api/accounts", new { providerId });
 
-    // The models Magnitude serves on this computer.
-    public Task<JsonNode?> AddLocalModelsAsync() => PostAsync("/api/providers/connections", new { id = LocalModels.ProviderId, label = LocalModels.Label, adapter = "local", baseUrl = LocalModels.DefaultAddress });
-
-    public Task<JsonNode?> AddOllamaModelsAsync() => PostAsync("/api/providers/connections", new { id = Ollama.ProviderId, label = Ollama.Label, adapter = "local", baseUrl = Ollama.HomeAddress });
-
-    // Whether the program that serves them is on: "on", "starting", "off" or "missing" (not installed).
-    public async Task<(string State, bool Changed, bool Ollama)> LocalStateAsync()
-    {
-        var reply = await GetAsync("/api/local-models");
-        return (reply["state"]?.GetValue<string>() ?? "", reply["changed"]?.GetValue<bool>() == true, reply["ollama"]?.GetValue<bool>() == true);
-    }
-    public async Task<string> SwitchLocalAsync(bool on) => (await PostAsync("/api/local-models", new { on }))?["state"]?.GetValue<string>() ?? "";
+    // The models Ollama serves on this computer.
+    public Task<JsonNode?> AddLocalModelsAsync() => PostAsync("/api/providers/connections", new { id = LocalModels.ProviderId, label = LocalModels.Label, adapter = "local", baseUrl = Ollama.HomeAddress });
+    public async Task<bool> LocalOnAsync() => (await GetAsync("/api/local-models"))["on"]?.GetValue<bool>() == true;
 
     // A model reached through an API. The key stays in an environment variable; only its name is stored.
     public Task<JsonNode?> AddConnectionAsync(string label, string baseUrl, string apiProtocol, string? authEnv, IReadOnlyList<string> modelIds, bool toolsEnabled)

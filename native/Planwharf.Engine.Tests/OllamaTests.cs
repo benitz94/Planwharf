@@ -10,7 +10,7 @@ namespace Planwharf.Engine.Tests;
 // The models of the owner's own computer served by Ollama, against a fake one that answers as Ollama does.
 public class OllamaTests
 {
-    sealed class FakeOllama : IDisposable
+    internal sealed class FakeOllama : IDisposable
     {
         readonly HttpListener _listener = new();
         public string Address { get; }
@@ -116,7 +116,7 @@ public class OllamaTests
         server.Add("short:3b");
         server.Add("gpt-oss:20b-cloud");
         server.Add("far:1b", ""","remote_host":"https://ollama.com:443" """);
-        var found = await LocalModels.DiscoverAsync(LocalModels.Provider(server.Address, Ollama.ProviderId));
+        var found = await LocalModels.DiscoverAsync(LocalModels.Provider(server.Address));
         Assert.Equal(["planwharf-qwen3.5:9b qwen3.5:9b", "planwharf-hf.co-someone-Model:Q4 hf.co/someone/Model:Q4"],
             found["models"]!.AsArray().Select(row => (string?)row!["cli"] + " " + (string?)row["label"]));
         Assert.Empty(server.Calls);
@@ -127,7 +127,7 @@ public class OllamaTests
     {
         var server = new FakeOllama();
         server.Add("draw:7b");
-        var provider = LocalModels.Provider(server.Address, Ollama.ProviderId);
+        var provider = LocalModels.Provider(server.Address);
         Assert.Contains("Download one", (string?)(await LocalModels.DiscoverAsync(provider))["reason"]);
         server.Dispose();
         Assert.Contains("does not answer", (string?)(await LocalModels.DiscoverAsync(provider))["reason"]);
@@ -183,7 +183,7 @@ public class OllamaTests
         Assert.Null(ModelRouting.ModelRouteError(Model(Ollama.DefaultAddress)));
         Assert.False(LocalModels.MayTakeOver(Model(Ollama.DefaultAddress)));
         var made = ProviderConnections.Connection(new JsonObject { ["id"] = "ollama", ["label"] = "Ollama", ["adapter"] = "local", ["baseUrl"] = Ollama.DefaultAddress });
-        Assert.Equal("ollama claude", (string?)made["id"] + " " + (string?)made["adapter"]);
+        Assert.Equal("ollama claude Local", (string?)made["id"] + " " + (string?)made["adapter"] + " " + (string?)made["label"]);
         Assert.Throws<InvalidOperationException>(() => ProviderConnections.Connection(new JsonObject { ["id"] = "ollama", ["label"] = "Ollama", ["adapter"] = "local", ["baseUrl"] = "https://ollama.com" }));
     }
 }
