@@ -260,6 +260,7 @@ The crews so far use models from Anthropic, OpenAI, Google and xAI.
 - A step changed model for its quota while the regular check read it: Planwharf took the work for stopped and planned it again, while the new model was still working (#452)
 - The lead studied the whole project twice when its plan had a mistake, ten minutes before two minutes of work; it now corrects its own plan, and reads files only when it must (#453)
 - A mistyped `git diff` after a commit that was made read as "a check did not pass"; a commit that fails still does (#456)
+- In a split goal, steps were blocked for changing exactly the file they were given; the lead now knows the files of the part, and each step keeps its own (#457)
 
 ## Details of earlier jobs
 

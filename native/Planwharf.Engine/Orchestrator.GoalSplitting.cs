@@ -522,12 +522,16 @@ public sealed partial class Orchestrator
             && Text(record["replacementMegaTaskId"]) is { Length: > 0 } replacement ? replacement : null;
 
     // Paths a part may change: inside one of the part's scope entries (a file or a folder).
-    internal static JsonArray GoalSplitScope(JsonArray? files, IReadOnlyList<string> partScope)
+    static bool GoalSplitInside(string file, IReadOnlyList<string> partScope)
     {
         static string Clean(string path) => path.Replace('\\', '/').Trim().TrimEnd('/');
-        bool Inside(string file) => partScope.Select(Clean).Any(scope => scope.Length > 0
+        return partScope.Select(Clean).Any(scope => scope.Length > 0
             && (Clean(file) == scope || Clean(file).StartsWith(scope + "/", StringComparison.Ordinal)));
-        var kept = (files ?? []).Select(node => Text(node)).Where(file => file.Length > 0 && Inside(file)).Distinct().ToList();
+    }
+
+    internal static JsonArray GoalSplitScope(JsonArray? files, IReadOnlyList<string> partScope)
+    {
+        var kept = (files ?? []).Select(node => Text(node)).Where(file => file.Length > 0 && GoalSplitInside(file, partScope)).Distinct().ToList();
         return new JsonArray([.. (kept.Count > 0 ? kept : partScope).Select(path => (JsonNode?)JsonValue.Create(path))]);
     }
 

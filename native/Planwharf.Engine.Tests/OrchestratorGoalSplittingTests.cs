@@ -1249,8 +1249,11 @@ public sealed class OrchestratorGoalSplittingTests
         Assert.Equal("", Text(settings["stopReason"]));
     }
 
+    // Owner's Nakama, 31 December 2026: the lead was not told the files of the part, and every step whose files were not
+    // among them silently got the part's files in place of its own. Four finished steps were blocked for changing
+    // exactly the file they were asked to change.
     [Fact]
-    public async Task Parallel_planning_within_part_one_is_held_to_its_scope()
+    public async Task The_lead_knows_the_files_of_the_part_and_each_step_keeps_the_files_it_was_given()
     {
         using var f = new Fixture(canSplit: true);
         f.Lead.Answer(TooBigReply);
@@ -1269,9 +1272,13 @@ public sealed class OrchestratorGoalSplittingTests
         Assert.Equal("RUNNING", f.Status(part));
         var question = Assert.Single(f.Lead.SplitQuestions);
         Assert.Contains("Assess the size: Judge before launch.", question);
+        Assert.Contains("The files planned for this part: engine/size.cs.", question);
         var builds = f.Subs(part).Where(sub => !Text(sub["title"]).StartsWith("Verify", StringComparison.Ordinal)).ToList();
         Assert.Equal(["Engine", "Elsewhere"], builds.Select(sub => Text(sub["title"])));
-        Assert.All(builds, sub => Assert.Equal(["engine/size.cs"], ((JsonArray)sub["scope"]!).Select(Text)));
+        Assert.Equal(["engine/size.cs", "app/card.cs"], ((JsonArray)builds[0]["scope"]!).Select(Text));
+        Assert.Equal(["app/other.cs"], ((JsonArray)builds[1]["scope"]!).Select(Text));
+        Assert.Contains(f.Root.Store["execution"]!["timeline"]!.AsArray().OfType<JsonObject>(), e =>
+            e.ToJsonString().Contains("also changes files that were not planned for it: app/card.cs, app/other.cs."));
         Assert.Single(f.Subs(part), sub => Text(sub["title"]).StartsWith("Verify", StringComparison.Ordinal));
     }
 

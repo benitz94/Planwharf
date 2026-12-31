@@ -737,7 +737,8 @@ public sealed partial class Orchestrator
         {
             ["name"] = Text(item["project"]?["name"]), ["goal"] = goal ?? (JsonNode?)null,
             ["builders"] = builderArr, ["verifiers"] = verifierArr,
-            ["files"] = files, ["said"] = saidText, ["asked"] = AskedFor(item), ["documents"] = documents
+            ["files"] = files, ["said"] = saidText, ["asked"] = AskedFor(item), ["documents"] = documents,
+            ["scope"] = new JsonArray([.. partScope.Select(path => (JsonNode?)JsonValue.Create(path))])
         });
         var allowedIds = new JsonObject
         {
@@ -807,10 +808,15 @@ public sealed partial class Orchestrator
             if (part["dependsOn"] is JsonArray depOn) p["dependsOn"] = depOn.DeepClone();
             if (part["size"] is not null) p["size"] = part["size"]?.DeepClone();
             if (part["line"] is not null) p["leadLine"] = part["line"]?.DeepClone();
-            if (several && part["files"] is JsonArray scope) p["scope"] = scope.DeepClone();
-            if (partScope.Count > 0) p["scope"] = GoalSplitScope(part["files"] as JsonArray, partScope);
+            // A step keeps the files the lead gave it, also those that were not planned for the part of a split goal: with
+            // other files than its instructions name, it would be stopped for doing its work.
+            if ((several || partScope.Count > 0) && part["files"] is JsonArray scope) p["scope"] = scope.DeepClone();
             parts.Add(p);
         }
+        var unplanned = partScope.Count == 0 ? [] : splitParts.SelectMany(part => (part["files"] as JsonArray ?? []).Select(node => Text(node)))
+            .Where(file => !GoalSplitInside(file, partScope)).Distinct().ToList();
+        if (unplanned.Count > 0)
+            Note(projectId, $"Part {splitPart?["partNumber"]?.ToString() ?? "1"} also changes files that were not planned for it: {string.Join(", ", unplanned.Take(20))}.");
         parts.Add(new JsonObject
         {
             ["modelId"] = Text(split["verify"]),
