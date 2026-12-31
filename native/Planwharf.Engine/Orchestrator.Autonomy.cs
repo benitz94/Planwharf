@@ -198,6 +198,8 @@ public sealed partial class Orchestrator
         {
             if (Text(settings["stopReason"]) == "GOAL_PART_BUILT" && Truthy(settings["enabled"]))
                 await GoalSplitContinueProjectAsync(projectId, cancellationToken).ConfigureAwait(false);
+            else if (Text(step["reason"]) == "idle")
+                await AutonomyStartFailedAgainAsync(projectId, settings, row, cancellationToken).ConfigureAwait(false);
             return;
         }
         if (GoalSplitRecord(projectId) is { } paused && Truthy(paused["chainPaused"])) return;
@@ -387,6 +389,43 @@ public sealed partial class Orchestrator
         {
             ["name"] = item.Name, ["goal"] = goal ?? (JsonNode?)null, ["alert"] = alert?.DeepClone()
         }), null, cancellationToken).ConfigureAwait(false);
+    }
+
+    // The owner pressed Let the crew do it on work whose steps had failed. Nothing else starts such work: the screen said
+    // "Crew working" for good and the log stayed empty (owner's Nakama, 31 December 2026). It goes back to the crew once.
+    async Task AutonomyStartFailedAgainAsync(string projectId, JsonObject settings, JsonObject row, CancellationToken cancellationToken)
+    {
+        var megaId = Text(row["megaTaskId"]);
+        var mega = megaId.Length == 0 ? null : (Store["execution"]?["megaTasks"] as JsonArray ?? []).OfType<JsonObject>()
+            .FirstOrDefault(candidate => Text(candidate["id"]) == megaId && Text(candidate["projectId"]) == projectId);
+        var split = GoalSplitForMega(projectId, megaId);
+        if (mega is null || Text(mega["status"]) != "FAILED" || Truthy(split?["chainPaused"])) return;
+        string? refused = null;
+        if (Text(settings["startedAgain"]) == megaId) refused = "a step failed again";
+        else if (Text(mega["currentCheckpointId"]) is not { Length: > 0 } checkpoint) refused = "no checkpoint was saved";
+        else
+        {
+            settings["startedAgain"] = megaId;
+            mega.Remove("fixRounds");
+            var folder = Text(split?["folder"]);
+            if (split is not null) WorkReturnToBranch(projectId, folder);
+            var here = split is null ? "" : GoalSplitPlanFile().CurrentBranch(folder);
+            if (here.Length > 0 && here != Text(split!["branch"]))
+                refused = Strings.Format("the folder is on the branch {0}, not on {1}", here, Text(split["branch"]));
+            else
+            {
+                var resumed = await ResumeAsync(projectId, new JsonObject { ["megaTaskId"] = megaId, ["checkpointId"] = checkpoint, ["confirmChanges"] = true }, cancellationToken).ConfigureAwait(false);
+                if (!resumed.Ok) refused = resumed.Reason ?? "";
+            }
+        }
+        if (refused is null)
+        {
+            Note(projectId, "The failed steps start again.");
+            Persist();
+            return;
+        }
+        Note(projectId, "The failed work could not start again: " + refused);
+        AutonomyStop(projectId, settings, split is null ? "WORK_FAILED" : "GOAL_PART_FAILED");
     }
 
     // The MegaTask to approve, or null: do not approve now. An oversized goal that could not be split also stops
