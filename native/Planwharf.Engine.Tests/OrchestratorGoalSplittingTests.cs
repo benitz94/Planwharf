@@ -2388,6 +2388,44 @@ public sealed class OrchestratorGoalSplittingTests
         Assert.Equal(2, f.Notes("The failed steps start again"));
     }
 
+    // Review of pull request 461: work that failed while the crew was on started again although nobody had asked.
+    [Fact]
+    public async Task Failed_work_starts_again_only_when_the_owner_asks()
+    {
+        using var f = new Fixture(canSplit: true);
+        await SplitByApprovalAsync(f);
+        var settings = await f.EnableAutonomyAsync();
+        // The same work without its split record: a job that was never divided.
+        f.Root.EntryRow("a").Remove("goalSplit");
+        for (var i = 0; i < 6 && f.Status(Text(f.Root.EntryRow("a")["megaTaskId"])) != "FAILED"; i++) { f.Complete(f.Spawned[^1], "FAILED"); await f.Root.TickAsync("a"); }
+        var before = f.Spawned.Count;
+        for (var i = 0; i < 4; i++) await f.Root.AutonomyTickAsync();
+        Assert.Equal(before, f.Spawned.Count);
+        Assert.Equal("WORK_FAILED", Text(settings["stopReason"]));
+
+        await f.EnableAutonomyAsync();
+        await f.Root.AutonomyTickAsync();
+        Assert.Equal(before + 1, f.Spawned.Count);
+    }
+
+    [Fact]
+    public async Task A_failed_part_does_not_start_again_outside_its_branch()
+    {
+        using var f = new Fixture(canSplit: true);
+        await SplitByApprovalAsync(f);
+        await f.EnableAutonomyAsync();
+        for (var i = 0; i < 3; i++) { f.Complete(f.Spawned[^1], "FAILED"); await f.Root.TickAsync("a"); await f.Root.AutonomyTickAsync(); }
+        var mega = f.Root.Store["execution"]!["megaTasks"]!.AsArray().OfType<JsonObject>().Single(m => Text(m["id"]) == Text(f.Split()?["replacementMegaTaskId"]));
+        mega["fixRounds"] = 2;
+        var before = f.Spawned.Count;
+        var settings = await f.EnableAutonomyAsync();
+        f.Git.Current = ""; // A commit checked out by hand: git names no branch.
+        await f.Root.AutonomyTickAsync();
+        Assert.Equal(before, f.Spawned.Count);
+        Assert.Equal("GOAL_PART_FAILED", Text(settings["stopReason"]));
+        Assert.Equal(2, (int)mega["fixRounds"]!);
+    }
+
     // When it cannot start again, the project says that it stopped, and why.
     [Fact]
     public async Task A_failed_part_that_cannot_start_again_is_not_shown_as_working()

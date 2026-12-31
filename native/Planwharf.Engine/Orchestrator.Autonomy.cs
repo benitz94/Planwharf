@@ -66,6 +66,9 @@ public sealed partial class Orchestrator
         if (enabled)
         {
             GoalSplitUnpause(projectId);
+            // The owner's press on work that has failed: it starts again once.
+            if (FailedWork(projectId, Text(EntryRow(projectId)["megaTaskId"])) is { } failed)
+                ((JsonObject)autonomy[projectId]!)["startAgain"] = Text(failed["id"]);
             if (GoalSplitRecord(projectId) is { } split && Text(split["stage"]) != "complete"
                 && Text(EntryRow(projectId)["goalSize"]?["override"]) != "whole"
                 && GoalSplitting.GoalId(GoalSizeGoal(item)) == Text(split["goalId"]))
@@ -393,29 +396,32 @@ public sealed partial class Orchestrator
 
     // The owner pressed Let the crew do it on work whose steps had failed. Nothing else starts such work: the screen said
     // "Crew working" for good and the log stayed empty (owner's Nakama, 31 December 2026). It goes back to the crew once.
+    // Without that press the project only says that it stopped.
+    JsonObject? FailedWork(string projectId, string megaId) => megaId.Length == 0 ? null : (Store["execution"]?["megaTasks"] as JsonArray ?? [])
+        .OfType<JsonObject>().FirstOrDefault(mega => Text(mega["id"]) == megaId && Text(mega["projectId"]) == projectId && Text(mega["status"]) == "FAILED");
+
     async Task AutonomyStartFailedAgainAsync(string projectId, JsonObject settings, JsonObject row, CancellationToken cancellationToken)
     {
         var megaId = Text(row["megaTaskId"]);
-        var mega = megaId.Length == 0 ? null : (Store["execution"]?["megaTasks"] as JsonArray ?? []).OfType<JsonObject>()
-            .FirstOrDefault(candidate => Text(candidate["id"]) == megaId && Text(candidate["projectId"]) == projectId);
         var split = GoalSplitForMega(projectId, megaId);
-        if (mega is null || Text(mega["status"]) != "FAILED" || Truthy(split?["chainPaused"])) return;
+        if (FailedWork(projectId, megaId) is not { } mega || Truthy(split?["chainPaused"])) return;
         string? refused = null;
-        if (Text(settings["startedAgain"]) == megaId) refused = "a step failed again";
+        if (Text(settings["startAgain"]) != megaId) refused = "a step failed";
         else if (Text(mega["currentCheckpointId"]) is not { Length: > 0 } checkpoint) refused = "no checkpoint was saved";
         else
         {
-            settings["startedAgain"] = megaId;
-            mega.Remove("fixRounds");
+            settings.Remove("startAgain");
             var folder = Text(split?["folder"]);
             if (split is not null) WorkReturnToBranch(projectId, folder);
             var here = split is null ? "" : GoalSplitPlanFile().CurrentBranch(folder);
-            if (here.Length > 0 && here != Text(split!["branch"]))
-                refused = Strings.Format("the folder is on the branch {0}, not on {1}", here, Text(split["branch"]));
+            // In a git folder no name means a commit checked out by hand.
+            if (split is not null && here != Text(split["branch"]) && (here.Length > 0 || GoalSplitPlanFile().IsGit(folder)))
+                refused = Strings.Format("the folder is on the branch {0}, not on {1}", here.Length > 0 ? here : "(none)", Text(split["branch"]));
             else
             {
                 var resumed = await ResumeAsync(projectId, new JsonObject { ["megaTaskId"] = megaId, ["checkpointId"] = checkpoint, ["confirmChanges"] = true }, cancellationToken).ConfigureAwait(false);
-                if (!resumed.Ok) refused = resumed.Reason ?? "";
+                if (resumed.Ok) mega.Remove("fixRounds");
+                else refused = resumed.Reason ?? "";
             }
         }
         if (refused is null)
@@ -424,7 +430,8 @@ public sealed partial class Orchestrator
             Persist();
             return;
         }
-        Note(projectId, "The failed work could not start again: " + refused);
+        Note(projectId, refused == "a step failed" ? "The work stopped because a step failed. Press Let the crew do it to start it again."
+            : "The failed work could not start again: " + refused);
         AutonomyStop(projectId, settings, split is null ? "WORK_FAILED" : "GOAL_PART_FAILED");
     }
 
