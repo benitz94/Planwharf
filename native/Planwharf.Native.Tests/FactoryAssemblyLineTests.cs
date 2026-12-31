@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json.Nodes;
 using Planwharf.Engine;
 using Planwharf.Native.Core;
@@ -682,33 +683,208 @@ public sealed class FactoryAssemblyLineTests
     }
 
     [Theory]
-    [InlineData("", "Needs you", "Serve il tuo intervento")]
-    [InlineData("  ", "Needs you", "Serve il tuo intervento")]
-    [InlineData("question", "Needs you: question", "Serve il tuo intervento: question")]
-    [InlineData("merge failed (conflict)", "Needs you: merge failed (conflict)", "Serve il tuo intervento: merge failed (conflict)")]
-    [InlineData("quota exhausted", "Needs you: quota exhausted", "Serve il tuo intervento: quota exhausted")]
-    [InlineData("cap", "Needs you: cap", "Serve il tuo intervento: cap")]
-    [InlineData("model-busy", "Needs you: model-busy", "Serve il tuo intervento: model-busy")]
-    [InlineData("approval needed", "Needs you: approval needed", "Serve il tuo intervento: approval needed")]
-    [InlineData("spec ready", "Needs you: spec ready", "Serve il tuo intervento: spec ready")]
-    [InlineData("builder-quota", "Needs you: builder-quota", "Serve il tuo intervento: builder-quota")]
-    public void AwaitingOwner_IsGenericOnYouDecide(string reason, string en, string it)
+    [InlineData("", "blank")]
+    [InlineData("  ", "blank")]
+    [InlineData("question", "question")]
+    [InlineData("question about quota and merge", "question")]
+    [InlineData("approval needed", "spec")]
+    [InlineData("spec ready", "spec")]
+    [InlineData("builder-quota", "builder")]
+    [InlineData("merge failed (conflict)", "generic")]
+    [InlineData("quota exhausted", "generic")]
+    [InlineData("cap", "generic")]
+    [InlineData("  Cap  ", "generic")]
+    [InlineData("model-busy", "generic")]
+    [InlineData("quota", "generic")]
+    [InlineData("unread-quota", "generic")]
+    [InlineData("  Quota  ", "generic")]
+    [InlineData("wrong-head", "generic")]
+    [InlineData("not-mergeable", "generic")]
+    [InlineData("cleanup-failed", "generic")]
+    [InlineData("routing-missing", "generic")]
+    [InlineData("routing-unreadable", "generic")]
+    [InlineData("reviewer-lane-missing", "generic")]
+    [InlineData("reviewer-model-missing", "generic")]
+    [InlineData("invalid-cap", "generic")]
+    [InlineData("worktree-collision", "generic")]
+    [InlineData("branch-collision", "generic")]
+    [InlineData("builder-quota now", "generic")]
+    [InlineData("worktree problem", "generic")]
+    [InlineData("Failed to open PR: denied", "generic")]
+    [InlineData("missing", "generic")]
+    [InlineData("unknown", "generic")]
+    [InlineData("only-scheduled", "generic")]
+    public void AwaitingOwner_UsesExpectedNodeAndWords(string reason, string kind)
     {
-        var enChip = OneChip("awaiting-owner", "en", tweak: f => f with { AwaitingOwnerReason = reason });
-        var itChip = OneChip("awaiting-owner", "it", tweak: f => f with { AwaitingOwnerReason = reason });
-        foreach (var chip in new[] { enChip, itChip })
+        var trimmedReason = reason.Trim();
+        foreach (var lang in new[] { "en", "it" })
         {
+            var chip = OneChip("awaiting-owner", lang, tweak: f => f with { AwaitingOwnerReason = reason });
+            Assert.Equal(FactoryChipState.WaitingForYou, chip.State);
+
+            var (node, words) = kind switch
+            {
+                "blank" => (FactoryNodeId.YouDecide, Strings.T("Needs you", lang)),
+                "question" => (FactoryNodeId.Questions, Strings.T("Needs you: answer author questions", lang)),
+                "spec" => (FactoryNodeId.Specification, Strings.T("Needs you: approve spec and tests", lang)),
+                "builder" => (FactoryNodeId.Builds, Strings.T("Needs you: builder quota exhausted", lang)),
+                "generic" => (FactoryNodeId.YouDecide, FormatOwnerWords(lang, "Needs you: {0}", trimmedReason)),
+                _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown test case kind")
+            };
+            Assert.Equal(node, chip.Node);
+            Assert.Equal(words, chip.PlainWords);
+
+            if (kind is "blank" or "generic")
+            {
+                AssertNoNamedOwnerWords(chip.PlainWords, lang, trimmedReason);
+            }
+        }
+    }
+
+    [Fact]
+    public void AwaitingOwner_NamedReasons_MatchCatalogInEnglishAndItalian()
+    {
+        foreach (var lang in new[] { "en", "it" })
+        {
+            var unknown = Strings.T("Unknown", lang);
+            (string Reason, string? Lane, string? MergeError, FactoryNodeId Node,
+                string Key, bool IsDetail, string? Argument)[] cases =
+            [
+                ("invalid risk", null, null, FactoryNodeId.YouDecide,
+                    "Invalid risk or part flags", IsDetail: true, null),
+                ("  INVALID RISK  ", null, null, FactoryNodeId.YouDecide,
+                    "Invalid risk or part flags", IsDetail: true, null),
+                ("no-row", "  reviewer-code  ", null, FactoryNodeId.YouDecide,
+                    "No routing row for {0}", IsDetail: true, "reviewer-code"),
+                ("no-row", "", null, FactoryNodeId.YouDecide,
+                    "No routing row for {0}", IsDetail: true, unknown),
+                ("no-row", "   ", null, FactoryNodeId.YouDecide,
+                    "No routing row for {0}", IsDetail: true, unknown),
+                ("no eligible model", "builder", null, FactoryNodeId.YouDecide,
+                    "No eligible model for {0}", IsDetail: true, "builder"),
+                ("No Eligible Model", null, null, FactoryNodeId.YouDecide,
+                    "No eligible model for {0}", IsDetail: true, unknown),
+                ("branch-name", null, null, FactoryNodeId.YouDecide,
+                    "Invalid job branch name", IsDetail: true, null),
+                ("builder-quota", null, null, FactoryNodeId.Builds,
+                    "Needs you: builder quota exhausted", IsDetail: false, null),
+                ("reviewer-quota", null, null, FactoryNodeId.Reviews,
+                    "Needs you: reviewer quota exhausted", IsDetail: false, null),
+                ("  Reviewer-Quota ", null, null, FactoryNodeId.Reviews,
+                    "Needs you: reviewer quota exhausted", IsDetail: false, null),
+                ("gate-not-ported", null, null, FactoryNodeId.YouDecide,
+                    "Acceptance gate unavailable", IsDetail: true, null),
+                ("gate-returns", null, null, FactoryNodeId.Tests,
+                    "Needs you: acceptance gate failed repeatedly", IsDetail: false, null),
+                ("review-rounds", null, null, FactoryNodeId.Reviews,
+                    "Needs you: review rounds limit reached", IsDetail: false, null),
+                ("merge conflict", null, null, FactoryNodeId.YouDecide,
+                    "Conflict with main", IsDetail: true, null),
+                ("post-sync gate failed", null, null, FactoryNodeId.YouDecide,
+                    "Checks failed after syncing with main", IsDetail: true, null),
+                ("no linked github repository", null, null, FactoryNodeId.YouDecide,
+                    "Needs you: merge locally or push", IsDetail: false, null),
+                ("  No Linked GitHub Repository ", null, null, FactoryNodeId.YouDecide,
+                    "Needs you: merge locally or push", IsDetail: false, null),
+                ("unexpected-pr", null, null, FactoryNodeId.YouDecide,
+                    "An unexpected pull request already exists", IsDetail: true, null),
+                ("failed to open pr", null, null, FactoryNodeId.YouDecide,
+                    "Could not open pull request", IsDetail: true, null),
+                ("  Failed To Open PR ", null, null, FactoryNodeId.YouDecide,
+                    "Could not open pull request", IsDetail: true, null),
+                ("merge-failed", null, "  boom  ", FactoryNodeId.PullRequest,
+                    "Needs you: merge failed ({0})", IsDetail: false, "boom"),
+                ("merge-failed", null, "   ", FactoryNodeId.PullRequest,
+                    "Needs you: merge failed ({0})", IsDetail: false, "merge-failed"),
+                ("  Merge-Failed ", null, "", FactoryNodeId.PullRequest,
+                    "Needs you: merge failed ({0})", IsDetail: false, "Merge-Failed"),
+                ("dirty-worktree", null, null, FactoryNodeId.YouDecide,
+                    "Work folder has unsaved changes", IsDetail: true, null)
+            ];
+
+            foreach (var (reason, lane, mergeError, node, key, isDetail, argument) in cases)
+            {
+                var chip = OneChip("awaiting-owner", lang, tweak: f => f with
+                {
+                    AwaitingOwnerReason = reason,
+                    AwaitingOwnerLane = lane!,
+                    MergeError = mergeError
+                });
+                var translated = argument is null ? Strings.T(key, lang) : FormatOwnerWords(lang, key, argument);
+                var words = isDetail ? FormatOwnerWords(lang, "Needs you: {0}", translated) : translated;
+
+                Assert.Equal(node, chip.Node);
+                Assert.Equal(FactoryChipState.WaitingForYou, chip.State);
+                Assert.Equal(words, chip.PlainWords);
+
+                if (key == "Needs you: merge locally or push")
+                {
+                    Assert.DoesNotContain(reason.Trim(), chip.PlainWords, StringComparison.OrdinalIgnoreCase);
+                }
+
+                if (reason == "dirty-worktree")
+                {
+                    Assert.DoesNotContain(Strings.T("Merged into main", lang), chip.PlainWords,
+                        StringComparison.OrdinalIgnoreCase);
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public void AwaitingOwner_MissingFacts_IsNeedsYou()
+    {
+        var row = MakeRow("j", "awaiting-owner");
+        Assert.Null(row.FactoryFacts);
+        var view = new PipelineProjectView("proj-1", [row]);
+
+        foreach (var lang in new[] { "en", "it" })
+        {
+            var chip = Assert.Single(FactoryViews.AssemblyLine(view, null, lang).Jobs);
+
             Assert.Equal(FactoryNodeId.YouDecide, chip.Node);
             Assert.Equal(FactoryChipState.WaitingForYou, chip.State);
+            Assert.Equal(Strings.T("Needs you", lang), chip.PlainWords);
+        }
+    }
+
+    private static string FormatOwnerWords(string lang, string key, string argument) =>
+        string.Format(CultureInfo.GetCultureInfo(lang == "it" ? "it-IT" : "en-US"), Strings.T(key, lang), argument);
+
+    private static void AssertNoNamedOwnerWords(string words, string lang, string reason)
+    {
+        string[] forbiddenKeys =
+        [
+            "Needs you: builder quota exhausted",
+            "Needs you: reviewer quota exhausted",
+            "Needs you: merge pull request",
+            "Needs you: answer author questions",
+            "Needs you: approve spec and tests"
+        ];
+        foreach (var key in forbiddenKeys)
+        {
+            Assert.DoesNotContain(Strings.T(key, lang), words, StringComparison.OrdinalIgnoreCase);
         }
 
-        Assert.Equal(en, enChip.PlainWords);
-        Assert.Equal(it, itChip.PlainWords);
-        Assert.DoesNotContain("answer author questions", enChip.PlainWords, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("approve spec and tests", enChip.PlainWords, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("builder quota exhausted", enChip.PlainWords, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("reviewer quota exhausted", enChip.PlainWords, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("merge pull request", enChip.PlainWords, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(FormatOwnerWords(lang, "Needs you: merge failed ({0})", reason),
+            words, StringComparison.OrdinalIgnoreCase);
+
+        var forbiddenDetail = reason switch
+        {
+            "not-mergeable" => Strings.T("Conflict with main", lang),
+            "branch-collision" => Strings.T("Invalid job branch name", lang),
+            "worktree-collision" => Strings.T("Work folder has unsaved changes", lang),
+            "routing-missing" => FormatOwnerWords(lang, "No routing row for {0}", Strings.T("Unknown", lang)),
+            _ when reason.Contains("open pr", StringComparison.OrdinalIgnoreCase) &&
+                !reason.Equals("failed to open pr", StringComparison.OrdinalIgnoreCase) =>
+                Strings.T("Could not open pull request", lang),
+            _ => null
+        };
+        if (forbiddenDetail is not null)
+        {
+            Assert.DoesNotContain(FormatOwnerWords(lang, "Needs you: {0}", forbiddenDetail),
+                words, StringComparison.OrdinalIgnoreCase);
+        }
     }
 
     [Fact]
