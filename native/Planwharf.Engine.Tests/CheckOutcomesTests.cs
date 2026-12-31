@@ -658,7 +658,7 @@ public class CheckOutcomesTests
         var passed = Ran("npm test", 0, "");
         Assert.False(Unmet(Ran("rg -l 'R-attempt-392|attempt-392' .planwharf", 1, ""), Copy(passed)));
         Assert.True(Unmet(Ran("grep -q ready out.txt", 1, ""), Copy(passed)));
-        Assert.True(Unmet(Ran("rg -l x missing", 2, "missing: No such file"), Copy(passed)));
+        Assert.False(Unmet(Ran("rg -l x missing", 2, "missing: No such file"), Copy(passed)));
         // Alone it proves nothing either.
         Assert.Equal(CheckOutcomes.Unknown, CheckOutcomes.Aggregate([Ran("rg -l x", 1, "")])["outcome"]!.GetValue<string>());
     }
@@ -674,9 +674,9 @@ public class CheckOutcomesTests
     // Git was asked a question, something else ran too, or git failed for another reason.
     [InlineData("git diff --check a3d74f9", 128, "fatal: bad object a3d74f9", true)]
     [InlineData("npm test && git show abc", 128, "fatal: bad object abc", true)]
-    [InlineData("git status", 128, "fatal: not a git repository", true)]
+    [InlineData("git status", 128, "fatal: not a git repository", false)]
     [InlineData("node show.js", 128, "fatal: bad object abc", true)]
-    [InlineData("grep -rn TODO missing", 2, "grep: missing: No such file or directory", true)]
+    [InlineData("grep -rn TODO missing", 2, "grep: missing: No such file or directory", false)]
     [InlineData("npm test", 1, "", true)]
     public void A_mistyped_commit_and_an_empty_search_are_no_failed_tests(string command, int exit, string output, bool unmet)
     {
@@ -722,6 +722,61 @@ public class CheckOutcomesTests
         }
     }
 
+    // Owner's Nakama, attempt 658, 31 December 2026: a look at a folder that is not there read as "Tests failed". Attempt 611
+    // was a "git diff" with its words in the wrong order. Looking around never makes finished work fail.
+    [Theory]
+    [InlineData("ls -la .github/workflows", 2, "ls: cannot access '.github/workflows': No such file or directory", false)]
+    [InlineData("/bin/bash -lc 'ls -la .github/workflows'", 2, "ls: cannot access '.github/workflows': No such file or directory", false)]
+    [InlineData("cd /p/Nakama && ls -la .github/workflows 2>/dev/null | head -20", 2, "", false)]
+    [InlineData("git diff README.md eb7c09c..HEAD", 128, WrongOrder, false)]
+    [InlineData("git --no-pager diff README.md eb7c09c..HEAD; ls .github", 2, WrongOrder, false)]
+    [InlineData("cat docs/missing.md", 1, "cat: docs/missing.md: No such file or directory", false)]
+    [InlineData("grep -rn \"npm test > out\" missing", 2, "grep: missing: No such file or directory", false)]
+    [InlineData("find .github -name '*.yml'", 1, "find: '.github': No such file or directory", false)]
+    [InlineData("git status", 128, "fatal: not a git repository", false)]
+    [InlineData("git log -3 -- gone.txt", 128, "fatal: something else", false)]
+    // A real check, alone or beside the look.
+    [InlineData("npm test", 1, "1 failing", true)]
+    [InlineData("ls src && npm test", 1, "1 failing", true)]
+    [InlineData("npm test | tail -5", 1, "1 failing", true)]
+    [InlineData("npm run build; ls dist", 2, "ls: cannot access 'dist'", true)]
+    [InlineData("cat $(npm test)", 1, "", true)]
+    [InlineData("find test -name '*.sh' -exec sh {} +", 1, "", true)]
+    [InlineData("npx eslint .", 1, "2 problems", true)]
+    // A question that the exit code answers.
+    [InlineData("grep -q ready out.txt", 1, "", true)]
+    [InlineData("test -f dist/app.js", 1, "", true)]
+    [InlineData("git diff --check", 2, "a.txt:1: trailing whitespace.", true)]
+    [InlineData("git diff --exit-code -- package-lock.json", 1, "", true)]
+    // These change something.
+    [InlineData("cat a.txt > b.txt", 1, "b.txt: Permission denied", true)]
+    [InlineData("sed -i s/a/b/ gone.txt", 2, "sed: can't read gone.txt", true)]
+    public void Looking_around_never_fails_finished_work_but_a_check_does(string command, int exit, string output, bool unmet)
+    {
+        foreach (var before in new[] { "", $"Exit code {exit}\n", $"Command exited with code {exit}.\n\nCommand output:\n" })
+        {
+            var checks = CheckOutcomes.Aggregate([Seen("npm test -- all", 0, "ok"), Seen(command, exit, before + output)]);
+            Assert.Equal(unmet, CheckOutcomes.HasUnmetRequiredChecks(checks));
+            Assert.Equal(unmet, CheckOutcomes.FormatUnmetSummary(checks) is not null);
+            // Also when the worker lists it among its tests, as failed or as not run.
+            foreach (var status in new[] { "FAILED", "NOT_RUN" })
+                Assert.Equal(unmet, CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([Seen("npm test -- all", 0, "ok"), Seen(command, exit, before + output), Says(command, status, output)])));
+            // Alone it proves nothing: work without any check that passed is still not proven.
+            Assert.True(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([Seen(command, exit, before + output)])));
+        }
+    }
+
+    // The saved record of a work that this stopped is read again with the new rule.
+    [Fact]
+    public void Work_already_stopped_by_a_look_around_is_fine_after_the_update()
+    {
+        var saved = CheckOutcomes.Aggregate([Seen("npm test", 0, "ok", "attempt-658"), Seen("ls -la .github/workflows", 2, "No such file or directory", "attempt-658")]);
+        saved["outcome"] = "failed";
+        saved["commands"]!.AsArray().OfType<JsonObject>().Single(row => (string?)row["command"] == "ls -la .github/workflows")["required"] = true;
+        Assert.False(CheckOutcomes.HasUnmetRequiredChecks(saved));
+        Assert.Empty(CheckOutcomes.UnresolvedRequiredCommands(saved));
+    }
+
     static JsonObject Seen(string command, int exit, string output, string attempt = "a") => new() { ["command"] = command, ["attemptId"] = attempt, ["provenance"] = "observed", ["exitCode"] = exit, ["output"] = output };
     static JsonObject Says(string command, string status, string evidence, string attempt = "a") => new() { ["command"] = command, ["attemptId"] = attempt, ["provenance"] = "reported", ["status"] = status, ["evidence"] = evidence };
 
@@ -730,7 +785,7 @@ public class CheckOutcomesTests
     [InlineData("rg -n 'old_name' src", 127, "/bin/bash: line 1: rg: command not found", false)]
     [InlineData("rg -n 'old_name' src", 127, "Command exited with code 127.\n\nCommand output:\n/bin/bash: line 1: rg: command not found", false)]
     [InlineData("rg -n 'old_name' src", 1, "Exit code 1", false)]
-    [InlineData("rg -n 'old_name' src", 2, "Exit code 2\nrg: src: No such file or directory", true)]
+    [InlineData("rg -n 'old_name' src", 2, "Exit code 2\nrg: src: No such file or directory", false)]
     [InlineData("npm test", 127, "/bin/bash: line 1: npm: command not found", true)]
     [InlineData("rg -n x src && npm test", 127, "/bin/bash: line 1: rg: command not found", true)]
     public void A_search_that_is_not_installed_or_finds_nothing_is_no_test_that_did_not_run(string command, int exit, string output, bool unmet)

@@ -168,10 +168,12 @@ public class ClaudeCheckEvidenceTests
         var checks = CheckOutcomes.Aggregate([.. shown, Entry("npm test", "attempt-249", 0)]);
         Assert.Equal("passed", Outcome(checks));
         Assert.False(CheckOutcomes.HasUnmetRequiredChecks(checks));
-        // Alone they prove nothing, and a test that was only reported, or a failure, still blocks.
+        // Alone they prove nothing, and a test that was only reported, or one that failed, still blocks. A look that
+        // failed does not (owner, 31 December 2026).
         Assert.True(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate(shown)));
         Assert.True(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([Entry("npm run lint", "attempt-248"), Entry("npm test", "attempt-249", 0)])));
-        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([Entry("git log -5", "attempt-248", 128), Entry("npm test", "attempt-249", 0)])));
+        Assert.True(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([Entry("npm run lint", "attempt-248", 1), Entry("npm test", "attempt-249", 0)])));
+        Assert.False(CheckOutcomes.HasUnmetRequiredChecks(CheckOutcomes.Aggregate([Entry("git log -5", "attempt-248", 128), Entry("npm test", "attempt-249", 0)])));
     }
 
     [Theory]

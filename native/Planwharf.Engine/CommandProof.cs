@@ -54,6 +54,33 @@ public static class CommandProof
     public static bool OnlyLooks(string? command) =>
         Split((command ?? "").Trim()) is { } parts && parts.All(part => Folder(part.Text) is not null || Looks.IsMatch(part.Text) || Shows.IsMatch(part.Text));
 
+    // "git diff --no-index" answers through its exit code even without --exit-code.
+    static readonly Regex ReadsGit = new(@"^git (?:(?:--no-pager|-[cC] \S+) )*(?:log|status|show|diff|merge-base|rev-parse|blame|ls-files|ls-tree|branch(?= --show-current$| --list\b| -a$|$)|stash list|remote -v)(?!.*\s(?:--no-index|--error-unmatch)(?:\s|$))(?:\s.*)?$",
+        RegexOptions.CultureInvariant | RegexOptions.Singleline);
+    // Not a "find" that runs a program or deletes, nor a "sed" that writes.
+    static readonly Regex ReadsFiles = new(@"^(?:(?:cat|ls|pwd|head|tail|wc|tree|stat|file|echo|printf|sort|uniq|cut|nl|true)|find(?!.*\s-(?:exec|execdir|ok|okdir|delete|fprint0?|fprintf|fls)(?:\s|$))|sed(?!.*\s(?:-[a-zA-Z]*i|--in-place)))(?:\s.*)?$",
+        RegexOptions.CultureInvariant | RegexOptions.Singleline);
+    static readonly Regex Quoted = new(@"'[^']*'|""(?:[^""\\]|\\.)*""", RegexOptions.CultureInvariant);
+    static readonly Regex HarmlessRedirect = new(@"\d?>&\d|(?:\d|&)?>>?\s*/dev/null", RegexOptions.CultureInvariant);
+    static readonly Regex InnerCommand = new(@"\$\(|`", RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// A command that only has a look around, however it ends: "ls -la .github/workflows" in a project without that folder
+    /// read as "Tests failed" on finished work (owner's Nakama, attempt 658, 31 December 2026, after the "git diff" of
+    /// attempt 611). A test, a build or a check in the same command makes it a check, and so does a question that is
+    /// answered by the exit code: "grep -q", "test -f", "git diff --check" or "--exit-code".
+    /// </summary>
+    public static bool OnlyExplores(string? command)
+    {
+        var text = ActivityEvidence.UnwrapShell(command ?? "");
+        var note = FolderNote.Match(text);
+        if (note.Success) text = text[..note.Index];
+        // A command inside another one is not read here, and one that writes a file does more than look.
+        if (InnerCommand.IsMatch(text) || HarmlessRedirect.Replace(Quoted.Replace(text, "x"), "").Contains('>')) return false;
+        return Split(text) is { } parts && parts.Any(part => Folder(part.Text) is null) && parts.All(part => Folder(part.Text) is not null
+            || Searches.IsMatch(part.Text) || ReadsFiles.IsMatch(part.Text) || (ReadsGit.IsMatch(part.Text) && !Asks.IsMatch(part.Text)));
+    }
+
     static readonly Regex PlanwharfFolder = new(@"[/\\](?:Planwharf[/\\]data[/\\]|\.attempts-)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     /// <summary>
