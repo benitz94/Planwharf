@@ -105,15 +105,53 @@ static class Look
         return new Viewbox { Width = size, Height = size, Child = canvas, VerticalAlignment = VerticalAlignment.Center };
     }
 
-    // Turns a control round and round, as the chat page's spinning compass (2.4 s a turn).
-    public static void Spin(Control control)
+    // The lighthouse of icon.svg, always in its own colours (owner, 1 January 2027).
+    // Its beam is the gap in the sun. At rest it stays dark, as in the icon; while somebody works it lights up and goes out:
+    // the lantern itself is two pixels wide beside a step, too small to see it blink.
+    public static Border Lighthouse(double size, out Control beam)
     {
-        control.RenderTransform = new RotateTransform();
-        control.RenderTransformOrigin = RelativePoint.Center;
-        var turn = new Avalonia.Animation.Animation { Duration = TimeSpan.FromSeconds(2.4), IterationCount = Avalonia.Animation.IterationCount.Infinite, Children = {
-            new Avalonia.Animation.KeyFrame { Cue = new Avalonia.Animation.Cue(0), Setters = { new Avalonia.Styling.Setter(RotateTransform.AngleProperty, 0d) } },
-            new Avalonia.Animation.KeyFrame { Cue = new Avalonia.Animation.Cue(1), Setters = { new Avalonia.Styling.Setter(RotateTransform.AngleProperty, 360d) } } } };
-        control.AttachedToVisualTree += (_, _) => _ = turn.RunAsync(control);
+        static Path Part(string data, string colour) => new() { Data = Geometry.Parse(data), Fill = Brush.Parse(colour) };
+        beam = Part("M496 416 552 384 791 297A352 352 0 0 1 863 480L560 456 496 480Z", "#fff3db");
+        beam.Opacity = 0;
+        var canvas = new Canvas { Width = 1024, Height = 1024, Children = {
+            Part("M222 712A352 352 0 0 1 512 160A352 352 0 0 1 791 297L552 384 456 304 352 392 312 672Q258 687 222 712Z", "#ff613b"),
+            Part("M560 456 863 480A352 352 0 0 1 840 640Q728 727 600 704Z", "#ff613b"),
+            Part("M400 544H512L544 744Q672 783 794 723A352 352 0 0 1 512 864A352 352 0 0 1 260 758Q304 727 368 720Z", "#fff3db"),
+            Part("M416 416H496V496H416Z", "#fff3db"), beam } };
+        return new Border { Width = size, Height = size, CornerRadius = new CornerRadius(size * 7 / 30), Background = Brush.Parse("#121e32"), Child = new Viewbox { Child = canvas } };
+    }
+
+    // The same with its beam going on and off: somebody works here.
+    public static Border Working(double size)
+    {
+        var mark = Lighthouse(size, out var beam);
+        mark.Classes.Add("working");
+        mark.VerticalAlignment = VerticalAlignment.Center;
+        System.Threading.CancellationTokenSource? blinking = null;
+        mark.AttachedToVisualTree += (_, _) => { blinking?.Cancel(); blinking = new(); _ = BlinkAsync(beam, blinking.Token); };
+        mark.DetachedFromVisualTree += (_, _) => { blinking?.Cancel(); blinking = null; };
+        return mark;
+    }
+
+    const double BlinkSeconds = 1.8;
+
+    // How bright a beam is at a point of its turn, from 0 to 1.
+    static double Brightness(double turn) => Math.Abs(1 - 2 * (turn % 1));
+
+    // The steps of one turn that begins where the clock is: the lists are drawn again every few seconds, and a beam
+    // that began anew each time would stutter. All of them blink together.
+    public static IReadOnlyList<(double Cue, double Opacity)> BlinkSteps(double now)
+    {
+        var start = now / BlinkSeconds % 1;
+        return [(0, Brightness(start)), .. new[] { (0.5 - start + 1) % 1, 1 - start }.Where(cue => cue is > 0.001 and < 0.999).Order().Select(cue => (cue, Brightness(start + cue))), (1, Brightness(start))];
+    }
+
+    public static Task BlinkAsync(Control beam, System.Threading.CancellationToken stop)
+    {
+        var blink = new Avalonia.Animation.Animation { Duration = TimeSpan.FromSeconds(BlinkSeconds), IterationCount = Avalonia.Animation.IterationCount.Infinite };
+        foreach (var (cue, opacity) in BlinkSteps(Environment.TickCount64 / 1000d))
+            blink.Children.Add(new Avalonia.Animation.KeyFrame { Cue = new Avalonia.Animation.Cue(cue), Setters = { new Avalonia.Styling.Setter(Visual.OpacityProperty, opacity) } });
+        return blink.RunAsync(beam, stop);
     }
 
     // A rounded square with an icon: in headings, projects and steps.

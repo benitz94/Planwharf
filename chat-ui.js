@@ -309,7 +309,7 @@
       const news = hasNews(row) ? '<span class="news-dot" role="img" aria-label="New activity" title="Something happened here since you last looked"></span>' : '';
       return `<button type="button" class="project-item ${status.kind}" data-project="${escape(row.id)}" aria-current="${row.id === state.projectId}">${icon}<span class="name-wrap"><span class="name">${escape(savingBeside(row))}</span><span class="sub">${escape(work ? workingText(work) : status.text)}</span></span>${news}</button>`;
     }).join('') : '<p class="muted small">No projects yet.</p>';
-    // The compass in the logo turns while anything is being worked on.
+    // The beam of the logo goes on and off while anything is being worked on.
     const busy = rows.some(row => workingNow(row));
     document.querySelector('.brand-mark')?.classList.toggle('spinning', busy);
     document.querySelector('.brand')?.setAttribute('title', busy ? 'Planwharf is working' : 'Planwharf');

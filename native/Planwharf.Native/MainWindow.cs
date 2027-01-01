@@ -278,32 +278,18 @@ public sealed partial class MainWindow : Window
 
     void ShowNow() => now.Text = DateTime.Now.ToString("ddd, MMM d  HH:mm", Strings.Culture);
 
-    // The logo's needle, turning while anything is being worked on.
-    Canvas? needle;
-    System.Threading.CancellationTokenSource? needleTurning;
+    // The logo's beam, which goes on and off while anything is being worked on.
+    Control? beam;
+    System.Threading.CancellationTokenSource? beamBlinking;
     void SpinBrand(bool on)
     {
-        if (needle == null || on == (needleTurning != null)) return;
-        if (!on) { needleTurning!.Cancel(); needleTurning = null; ((RotateTransform)needle.RenderTransform!).Angle = 40; return; }
-        needleTurning = new System.Threading.CancellationTokenSource();
-        var turn = new Avalonia.Animation.Animation { Duration = TimeSpan.FromSeconds(2.4), IterationCount = Avalonia.Animation.IterationCount.Infinite, Children = {
-            new Avalonia.Animation.KeyFrame { Cue = new Avalonia.Animation.Cue(0), Setters = { new Avalonia.Styling.Setter(RotateTransform.AngleProperty, 40d) } },
-            new Avalonia.Animation.KeyFrame { Cue = new Avalonia.Animation.Cue(1), Setters = { new Avalonia.Styling.Setter(RotateTransform.AngleProperty, 400d) } } } };
-        _ = turn.RunAsync(needle, needleTurning.Token);
+        if (beam == null || on == (beamBlinking != null)) return;
+        if (!on) { beamBlinking!.Cancel(); beamBlinking = null; beam.Opacity = 0; return; }
+        beamBlinking = new System.Threading.CancellationTokenSource();
+        _ = Look.BlinkAsync(beam, beamBlinking.Token);
     }
 
-    // The compass follows the selected main colour.
-    Control BrandMark()
-    {
-        var canvas = new Canvas { Width = 64, Height = 64 };
-        var green = Palette.Accent;
-        canvas.Children.Add(new Avalonia.Controls.Shapes.Path { Data = Geometry.Parse("M11.5,32 A20.5,20.5 0 1 0 52.5,32 A20.5,20.5 0 1 0 11.5,32 Z M32 12v5.5M32 46.5V52M12 32h5.5M46.5 32H52"), Stroke = green, StrokeThickness = 4.2, StrokeLineCap = PenLineCap.Round });
-        needle = new Canvas { Width = 64, Height = 64, RenderTransform = new RotateTransform(40), RenderTransformOrigin = new RelativePoint(0.5, 0.5, RelativeUnit.Relative) };
-        needle.Children.Add(new Avalonia.Controls.Shapes.Path { Data = Geometry.Parse("M32 16 36 32H28Z"), Fill = green });
-        needle.Children.Add(new Avalonia.Controls.Shapes.Path { Data = Geometry.Parse("M32 48 36 32H28Z"), Fill = Brush.Parse("#eef3ef") });
-        canvas.Children.Add(needle);
-        return new Border { Width = 30, Height = 30, CornerRadius = new CornerRadius(9), Background = Brush.Parse("#101312"), Child = new Viewbox { Child = canvas } };
-    }
+    Control BrandMark() => Look.Lighthouse(30, out beam);
 
     public void Connect(PlanwharfApi connected)
     {
@@ -1079,13 +1065,17 @@ public sealed partial class MainWindow : Window
         }
         var good = step.Status == "done"; var bad = step.Status is "blocked" or "failed";
         var status = new TextBlock { Text = (good ? "✓ " : "") + Strings.T(step.Status), FontSize = 14, Foreground = good ? Palette.Good : bad ? Palette.Danger : Palette.Warn };
-        status.VerticalAlignment = VerticalAlignment.Top; status.Margin = new Thickness(8, 2, 0, 0);
+        status.VerticalAlignment = VerticalAlignment.Center;
+        // The one who works has the lighthouse beside it, its beam going on and off (owner, 1 January 2027).
+        var state = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(8, step.Status == "working" ? 0 : 2, 0, 0) };
+        if (step.Status == "working") state.Children.Add(Look.Working(24));
+        state.Children.Add(status);
         var tile = Look.Icon(roleIcon, 18, roleColor);
         tile.VerticalAlignment = VerticalAlignment.Top; tile.Margin = new Thickness(0, 2, 12, 0);
         var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), RowDefinitions = new RowDefinitions("Auto,Auto"),
-            Children = { tile, main, status } };
+            Children = { tile, main, state } };
         Grid.SetColumn(main, 1);
-        Grid.SetColumn(status, 2);
+        Grid.SetColumn(state, 2);
         if (model is ComboBox selector)
         {
             row.SizeChanged += (_, e) =>
