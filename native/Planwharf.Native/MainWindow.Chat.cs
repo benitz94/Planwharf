@@ -501,8 +501,11 @@ public sealed partial class MainWindow
             var capturedProject = view.Id;
             var capturedSeq = factoryChatTargetSeq;
             var capturedTarget = activeTarget;
-            var focusControl = matchedCard ?? (Control?)closeBtn;
-            if (focusControl != null)
+            // A decision card is a Border and cannot take keyboard focus: scroll it into view and put
+            // focus on the banner's Close button, never on a decision action that Enter would commit.
+            var viewControl = matchedCard ?? (Control?)closeBtn;
+            var focusControl = closeBtn;
+            if (viewControl != null && focusControl != null)
             {
                 Dispatcher.UIThread.Post(() =>
                 {
@@ -510,9 +513,9 @@ public sealed partial class MainWindow
                     if (!string.Equals(projectId, capturedProject, StringComparison.Ordinal)) return;
                     if (factoryChatTargetSeq != capturedSeq) return;
                     if (factoryChatTarget != capturedTarget) return;
-                    if (focusControl.GetVisualRoot() == null) return;
-                    focusControl.BringIntoView();
+                    if (focusControl.GetVisualRoot() == null || viewControl.GetVisualRoot() == null) return;
                     focusControl.Focus();
+                    viewControl.BringIntoView();
                 }, DispatcherPriority.Background);
             }
         }

@@ -6,7 +6,7 @@ namespace Planwharf.Engine;
 public static class Strings
 {
     // Every presentation text of the app, in English. The app is English only (owner, 25 November 2026).
-    public static readonly HashSet<string> Keys = new(StringComparer.Ordinal)
+    static readonly HashSet<string> Keys = new(StringComparer.Ordinal)
     {
         "Too big for one pull request: split into {0} parts",
         "Part {0}: {1}, {2}, branch {3}",
@@ -1233,14 +1233,14 @@ public static class Strings
     };
     // The catalog of keys, for the check that every text on screen is listed here.
     // Scoped sidebar and Factory navigation keys keep their own wording in Italian without changing the existing tools.
-    public static readonly Dictionary<string, string> English = Keys.ToDictionary(key => key,
+    static readonly Dictionary<string, string> English = Keys.ToDictionary(key => key,
         key => key.StartsWith("Goal sidebar: ", StringComparison.Ordinal) ? key["Goal sidebar: ".Length..]
             : key.StartsWith("Factory navigation: ", StringComparison.Ordinal) ? key["Factory navigation: ".Length..]
             : key,
         StringComparer.Ordinal);
 
     // Explicit translations for the whole-goal contract; the app's default language remains English.
-    public static readonly Dictionary<string, string> Italian = new(StringComparer.Ordinal)
+    static readonly Dictionary<string, string> Italian = new(StringComparer.Ordinal)
     {
         ["Go to the bottom"] = "Torna giù",
         ["Last {0} minutes"] = "Ultimi {0} minuti",

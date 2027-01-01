@@ -535,6 +535,8 @@ public sealed class FactoryChipNavigationTests : IDisposable
 
         Assert.Same(Palette.Accent, matchedCard.BorderBrush);
         Assert.Same(Palette.Warn, proseCard.BorderBrush);
+        // Keyboard focus lands on a real control (Close), not on the unfocusable card or a decision action.
+        Assert.Same(Id<Button>(banner, "FactoryChatContextClose"), window.FocusManager!.GetFocusedElement());
         Assert.All(
             thread.GetVisualDescendants().OfType<Border>()
                 .Where(b => ControlText(b).Contains("I mentioned Build forecast widget in prose only.", StringComparison.Ordinal)),
