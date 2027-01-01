@@ -20,7 +20,7 @@ public sealed partial class MainWindow
     readonly ToggleButton factoryNavTalk = Look.Tab(Strings.T("Factory navigation: Talk"));
     readonly ToggleButton factoryNavFactory = Look.Tab(Strings.T("Factory navigation: Factory"));
     readonly StackPanel factoryNavSwitch = new() { Orientation = Orientation.Horizontal, Spacing = 4 };
-    readonly StackPanel factoryContent = new() { Spacing = 12, Margin = new Thickness(20), MaxWidth = 920 };
+    readonly StackPanel factoryContent = new() { Spacing = 12, Margin = new Thickness(20) };
     readonly ScrollViewer factoryScroll = new()
     {
         HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
@@ -169,12 +169,22 @@ public sealed partial class MainWindow
     void RenderFactory()
     {
         var state = factoryState;
-        if (state != null && !string.Equals(state.ProjectId, projectId ?? "", StringComparison.Ordinal)) state = null;
+        if (state != null && (!string.Equals(state.ProjectId, projectId ?? "", StringComparison.Ordinal)
+            || (state.PipelineView is { } view && !string.Equals(view.ProjectId, state.ProjectId, StringComparison.Ordinal))))
+            state = null;
         state ??= FactoryViews.Unavailable(projectId,
             string.IsNullOrWhiteSpace(projectId) ? Strings.T("Select an existing project.") : Strings.T("Factory is unavailable."));
+        var pipeline = state.Status switch
+        {
+            FactoryLoadStatus.Empty => (state.PipelineView ?? new PipelineProjectView(state.ProjectId, [], state.Explainer)) with { Jobs = [] },
+            FactoryLoadStatus.Ready => state.PipelineView,
+            _ => null
+        };
+        var language = Strings.CurrentLanguage;
+        var assemblyLine = pipeline == null ? null : FactoryViews.AssemblyLine(pipeline, snapshot, language);
         var signature = JsonSerializer.Serialize(new
         {
-            viewMode, Strings.CurrentLanguage, projectId, state, factoryShowExplainer, Connected = api != null
+            viewMode, language, projectId, state, assemblyLine, factoryShowExplainer, Connected = api != null
         });
         if (factoryRenderSig == signature) return;
         factoryRenderSig = signature;
@@ -198,11 +208,11 @@ public sealed partial class MainWindow
                 break;
             case FactoryLoadStatus.Empty:
                 stateId = "FactoryStateEmpty";
-                status = FactoryPipeline(state.PipelineView ?? new PipelineProjectView(state.ProjectId, [], state.Explainer));
+                status = RenderFactoryPipeline(pipeline!, assemblyLine!, empty: true);
                 break;
             case FactoryLoadStatus.Ready:
                 stateId = "FactoryStateReady";
-                status = state.PipelineView != null ? FactoryPipeline(state.PipelineView) : FactoryJobCards(state);
+                status = pipeline != null ? RenderFactoryPipeline(pipeline, assemblyLine!, empty: false) : FactoryJobCards(state);
                 break;
             default:
                 stateId = "FactoryStateUnavailable";
@@ -217,19 +227,50 @@ public sealed partial class MainWindow
         factoryContent.Children.Add(status);
     }
 
-    Control FactoryPipeline(PipelineProjectView view) => FitFactoryContent(PipelineViews.RenderPipelinePanel(
-        view,
-        showExplainer: factoryShowExplainer,
-        onToggleExplainer: () => { factoryShowExplainer = !factoryShowExplainer; RenderFactory(); },
-        onJobAction: null,
-        onOpenDecision: _ => OpenSide("decisions")));
+    Control RenderFactoryPipeline(PipelineProjectView view, FactoryAssemblyLineView assemblyLine, bool empty)
+    {
+        var panel = new StackPanel { Spacing = 12 };
+        var explainer = view.Explainer ?? PipelineViews.GetWorkflowExplainer(view.ProjectId);
+        if (empty)
+        {
+            panel.Children.Add(Line(explainer.EmptyQueueMessage, Palette.Muted));
+        }
+        else
+        {
+            var toolbar = new WrapPanel { ItemSpacing = 8, LineSpacing = 4, Children = { FactoryExplainerButton() } };
+            foreach (var job in view.Jobs)
+            {
+                if (job.Strip is { NeedsYou: true } strip)
+                    toolbar.Children.Add(FactoryDecisionButton(strip.DecisionPrompt));
+            }
+            panel.Children.Add(FitFactoryContent(toolbar));
+        }
+
+        // The graph manages its own horizontal viewport inside the vertically scrolling page.
+        panel.Children.Add(RenderFactoryAssemblyLine(assemblyLine));
+        if (empty || factoryShowExplainer)
+            panel.Children.Add(FitFactoryContent(PipelineViews.RenderWorkflowExplainer(explainer)));
+        return panel;
+    }
+
+    Button FactoryExplainerButton()
+    {
+        var button = Look.Button(factoryShowExplainer ? Strings.T("Hide how it works") : Strings.T("How it works"), "box", Look.Kind.Small);
+        button.Click += (_, _) => { factoryShowExplainer = !factoryShowExplainer; RenderFactory(); };
+        return button;
+    }
+
+    Button FactoryDecisionButton(string? label)
+    {
+        var button = Look.Button(label ?? Strings.T("Open decision"), "alert", Look.Kind.Small);
+        button.Click += (_, _) => OpenSide("decisions");
+        return button;
+    }
 
     Control FactoryJobCards(FactoryProjectState state)
     {
         var cards = new StackPanel { Spacing = 12 };
-        var explainer = Look.Button(factoryShowExplainer ? Strings.T("Hide how it works") : Strings.T("How it works"), "box", Look.Kind.Small);
-        explainer.Click += (_, _) => { factoryShowExplainer = !factoryShowExplainer; RenderFactory(); };
-        cards.Children.Add(new WrapPanel { Children = { explainer } });
+        cards.Children.Add(new WrapPanel { Children = { FactoryExplainerButton() } });
         if (factoryShowExplainer)
             cards.Children.Add(PipelineViews.RenderWorkflowExplainer(state.Explainer ?? PipelineViews.GetWorkflowExplainer(state.ProjectId)));
         foreach (var job in state.Jobs)
@@ -241,17 +282,13 @@ public sealed partial class MainWindow
             card.Children.Add(Line(string.Join(", ", job.ElapsedTimeDisplay, job.TokensDisplay, job.QuotaDisplay), Palette.Muted, 12));
             if (!string.IsNullOrWhiteSpace(job.ScheduleReason)) card.Children.Add(Line(job.ScheduleReason, Palette.Muted));
             if (job.NeedsYourDecision)
-            {
-                var decision = Look.Button(job.DecisionLabel ?? Strings.T("Open decision"), "alert", Look.Kind.Small);
-                decision.Click += (_, _) => OpenSide("decisions");
-                card.Children.Add(new WrapPanel { Children = { decision } });
-            }
+                card.Children.Add(new WrapPanel { Children = { FactoryDecisionButton(job.DecisionLabel) } });
             cards.Children.Add(Look.Card(card, padding: 14));
         }
         return FitFactoryContent(cards);
     }
 
-    // Fit the existing pipeline controls to the conversation column, including with a side panel open.
+    // Fit the workflow explanation and legacy cards to the conversation column.
     static Control FitFactoryContent(Control control)
     {
         if (control is TextBlock text) text.TextWrapping = TextWrapping.Wrap;
