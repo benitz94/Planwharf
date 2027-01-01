@@ -13,7 +13,7 @@ namespace Planwharf.Native;
 
 public sealed partial class MainWindow
 {
-    const double FactoryStageWidth = 140;
+    const double FactoryStageWidth = 164;
     const double FactoryArrowGap = 36;
     const double FactoryStageHeaderHeight = 40;
 

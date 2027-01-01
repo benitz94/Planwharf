@@ -89,7 +89,8 @@ public sealed record FactoryAssemblyLineView(
     IReadOnlyList<FactoryJobChip> Jobs,
     IReadOnlyList<FactoryQuestionView> Questions,
     bool QuestionsAvailable,
-    int? MaxConcurrentJobs);
+    int? MaxConcurrentJobs,
+    IReadOnlyDictionary<string, string>? ModelLabels = null);
 
 public enum FactoryLoadStatus
 {
@@ -201,8 +202,79 @@ public static class FactoryViews
             Jobs: jobs,
             Questions: ReadOnlyCollection<FactoryQuestionView>.Empty,
             QuestionsAvailable: false,
-            MaxConcurrentJobs: view.RecordedMaxConcurrentJobs);
+            MaxConcurrentJobs: view.RecordedMaxConcurrentJobs,
+            ModelLabels: ReadModelLabels(snapshot));
     }
+
+    public static IReadOnlyDictionary<string, string> ReadModelLabels(JsonNode? snapshot)
+    {
+        if (snapshot is not JsonObject snapObj || snapObj["models"] is not JsonArray models)
+        {
+            return ReadOnlyDictionary<string, string>.Empty;
+        }
+
+        var labels = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        foreach (var entry in models)
+        {
+            if (entry is not JsonObject modelObj)
+            {
+                continue;
+            }
+
+            if (modelObj["id"] is not JsonValue idValue
+                || idValue.GetValueKind() != JsonValueKind.String
+                || !idValue.TryGetValue<string>(out var id)
+                || string.IsNullOrWhiteSpace(id))
+            {
+                continue;
+            }
+
+            if (modelObj["label"] is not JsonValue labelValue
+                || labelValue.GetValueKind() != JsonValueKind.String
+                || !labelValue.TryGetValue<string>(out var label)
+                || string.IsNullOrWhiteSpace(label))
+            {
+                continue;
+            }
+
+            labels.TryAdd(id, label);
+        }
+
+        return labels.Count == 0
+            ? ReadOnlyDictionary<string, string>.Empty
+            : new ReadOnlyDictionary<string, string>(labels);
+    }
+
+    public static string ResolveModelLabel(FactoryAssemblyLineView? line, string? modelId)
+    {
+        if (string.IsNullOrEmpty(modelId))
+        {
+            return "";
+        }
+
+        if (line?.ModelLabels is not null
+            && line.ModelLabels.TryGetValue(modelId, out var label)
+            && !string.IsNullOrWhiteSpace(label))
+        {
+            return label;
+        }
+
+        return modelId;
+    }
+
+    public static string StageLabelKey(FactoryNodeId node) => node switch
+    {
+        FactoryNodeId.Requests => "Requests",
+        FactoryNodeId.Questions => "Questions",
+        FactoryNodeId.Specification => "Specification",
+        FactoryNodeId.Builds => "Builds",
+        FactoryNodeId.Tests => "Tests",
+        FactoryNodeId.Reviews => "Reviews chosen by risk",
+        FactoryNodeId.Approve => "Approve",
+        FactoryNodeId.PullRequest => "Pull request",
+        FactoryNodeId.YouDecide => "You decide",
+        _ => throw new ArgumentOutOfRangeException(nameof(node), node, null)
+    };
 
     static string NormalizeLanguage(string? language) =>
         string.Equals(language?.Trim(), "it", StringComparison.OrdinalIgnoreCase) ? "it" : "en";
@@ -211,6 +283,7 @@ public static class FactoryViews
     {
         var (node, state, plainWords) = MapStatus(job, lang, mergeLowRisk);
         var facts = job.FactoryFacts;
+        var elapsed = FormatElapsedTime(job.ElapsedTimeDisplay, facts, lang);
 
         return new FactoryJobChip(
             ProjectId: projectId,
@@ -219,10 +292,27 @@ public static class FactoryViews
             Node: node,
             State: state,
             PlainWords: plainWords,
-            ElapsedTimeDisplay: job.ElapsedTimeDisplay ?? "",
+            ElapsedTimeDisplay: elapsed,
             OpenQuestionCount: null,
             PullRequestNumber: facts?.PullRequestNumber,
             Route: CopyRoute(facts?.Route));
+    }
+
+    static string FormatElapsedTime(string? elapsedTimeDisplay, FactoryJobFacts? facts, string lang)
+    {
+        if (facts?.ReportedTimeMs is long ms && ms > 0)
+        {
+            return PipelineViews.FormatDuration(ms);
+        }
+
+        if (string.IsNullOrWhiteSpace(elapsedTimeDisplay)
+            || string.Equals(elapsedTimeDisplay, Strings.T("time not reported", "en"), StringComparison.Ordinal)
+            || string.Equals(elapsedTimeDisplay, Strings.T("time not reported", "it"), StringComparison.Ordinal))
+        {
+            return Strings.T("time not reported", lang);
+        }
+
+        return elapsedTimeDisplay;
     }
 
     static FactoryRouteView CopyRoute(FactoryRouteView? route)
