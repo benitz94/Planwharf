@@ -5,6 +5,7 @@ const fs = require('node:fs'); const os = require('node:os'); const path = requi
 const { spawnSync } = require('node:child_process');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pw-skill-updates-'));
 const script = `
+import sys; sys.dont_write_bytecode = True
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location('check', sys.argv[1]); check = importlib.util.module_from_spec(spec); spec.loader.exec_module(check)
 asked = []
