@@ -57,6 +57,60 @@ public sealed class FactoryAssemblyLineLocalizationTests : IDisposable
         AssertChipPlainWords(root);
     }
 
+    [AvaloniaFact]
+    public void English_factory_lanes_time_and_pr_use_English_labels()
+    {
+        Strings.CurrentLanguage = "en";
+        var root = RenderRoutedLine("en");
+
+        Assert.Equal("time not reported", Id<TextBlock>(root, "FactoryJobTime-factory-project-job-1").Text);
+        Assert.Equal("#42", Id<TextBlock>(root, "FactoryJobPr-factory-project-job-1").Text);
+        Assert.Contains("Low risk", Texts(Id<Border>(root, "FactoryJob-factory-project-job-1")));
+
+        var reviews = Texts(Id<Border>(root, "FactoryReviews-factory-project-job-1"));
+        Assert.Contains("Code", reviews);
+        Assert.Contains("Interface", reviews);
+        Assert.Contains("Security", reviews);
+        Assert.Contains("Code Model Label", reviews);
+        Assert.Equal(2, reviews.Count(text => text == "not needed"));
+        Assert.Contains(
+            "Builder Model Label",
+            Texts(Id<Border>(root, "FactoryBuilder-factory-project-job-1")));
+        Assert.Contains(
+            "Routing not recorded",
+            Texts(Id<Border>(root, "FactoryReviews-factory-project-job-2")));
+        Assert.Contains(
+            "Routing unavailable",
+            Texts(Id<Border>(root, "FactoryReviews-factory-project-job-3")));
+    }
+
+    [AvaloniaFact]
+    public void Italian_factory_lanes_time_and_pr_use_Italian_labels()
+    {
+        Strings.CurrentLanguage = "it";
+        var root = RenderRoutedLine("it");
+
+        Assert.Equal("tempo non riportato", Id<TextBlock>(root, "FactoryJobTime-factory-project-job-1").Text);
+        Assert.Equal("#42", Id<TextBlock>(root, "FactoryJobPr-factory-project-job-1").Text);
+        Assert.Contains("Rischio basso", Texts(Id<Border>(root, "FactoryJob-factory-project-job-1")));
+        Assert.Contains(
+            "Builder Model Label",
+            Texts(Id<Border>(root, "FactoryBuilder-factory-project-job-1")));
+
+        var reviews = Texts(Id<Border>(root, "FactoryReviews-factory-project-job-1"));
+        Assert.Contains("Codice", reviews);
+        Assert.Contains("Interfaccia", reviews);
+        Assert.Contains("Sicurezza", reviews);
+        Assert.Contains("Code Model Label", reviews);
+        Assert.Equal(2, reviews.Count(text => text == "non serve"));
+        Assert.Contains(
+            "Assegnazioni non registrate",
+            Texts(Id<Border>(root, "FactoryReviews-factory-project-job-2")));
+        Assert.Contains(
+            "Assegnazioni non disponibili",
+            Texts(Id<Border>(root, "FactoryReviews-factory-project-job-3")));
+    }
+
     Control RenderLine()
     {
         var root = mainWindow.RenderFactoryAssemblyLine(new FactoryAssemblyLineView(
@@ -76,6 +130,53 @@ public sealed class FactoryAssemblyLineLocalizationTests : IDisposable
         host.UpdateLayout();
         return root;
     }
+
+    Control RenderRoutedLine(string lang)
+    {
+        var root = mainWindow.RenderFactoryAssemblyLine(RoutedLine(lang));
+        var host = new Window { Width = 1800, Height = 720, Content = root };
+        hostWindows.Add(host);
+        host.Show();
+        Dispatcher.UIThread.RunJobs();
+        host.UpdateLayout();
+        return root;
+    }
+
+    static FactoryAssemblyLineView RoutedLine(string lang) => new(
+        "factory-project",
+        [
+            new FactoryJobChip(
+                "factory-project", "job-1", "Build task", FactoryNodeId.Builds,
+                FactoryChipState.InProgress, "Building task 1 of 2",
+                Strings.T("time not reported", lang), null, 42,
+                new FactoryRouteView(
+                    FactoryRouteStatus.Ready, "low", false, false, 2, 2,
+                    [
+                        new FactoryLaneView("builder", "Builder", FactoryLaneState.Chosen, "model-build", "claude"),
+                        new FactoryLaneView("reviewer-code", "Code", FactoryLaneState.Chosen, "model-code", "openai"),
+                        new FactoryLaneView("reviewer-interface", "Interface", FactoryLaneState.Skipped, "", ""),
+                        new FactoryLaneView("reviewer-security", "Security", FactoryLaneState.Skipped, "", "")
+                    ])),
+            new FactoryJobChip(
+                "factory-project", "job-2", "Unrouted task", FactoryNodeId.Requests,
+                FactoryChipState.Inactive, "Stopped", "", null, null,
+                new FactoryRouteView(FactoryRouteStatus.NotRecorded, null, null, null, null, null, [])),
+            new FactoryJobChip(
+                "factory-project", "job-3", "Broken route task", FactoryNodeId.Reviews,
+                FactoryChipState.WaitingForYou, "Needs you", "", null, null,
+                new FactoryRouteView(FactoryRouteStatus.Unavailable, null, null, null, null, null, []))
+        ],
+        [],
+        false,
+        null,
+        new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["model-build"] = "Builder Model Label",
+            ["model-code"] = "Code Model Label"
+        });
+
+    static string[] Texts(Control control) =>
+        control.GetVisualDescendants().OfType<TextBlock>().Select(block => block.Text ?? "").ToArray();
 
     static void AssertLabels(
         Control root,

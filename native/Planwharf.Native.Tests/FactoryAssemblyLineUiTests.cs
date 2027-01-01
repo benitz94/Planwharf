@@ -7,6 +7,7 @@ using Avalonia.Media;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using System.Text.Json.Nodes;
 using Planwharf.Engine;
 using Planwharf.Native.Core;
 using Xunit;
@@ -104,6 +105,282 @@ public sealed class FactoryAssemblyLineUiTests : IDisposable
             Palette.Apply(dark, ink, accent);
         }
     }
+
+    [AvaloniaFact]
+    public void Chips_show_time_and_positive_pr_numbers_and_stay_non_focusable_borders()
+    {
+        Strings.CurrentLanguage = "en";
+        var route = RouteOf(FactoryRouteStatus.Ready, "low", true, false,
+            Lane("builder", FactoryLaneState.Chosen, "m1", "claude"),
+            Lane("reviewer-code", FactoryLaneState.Chosen, "m2", "openai"));
+        var line = new FactoryAssemblyLineView(
+            "dock",
+            [
+                ChipOf("a", "Alpha job", FactoryNodeId.Builds, FactoryChipState.InProgress, "Building alpha", "2m 15s", 73, route),
+                ChipOf("b", "Beta job", FactoryNodeId.Builds, FactoryChipState.InProgress, "Building beta", "", null, route),
+                ChipOf("c", "Gamma job", FactoryNodeId.Tests, FactoryChipState.InProgress, "Testing gamma", "5s", 0, route),
+                ChipOf("d", "Delta job", FactoryNodeId.Requests, FactoryChipState.Inactive, "Stopped", "7s", -5, NotRecordedRoute())
+            ],
+            [],
+            false,
+            null);
+        var root = Host(NewMain(), line);
+
+        Assert.Equal("2m 15s", Id<TextBlock>(root, "FactoryJobTime-dock-a").Text);
+        Assert.Equal("#73", Id<TextBlock>(root, "FactoryJobPr-dock-a").Text);
+        foreach (var job in new[] { "b", "c", "d" })
+        {
+            Assert.DoesNotContain(
+                root.GetVisualDescendants().OfType<Control>(),
+                control => IdOf(control) == $"FactoryJobPr-dock-{job}");
+        }
+
+        var chips = JobChips(root);
+        Assert.Equal(line.Jobs.Count, chips.Count);
+        Assert.All(chips, chip => Assert.False(chip.Focusable));
+        Assert.Empty(root.GetVisualDescendants().OfType<Button>());
+
+        var name = AutomationProperties.GetName(Job(root, "dock", "a"));
+        Assert.Contains("Alpha job", name);
+        Assert.Contains(Strings.T("Builds"), name);
+        Assert.Contains("Building alpha", name);
+        Assert.Contains("2m 15s", name);
+        Assert.Contains("#73", name);
+    }
+
+    [AvaloniaFact]
+    public void Builder_and_reviewer_rows_follow_all_lanes_order_and_ignore_future_lanes()
+    {
+        Strings.CurrentLanguage = "en";
+        Assert.Equal(
+            ["builder", "reviewer-code", "reviewer-interface", "reviewer-security"],
+            PipelineBuild.AllLanes.ToArray());
+        var route = RouteOf(FactoryRouteStatus.Ready, "low", true, false,
+            Lane("reviewer-security", FactoryLaneState.Skipped, "", ""),
+            Lane("reviewer-future", FactoryLaneState.Chosen, "mf", "claude"),
+            Lane("reviewer-interface", FactoryLaneState.Chosen, "m3", "claude"),
+            Lane("reviewer-code", FactoryLaneState.Chosen, "m2", "openai"),
+            Lane("builder", FactoryLaneState.Chosen, "m1", "claude"));
+        var line = new FactoryAssemblyLineView(
+            "dock",
+            [ChipOf("a", "Job A", FactoryNodeId.Reviews, FactoryChipState.InProgress, "Reviewing", "1s", null, route)],
+            [],
+            false,
+            null);
+        var root = Host(NewMain(), line);
+
+        var builds = Id<StackPanel>(root, "FactoryStage-builds");
+        var reviews = Id<StackPanel>(root, "FactoryStage-reviews");
+        var builder = Id<Border>(root, "FactoryBuilder-dock-a");
+        Assert.Contains(builds, builder.GetVisualAncestors());
+        Assert.DoesNotContain(reviews, builder.GetVisualAncestors());
+        Assert.DoesNotContain("FactoryJob-", IdOf(builder));
+        Assert.Single(IdsUnder(builder), id => id.StartsWith("FactoryLane-", StringComparison.Ordinal));
+        Assert.Contains("FactoryLane-dock-a-builder", IdsUnder(builder));
+
+        var review = Id<Border>(root, "FactoryReviews-dock-a");
+        Assert.Contains("factory-reviews", review.Classes);
+        Assert.Contains(reviews, review.GetVisualAncestors());
+        Assert.Equal(
+            [
+                "FactoryLane-dock-a-reviewer-code",
+                "FactoryLane-dock-a-reviewer-interface",
+                "FactoryLane-dock-a-reviewer-security"
+            ],
+            IdsUnder(review).Where(id => id.StartsWith("FactoryLane-", StringComparison.Ordinal)).ToArray());
+        Assert.DoesNotContain(IdsUnder(root), id => id.Contains("reviewer-future"));
+        Assert.Single(JobChips(root));
+    }
+
+    [AvaloniaFact]
+    public void Chosen_lanes_show_provider_dot_provider_text_and_exact_model_labels()
+    {
+        Strings.CurrentLanguage = "en";
+        var route = RouteOf(FactoryRouteStatus.Ready, "high", true, true,
+            Lane("builder", FactoryLaneState.Chosen, "m-exact", "claude"),
+            Lane("reviewer-code", FactoryLaneState.Chosen, "M-EXACT", "openai"),
+            Lane("reviewer-interface", FactoryLaneState.Chosen, "missing-id", "mystery-provider"),
+            Lane("reviewer-security", FactoryLaneState.Chosen, "m-exact", "grok"));
+        var line = new FactoryAssemblyLineView(
+            "dock",
+            [ChipOf("a", "Job A", FactoryNodeId.Reviews, FactoryChipState.InProgress, "Reviewing", "1s", null, route)],
+            [],
+            false,
+            null,
+            new Dictionary<string, string>(StringComparer.Ordinal) { ["m-exact"] = "Exact Label" });
+        var root = Host(NewMain(), line);
+
+        void Check(string laneId, string provider, string model)
+        {
+            var lane = Id<Border>(root, $"FactoryLane-dock-a-{laneId}");
+            Assert.Contains("factory-lane-chosen", lane.Classes);
+            Assert.False(lane.Focusable);
+            var dot = Assert.Single(lane.GetVisualDescendants().OfType<Ellipse>());
+            Assert.False(dot.Focusable);
+            var fill = Assert.IsAssignableFrom<ISolidColorBrush>(dot.Fill);
+            Assert.Equal(Palette.ColorOf(Look.ProviderColour(provider)), fill.Color);
+            var texts = TextsOf(lane);
+            Assert.Contains(provider, texts);
+            Assert.Contains(model, texts);
+        }
+
+        Check("builder", "claude", "Exact Label");
+        Check("reviewer-code", "openai", "M-EXACT");
+        Check("reviewer-interface", "mystery-provider", "missing-id");
+        Check("reviewer-security", "grok", "Exact Label");
+        var neutral = Assert.IsAssignableFrom<ISolidColorBrush>(
+            Assert.Single(Id<Border>(root, "FactoryLane-dock-a-reviewer-interface")
+                .GetVisualDescendants().OfType<Ellipse>()).Fill);
+        Assert.Equal(Palette.ColorOf(Look.ProviderColour("nothing-known")), neutral.Color);
+    }
+
+    [AvaloniaFact]
+    public void Skipped_unrecorded_and_unavailable_routes_render_without_bleeding_across_jobs()
+    {
+        Strings.CurrentLanguage = "en";
+        var ready = RouteOf(FactoryRouteStatus.Ready, "low", false, false,
+            Lane("reviewer-code", FactoryLaneState.Chosen, "m2", "openai"),
+            Lane("reviewer-security", FactoryLaneState.Skipped, "", ""));
+        var unavailable = RouteOf(FactoryRouteStatus.Unavailable, null, null, null,
+            Lane("reviewer-code", FactoryLaneState.Chosen, "m2", "claude"),
+            Lane("reviewer-security", FactoryLaneState.Unknown, "", ""));
+        var line = new FactoryAssemblyLineView(
+            "dock",
+            [
+                ChipOf("a", "Job A", FactoryNodeId.Reviews, FactoryChipState.InProgress, "Reviewing", "1s", null, ready),
+                ChipOf("b", "Job B", FactoryNodeId.Requests, FactoryChipState.Inactive, "Stopped", "", null, NotRecordedRoute()),
+                ChipOf("c", "Job C", FactoryNodeId.Reviews, FactoryChipState.InProgress, "Reviewing", "", null, unavailable)
+            ],
+            [],
+            false,
+            null);
+        var root = Host(NewMain(), line);
+
+        var skipped = Id<Panel>(root, "FactoryLane-dock-a-reviewer-security");
+        Assert.Contains("factory-lane-skipped", skipped.Classes);
+        Assert.False(skipped.Focusable);
+        var dashed = Assert.Single(skipped.GetVisualDescendants().OfType<Shape>());
+        Assert.NotNull(dashed.StrokeDashArray);
+        Assert.NotEmpty(dashed.StrokeDashArray);
+        Assert.Contains(Strings.T("not needed"), TextsOf(skipped));
+        Assert.Empty(skipped.GetVisualDescendants().OfType<Ellipse>());
+
+        var b = Id<Border>(root, "FactoryReviews-dock-b");
+        Assert.Contains(Strings.T("Routing not recorded"), TextsOf(b));
+        Assert.DoesNotContain(Strings.T("not needed"), TextsOf(b));
+        Assert.Empty(b.GetVisualDescendants().OfType<Ellipse>());
+        Assert.DoesNotContain(IdsUnder(root), id => id == "FactoryBuilder-dock-b");
+        Assert.DoesNotContain(IdsUnder(b), id => id.StartsWith("FactoryLane-", StringComparison.Ordinal));
+
+        var c = Id<Border>(root, "FactoryReviews-dock-c");
+        Assert.Contains(Strings.T("Routing unavailable"), TextsOf(c));
+        Assert.DoesNotContain(Strings.T("not needed"), TextsOf(c));
+        Assert.Contains("factory-lane-chosen", Id<Border>(c, "FactoryLane-dock-c-reviewer-code").Classes);
+        var unknown = Id<Border>(c, "FactoryLane-dock-c-reviewer-security");
+        Assert.Contains("factory-lane-unknown", unknown.Classes);
+        Assert.Contains(Strings.T("Unknown"), TextsOf(unknown));
+        Assert.Empty(unknown.GetVisualDescendants().OfType<Ellipse>());
+        Assert.Single(c.GetVisualDescendants().OfType<Ellipse>());
+
+        var a = Id<Border>(root, "FactoryReviews-dock-a");
+        Assert.DoesNotContain(Strings.T("Routing unavailable"), TextsOf(a));
+        Assert.DoesNotContain(Strings.T("Routing not recorded"), TextsOf(a));
+
+        foreach (var control in root.GetVisualDescendants().OfType<Control>()
+                     .Where(control => IdOf(control).StartsWith("FactoryLane-", StringComparison.Ordinal)))
+        {
+            Assert.False(control.Focusable);
+        }
+        Assert.All(root.GetVisualDescendants().OfType<Ellipse>(), dot => Assert.False(dot.Focusable));
+
+        var ids = IdsUnder(root).Where(id => id.Length > 0).ToArray();
+        Assert.Equal(ids.Length, ids.Distinct(StringComparer.Ordinal).Count());
+    }
+
+    [AvaloniaTheory]
+    [InlineData("en", "time not reported")]
+    [InlineData("it", "tempo non riportato")]
+    public void Assembly_line_projection_feeds_labels_time_and_pr_into_the_rendered_line(
+        string lang,
+        string notReported)
+    {
+        Strings.CurrentLanguage = lang;
+        var snapshot = new JsonObject
+        {
+            ["models"] = new JsonArray(
+                new JsonObject { ["id"] = "m-exact", ["label"] = "Exact Label" },
+                new JsonObject { ["id"] = "m-exact", ["label"] = "Duplicate Label" },
+                "malformed",
+                new JsonObject { ["id"] = "M-EXACT", ["label"] = "Casing Label" },
+                new JsonObject { ["id"] = 5, ["label"] = "Numeric id" })
+        };
+        var before = snapshot.ToJsonString();
+        var route = RouteOf(FactoryRouteStatus.Ready, "low", false, false,
+            Lane("builder", FactoryLaneState.Chosen, "m-exact", "claude"),
+            Lane("reviewer-code", FactoryLaneState.Chosen, "missing-id", "openai"));
+
+        PipelineJobRow Row(string id, string elapsed, long? ms, int? pr) => new(
+            id, "Title " + id, "building", "building", elapsed, "t", "q",
+            false, null, null, false, false, true, [], null,
+            new FactoryJobFacts("dock", id, "building", "", "", "", ms, route, pr, null, null, null, null, null));
+
+        var view = new PipelineProjectView(
+            "dock",
+            [
+                Row("none", "", null, 12),
+                Row("zero", "", 0, null),
+                Row("explicit", "10s", null, null),
+                Row("timed", "ignored", 125000, null)
+            ]);
+        var line = FactoryViews.AssemblyLine(view, snapshot, lang);
+
+        Assert.Equal(before, snapshot.ToJsonString());
+        Assert.Equal("Exact Label", line.ModelLabels!["m-exact"]);
+        Assert.Equal("Casing Label", line.ModelLabels["M-EXACT"]);
+        Assert.Equal(2, line.ModelLabels.Count);
+        Assert.Equal(notReported, line.Jobs[0].ElapsedTimeDisplay);
+        Assert.Equal(notReported, line.Jobs[1].ElapsedTimeDisplay);
+        Assert.Equal("10s", line.Jobs[2].ElapsedTimeDisplay);
+        Assert.Equal(PipelineViews.FormatDuration(125000), line.Jobs[3].ElapsedTimeDisplay);
+
+        var root = Host(NewMain(), line);
+        Assert.Equal(notReported, Id<TextBlock>(root, "FactoryJobTime-dock-none").Text);
+        Assert.Equal("#12", Id<TextBlock>(root, "FactoryJobPr-dock-none").Text);
+        Assert.Equal("10s", Id<TextBlock>(root, "FactoryJobTime-dock-explicit").Text);
+        Assert.Equal(PipelineViews.FormatDuration(125000), Id<TextBlock>(root, "FactoryJobTime-dock-timed").Text);
+        var builder = Id<Border>(root, "FactoryBuilder-dock-none");
+        Assert.Contains("Exact Label", TextsOf(builder));
+        Assert.Contains("missing-id", TextsOf(Id<Border>(root, "FactoryLane-dock-none-reviewer-code")));
+        Assert.Equal(line.Jobs.Count, JobChips(root).Count);
+    }
+
+    static FactoryLaneView Lane(string id, FactoryLaneState state, string model, string provider) =>
+        new(id, "", state, model, provider);
+
+    static FactoryRouteView RouteOf(
+        FactoryRouteStatus status,
+        string? risk,
+        bool? interfaceTouched,
+        bool? securityTouched,
+        params FactoryLaneView[] lanes) =>
+        new(status, risk, interfaceTouched, securityTouched, 2, 2, lanes);
+
+    static FactoryJobChip ChipOf(
+        string jobId,
+        string title,
+        FactoryNodeId node,
+        FactoryChipState state,
+        string plainWords,
+        string elapsed,
+        int? pr,
+        FactoryRouteView route) =>
+        new("dock", jobId, title, node, state, plainWords, elapsed, null, pr, route);
+
+    static string[] TextsOf(Control root) =>
+        root.GetVisualDescendants().OfType<TextBlock>().Select(block => block.Text ?? "").ToArray();
+
+    static string[] IdsUnder(Control root) =>
+        root.GetVisualDescendants().OfType<Control>().Select(IdOf).Where(id => id.Length > 0).ToArray();
 
     MainWindow NewMain()
     {
