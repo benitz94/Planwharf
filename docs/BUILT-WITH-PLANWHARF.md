@@ -276,6 +276,7 @@ The crews so far use models from Anthropic, OpenAI, Google and xAI.
 - Work that had waited for a merge was started again on the code from before it and stopped again; with nothing saved on its branch, it now goes on from the newest main (#469)
 - After Let the crew do it, a card with the lighthouse shows each real step and its seconds until the crew starts, in place of a first proposal whose models nearly always changed (#472)
 - The final check is shorter and visible: the test suites run side by side, work that a step corrected no longer needs the lead's review, and a card with the lighthouse names each test and who decides (#473)
+- Planwharf finds its updates also when GitHub refuses more anonymous questions, and the crew's sessions no longer use them up (#473)
 
 ## Details of earlier jobs
 

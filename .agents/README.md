@@ -17,7 +17,9 @@ On Windows use `python` or `py -3` instead of `python3`.
 The Python 3.10+ standard-library checker queries the public GitHub API, compares
 the pinned and latest upstream trees for installed skill directories (including
 supporting files), and reports local differences from the pinned originals.
-It does not download replacements, install, commit, push, or write cache files.
+It does not download replacements, install, commit or push. It keeps GitHub's answers
+for 12 hours in `~/.cache/planwharf-skill-check`, because many sessions together
+would use up the 60 anonymous requests an hour that GitHub allows.
 Changes elsewhere in an upstream repository do not count as skill updates.
 Network failures, rate limits, missing files and incomplete responses produce
 UNKNOWN and a nonzero exit code, rather than a claim that everything is current.
