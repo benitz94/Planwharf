@@ -272,6 +272,35 @@ public static class ActivityEvidence
         return Settling(order, checks);
     }
 
+    /// <summary>
+    /// The same for a Grok worker. It writes each output twice, once as a list of numbers, so a few commands after the
+    /// test pushed it out of the tail, and a failure of an earlier step stopped finished work (owner's attempt-699,
+    /// 31 December 2026).
+    /// </summary>
+    public static JsonObject GrokCheckEvidence(string? log, IEnumerable<string> checks, Func<string, string?>? when = null)
+    {
+        var order = new List<JsonObject>();
+        foreach (var line in (log ?? "").Split('\n'))
+        {
+            if (!line.Contains("exit_code", StringComparison.Ordinal)) continue;
+            JsonObject? row;
+            try { row = JsonNode.Parse(line) as JsonObject; }
+            catch (JsonException) { continue; }
+            if (row is null || GrokCommandResult(row) is not { } ran || TryString(ran["command"]) is not { } command
+                || ran["exit_code"] is not JsonValue exit || !exit.TryGetValue<int>(out var code)) continue;
+            var safe = Redact(TryString(ran["output_for_prompt"]) ?? "");
+            var entry = new JsonObject
+            {
+                ["protocol"] = "message-events", ["provenance"] = "observed", ["tool"] = "run_terminal_command", ["command"] = UnwrapShell(command),
+                ["exitCode"] = code, ["output"] = safe.Length > 1000 ? safe[^1000..] : safe
+            };
+            if (ran["timed_out"] is JsonValue timedOut && timedOut.TryGetValue<bool>(out var late) && late) entry["timedOut"] = true;
+            if (when?.Invoke(line) is { } at) entry["at"] = at;
+            order.Add(entry);
+        }
+        return Settling(order, checks);
+    }
+
     static bool NotFound(JsonObject entry) => entry["exitCode"] is JsonValue value && value.TryGetValue<int>(out var exit) && exit == 127;
 
     // For each check the worker names, the last command that really ran it.

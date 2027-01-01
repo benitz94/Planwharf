@@ -2060,6 +2060,44 @@ public sealed class ExecutionTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_grok_check_counts_from_the_whole_log_even_when_it_was_saved_as_missed(bool savedAsMissed)
+    {
+        // The owner's attempt-699, 31 December 2026: Grok writes every output as a list of numbers, so a few commands
+        // after the test filled the tail. The step before had seen the same test fail, and finished work stopped.
+        var f = new CollectionFixture();
+        f.Models[0]["adapter"] = "grok";
+        f.Models[0]["provider"] = "grok";
+        f.Sub["provider"] = "grok";
+        static string Ran(string command, int exit) => new JsonObject
+        {
+            ["type"] = "user", ["message"] = new JsonObject { ["role"] = "user", ["content"] = new JsonArray(new JsonObject { ["type"] = "tool_result",
+                ["content"] = new JsonObject { ["output_for_prompt"] = "exit: " + exit, ["exit_code"] = exit, ["command"] = command, ["timed_out"] = false }.ToJsonString() }) }
+        }.ToJsonString() + "\n";
+        var log = Ran("dotnet test", 1) + Ran("dotnet test", 0) + string.Concat(Enumerable.Repeat(Ran("git status --short", 0), 500));
+        var path = Text(f.Part["logPath"]);
+        f.Files.Content[path] = Encoding.UTF8.GetBytes(savedAsMissed ? "{}\n" : log);
+        var result = f.Result();
+        result["tests"] = new JsonArray(PassedTestClaim());
+        f.Evidence(result);
+        f.Collect();
+        f.Sub["attemptIds"] = new JsonArray("attempt-0", Text(f.Part["attemptId"]));
+        f.Sub["historicalCheckEntries"] = new JsonArray(new JsonObject { ["command"] = "dotnet test", ["subTaskId"] = Text(f.Sub["id"]),
+            ["attemptId"] = "attempt-0", ["provenance"] = "observed", ["exitCode"] = 1 });
+        if (savedAsMissed)
+        {
+            Assert.True(CheckOutcomes.HasUnmetRequiredChecks(f.Bridge.Paint(f.Mega)["checkOutcomes"] as JsonObject));
+            f.Files.Content[path] = Encoding.UTF8.GetBytes(log);
+            f.Bridge.Data.Results[0]!.AsObject()["checksReadAgain"] = 6;
+        }
+
+        var checks = f.Bridge.Paint(f.Mega)["checkOutcomes"] as JsonObject;
+        Assert.Equal(CheckOutcomes.Passed, Text(checks!["outcome"]));
+        Assert.False(CheckOutcomes.HasUnmetRequiredChecks(checks));
+    }
+
+    [Theory]
     [InlineData("claude", """{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"dotnet test"}}]}}""", CheckOutcomes.Unknown)]
     [InlineData("antigravity", """{"step_update":{"step_type":"tool","state":"DONE","tool_name":"run_command","tool_info":{"parameters":{"CommandLine":"dotnet test"}}}}""", CheckOutcomes.Unknown)]
     [InlineData("codex", """{"type":"item.completed","item":{"type":"command_execution","command":"dotnet test"}}""", CheckOutcomes.Unknown)]

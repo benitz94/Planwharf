@@ -330,6 +330,10 @@ public static class CommandProof
 
     static readonly Regex FullPath = new(@"^(?:/|[A-Za-z]:[/\\])(?:[^\s""']*[/\\])?((?:node|npm|npx|python3?|dotnet|go|cargo)(?:\.exe|\.cmd)?)$", RegexOptions.CultureInvariant);
 
+    // "native/App.Tests/App.Tests.csproj" is the project of the folder "native/App.Tests".
+    static readonly Regex ProjectFile = new(@"^((?:.*/)?([^/]+))/\2\.(?:cs|fs|vb)proj$", RegexOptions.CultureInvariant);
+    static string ProjectFolder(string word) => ProjectFile.Replace(word, "$1").TrimEnd('/');
+
     static bool Holds((string? Folder, string Text) all, (string? Folder, string Text) some)
     {
         static List<string> Words(string text) => Wordy.Replace(text, "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Where(word => !ChangesNoTest.IsMatch(word)).ToList();
@@ -339,6 +343,8 @@ public static class CommandProof
         // The same program by its full path: the system's Node.js could not run the tests, the right one did (owner's
         // attempt-389, 27 December 2026).
         if (wide.Count > 0 && narrow.Count > 0 && FullPath.Match(wide[0]) is { Success: true } program && !FullPath.IsMatch(narrow[0])) wide[0] = program.Groups[1].Value;
+        // Planwharf's own run names the project file, a worker often only its folder.
+        if (wide is ["dotnet", "test", ..]) (wide, narrow) = (wide.Select(ProjectFolder).ToList(), narrow.Select(ProjectFolder).ToList());
         var runner = wide.FindIndex(RunsTests.IsMatch);
         if (runner < 0 || narrow.Count < wide.Count) return false;
         for (var i = 0; i < wide.Count; i++)
