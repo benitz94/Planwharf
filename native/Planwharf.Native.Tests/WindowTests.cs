@@ -1,3 +1,4 @@
+using Avalonia.VisualTree;
 using Avalonia;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
@@ -57,11 +58,53 @@ public class WindowTests
                 var canvas = (Avalonia.Controls.Canvas)((Avalonia.Controls.Viewbox)mark.Child!).Child!;
                 string Hex(Avalonia.Media.IBrush brush) { var c = Palette.ColorOf(brush); return $"#{c.R:x2}{c.G:x2}{c.B:x2}"; }
                 Assert.Contains($"fill=\"{Hex(mark.Background!)}\"", icon);
-                Assert.Equal(["#ff613b", "#ff613b", "#fff3db", "#fff3db"], canvas.Children.Select(part => Hex(((Avalonia.Controls.Shapes.Path)part).Fill!)));
+                Assert.Equal(["#ff613b", "#ff613b", "#fff3db", "#fff3db", "#fff3db"], canvas.Children.Select(part => Hex(((Avalonia.Controls.Shapes.Path)part).Fill!)));
+                // The beam, the last part, is dark at rest, as in the icon.
+                Assert.Equal([1d, 1d, 1d, 1d, 0d], canvas.Children.Select(part => part.Opacity));
                 Assert.All(canvas.Children, part => Assert.Contains($"fill=\"{Hex(((Avalonia.Controls.Shapes.Path)part).Fill!)}\"", icon));
             }
         }
         finally { Palette.Apply(true, null); }
+    }
+
+    // Owner, 1 January 2027: who works, the crew or the verifier, has the lighthouse beside it.
+    [AvaloniaFact]
+    public void A_lighthouse_blinks_beside_the_step_and_the_project_that_work()
+    {
+        static int Lighthouses(MainWindow window) => window.GetVisualDescendants().OfType<Avalonia.Controls.Border>().Count(border => border.Classes.Contains("working"));
+        var window = new MainWindow("test") { Width = 1400, Height = 1600 };
+        window.Show();
+        try
+        {
+            window.Show(SampleState.Working()); window.UpdateLayout();
+            var steps = window.GetVisualDescendants().OfType<Avalonia.Controls.Border>().Where(border => border.Classes.Contains("step")).ToList();
+            bool Works(Avalonia.Controls.Border step) => step.GetVisualDescendants().OfType<Avalonia.Controls.Border>().Any(border => border.Classes.Contains("working"));
+            Assert.Equal([false, true], steps.Select(Works));
+            Assert.Equal(2, Lighthouses(window));
+            window.Show(SampleState.Finished()); window.UpdateLayout();
+            Assert.Equal(0, Lighthouses(window));
+        }
+        finally { window.Close(); }
+    }
+
+    [Theory]
+    [InlineData(0d, 1d)]
+    [InlineData(0.9, 0d)]
+    [InlineData(0.45, 0.5)]
+    [InlineData(1234.5, null)]
+    public void A_beam_drawn_again_goes_on_where_the_others_are(double now, double? opacity)
+    {
+        var steps = Look.BlinkSteps(now);
+        if (opacity is { } bright) Assert.Equal(bright, steps[0].Opacity, 3);
+        Assert.Equal((0d, 1d), (steps[0].Cue, steps[^1].Cue));
+        Assert.Equal(steps[0].Opacity, steps[^1].Opacity, 6);
+        Assert.Equal(steps.Select(step => step.Cue).Order(), steps.Select(step => step.Cue));
+        Assert.Equal(1, steps.Max(step => step.Opacity), 2);
+        Assert.Equal(0, steps.Min(step => step.Opacity), 2);
+        // Half a second later the same turn is as bright as this one is there.
+        var (before, after) = steps.Zip(steps.Skip(1)).First(pair => pair.Second.Cue >= 0.5 / 1.8);
+        var here = before.Opacity + (after.Opacity - before.Opacity) * (0.5 / 1.8 - before.Cue) / (after.Cue - before.Cue);
+        Assert.Equal(Look.BlinkSteps(now + 0.5)[0].Opacity, here, 3);
     }
 
     // Draws the window with sample data and saves the picture next to the test results.

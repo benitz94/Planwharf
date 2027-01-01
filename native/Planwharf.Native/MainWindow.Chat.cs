@@ -106,7 +106,7 @@ public sealed partial class MainWindow
         var sig = string.Join("|", rows.Select(row => row.project.Id + row.project.Name + row.project.SavingMode + row.project.StatusKind + row.sub + row.news)) + projectId;
         if (sig == listSig) return;
         listSig = sig;
-        // The logo's lantern blinks while anything is being worked on.
+        // The logo's beam goes on and off while anything is being worked on.
         SpinBrand(rows.Any(row => row.working));
         projectList.ItemsSource = rows.Select(row =>
         {
@@ -123,8 +123,8 @@ public sealed partial class MainWindow
                 new TextBlock { Text = SavingModes.Beside(row.project.Name, row.project.SavingMode), Foreground = Palette.Text, FontSize = 15, FontWeight = open ? FontWeight.SemiBold : FontWeight.Normal, TextTrimming = TextTrimming.CharacterEllipsis },
                 new TextBlock { Text = row.sub, Foreground = row.working ? Palette.Accent : attention ? Palette.Warn : done ? Palette.Good : Palette.Muted, FontSize = 14, TextTrimming = TextTrimming.CharacterEllipsis } } };
             // The folder tile says the state at a glance, as in the chat page.
-            // While the crew works, the tile shows the lead's compass turning, as in the chat page.
-            var tile = row.working ? Look.Tile("lead", Palette.Accent, Brushes.Transparent, 26, 18, 0).With(t => Look.Spin(t.Child is Panel p ? p.Children[0] : t))
+            // While somebody works on it, the tile is the lighthouse with its beam going on and off.
+            var tile = row.working ? Look.Working(26)
                 : Look.Tile("folder", done ? Palette.Good : attention ? Palette.Warn : Palette.Muted, Brushes.Transparent, 26, 18, 0);
             tile.Margin = new Thickness(0, 0, 8, 0);
             DockPanel.SetDock(tile, Dock.Left);
@@ -418,6 +418,7 @@ public sealed partial class MainWindow
                 notes.Toggled += opened => thinkingOpen = opened;
                 answer.Children.Add(notes);
             }
+            answer.Children.Add(Look.Working(24).With(mark => { mark.HorizontalAlignment = HorizontalAlignment.Left; mark.Margin = new Thickness(0, 4, 0, 0); }));
             thread.Children.Add(answer);
         }
         var restoredDecisionFocus = false;

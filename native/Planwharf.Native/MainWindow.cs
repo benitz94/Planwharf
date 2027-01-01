@@ -278,31 +278,18 @@ public sealed partial class MainWindow : Window
 
     void ShowNow() => now.Text = DateTime.Now.ToString("ddd, MMM d  HH:mm", Strings.Culture);
 
-    // The logo's lantern, which blinks while anything is being worked on.
-    Avalonia.Controls.Shapes.Path? lantern;
-    System.Threading.CancellationTokenSource? lanternBlinking;
+    // The logo's beam, which goes on and off while anything is being worked on.
+    Control? beam;
+    System.Threading.CancellationTokenSource? beamBlinking;
     void SpinBrand(bool on)
     {
-        if (lantern == null || on == (lanternBlinking != null)) return;
-        if (!on) { lanternBlinking!.Cancel(); lanternBlinking = null; lantern.Opacity = 1; return; }
-        lanternBlinking = new System.Threading.CancellationTokenSource();
-        static Avalonia.Animation.KeyFrame At(double cue, double opacity) => new() { Cue = new Avalonia.Animation.Cue(cue), Setters = { new Avalonia.Styling.Setter(OpacityProperty, opacity) } };
-        var blink = new Avalonia.Animation.Animation { Duration = TimeSpan.FromSeconds(1.8), IterationCount = Avalonia.Animation.IterationCount.Infinite, Children = { At(0, 1d), At(0.5, 0.15d), At(1, 1d) } };
-        _ = blink.RunAsync(lantern, lanternBlinking.Token);
+        if (beam == null || on == (beamBlinking != null)) return;
+        if (!on) { beamBlinking!.Cancel(); beamBlinking = null; beam.Opacity = 0; return; }
+        beamBlinking = new System.Threading.CancellationTokenSource();
+        _ = Look.BlinkAsync(beam, beamBlinking.Token);
     }
 
-    // The lighthouse of icon.svg, always in its own colours (owner, 1 January 2027).
-    Control BrandMark()
-    {
-        static Avalonia.Controls.Shapes.Path Part(string data, string colour) => new() { Data = Geometry.Parse(data), Fill = Brush.Parse(colour) };
-        lantern = Part("M416 416H496V496H416Z", "#fff3db");
-        var canvas = new Canvas { Width = 1024, Height = 1024, Children = {
-            Part("M222 712A352 352 0 0 1 512 160A352 352 0 0 1 791 297L552 384 456 304 352 392 312 672Q258 687 222 712Z", "#ff613b"),
-            Part("M560 456 863 480A352 352 0 0 1 840 640Q728 727 600 704Z", "#ff613b"),
-            Part("M400 544H512L544 744Q672 783 794 723A352 352 0 0 1 512 864A352 352 0 0 1 260 758Q304 727 368 720Z", "#fff3db"),
-            lantern } };
-        return new Border { Width = 30, Height = 30, CornerRadius = new CornerRadius(7), Background = Brush.Parse("#121e32"), Child = new Viewbox { Child = canvas } };
-    }
+    Control BrandMark() => Look.Lighthouse(30, out beam);
 
     public void Connect(PlanwharfApi connected)
     {
@@ -1078,13 +1065,17 @@ public sealed partial class MainWindow : Window
         }
         var good = step.Status == "done"; var bad = step.Status is "blocked" or "failed";
         var status = new TextBlock { Text = (good ? "✓ " : "") + Strings.T(step.Status), FontSize = 14, Foreground = good ? Palette.Good : bad ? Palette.Danger : Palette.Warn };
-        status.VerticalAlignment = VerticalAlignment.Top; status.Margin = new Thickness(8, 2, 0, 0);
+        status.VerticalAlignment = VerticalAlignment.Center;
+        // The one who works has the lighthouse beside it, its beam going on and off (owner, 1 January 2027).
+        var state = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(8, step.Status == "working" ? 0 : 2, 0, 0) };
+        if (step.Status == "working") state.Children.Add(Look.Working(24));
+        state.Children.Add(status);
         var tile = Look.Icon(roleIcon, 18, roleColor);
         tile.VerticalAlignment = VerticalAlignment.Top; tile.Margin = new Thickness(0, 2, 12, 0);
         var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), RowDefinitions = new RowDefinitions("Auto,Auto"),
-            Children = { tile, main, status } };
+            Children = { tile, main, state } };
         Grid.SetColumn(main, 1);
-        Grid.SetColumn(status, 2);
+        Grid.SetColumn(state, 2);
         if (model is ComboBox selector)
         {
             row.SizeChanged += (_, e) =>

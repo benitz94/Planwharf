@@ -52,8 +52,10 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .brand { font-size: 18px; letter-spacing: .2px; display: flex; align-items: center; gap: 9px; }
 .brand-mark { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; background: #121e32; }
 .brand-mark svg { width: 30px; height: 30px; }
-/* While anything is being worked on, the lantern blinks. */
-.brand-mark.spinning .lantern { animation: pw-pulse 1.8s ease-in-out infinite; }
+/* While anything is being worked on, the beam goes on and off. */
+.brand-mark .beam { opacity: 0; }
+.brand-mark.spinning .beam { animation: pw-beam 1.8s linear infinite; }
+@keyframes pw-beam { 50% { opacity: 1; } }
 .brand-mark .i { width: 18px; height: 18px; }
 /* Work in progress: the compass turns (a gentle pulse when the system asks for less motion). */
 .spinning .i { animation: pw-spin 2.4s linear infinite; transform-origin: 50% 50%; }
