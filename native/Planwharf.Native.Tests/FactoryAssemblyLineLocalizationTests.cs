@@ -222,7 +222,7 @@ public sealed class FactoryAssemblyLineLocalizationTests : IDisposable
 
     // The catalog stays private in Strings; read it the way the Engine string tests do.
     static T PrivateCatalog<T>(string field) => (T)typeof(Strings)
-        .GetField(field, System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!
+        .GetField(field, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
         .GetValue(null)!;
 
     static string[] Placeholders(string text) => System.Text.RegularExpressions.Regex
@@ -232,10 +232,23 @@ public sealed class FactoryAssemblyLineLocalizationTests : IDisposable
     public void Viewing_factory_job_key_is_listed_translated_and_formats_in_both_languages()
     {
         const string key = "Viewing factory job: {0}";
-        Assert.Contains(key, PrivateCatalog<HashSet<string>>("Keys"));
+        const string close = "Close";
+        var keys = PrivateCatalog<HashSet<string>>("Keys");
+        var english = PrivateCatalog<Dictionary<string, string>>("English");
         var italian = PrivateCatalog<Dictionary<string, string>>("Italian");
+
+        Assert.Contains(key, keys);
+        Assert.Contains(close, keys);
+        Assert.Contains(key, english.Keys);
+        Assert.Contains(close, english.Keys);
+        Assert.Contains(key, italian.Keys);
+        Assert.Contains(close, italian.Keys);
+        Assert.Equal(key, english[key]);
+        Assert.Equal(close, english[close]);
         Assert.Equal("Attività della fabbrica aperta: {0}", italian[key]);
-        Assert.Equal(Placeholders(key), Placeholders(italian[key]));
+        Assert.Equal("Chiudi", italian[close]);
+        Assert.Contains("{0}", Placeholders(english[key]));
+        Assert.Contains("{0}", Placeholders(italian[key]));
 
         Strings.CurrentLanguage = "en";
         Assert.Equal("Viewing factory job: Alpha · j-1", Strings.Format(key, "Alpha · j-1"));
@@ -246,12 +259,28 @@ public sealed class FactoryAssemblyLineLocalizationTests : IDisposable
     [AvaloniaFact]
     public void Close_key_is_listed_and_translated_to_Chiudi()
     {
-        Assert.Contains("Close", PrivateCatalog<HashSet<string>>("Keys"));
-        Assert.Equal("Chiudi", PrivateCatalog<Dictionary<string, string>>("Italian")["Close"]);
+        const string key = "Viewing factory job: {0}";
+        const string close = "Close";
+        var keys = PrivateCatalog<HashSet<string>>("Keys");
+        var english = PrivateCatalog<Dictionary<string, string>>("English");
+        var italian = PrivateCatalog<Dictionary<string, string>>("Italian");
+
+        Assert.Contains(key, keys);
+        Assert.Contains(close, keys);
+        Assert.Contains(key, english.Keys);
+        Assert.Contains(close, english.Keys);
+        Assert.Contains(key, italian.Keys);
+        Assert.Contains(close, italian.Keys);
+        Assert.Equal(key, english[key]);
+        Assert.Equal(close, english[close]);
+        Assert.Equal("Attività della fabbrica aperta: {0}", italian[key]);
+        Assert.Equal("Chiudi", italian[close]);
+        Assert.Contains("{0}", Placeholders(english[key]));
+        Assert.Contains("{0}", Placeholders(italian[key]));
 
         Strings.CurrentLanguage = "en";
-        Assert.Equal("Close", Strings.T("Close"));
+        Assert.Equal("Close", Strings.T(close));
         Strings.CurrentLanguage = "it";
-        Assert.Equal("Chiudi", Strings.T("Close"));
+        Assert.Equal("Chiudi", Strings.T(close));
     }
 }
