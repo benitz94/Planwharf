@@ -6,6 +6,20 @@ using Planwharf.Engine;
 
 namespace Planwharf.Native.Core;
 
+/// <summary>
+/// Factory job opened in Talk. Immutable value with no UI or IO.
+/// </summary>
+public sealed record FactoryChatTarget(string ProjectId, string JobId, string Title)
+{
+    /// <summary>
+    /// Job id when the title is blank or equal to the job id; otherwise "Title · JobId" (U+00B7).
+    /// </summary>
+    public string DisplayLabel =>
+        string.IsNullOrWhiteSpace(Title) || string.Equals(Title, JobId, StringComparison.Ordinal)
+            ? JobId
+            : Title + " \u00B7 " + JobId;
+}
+
 public enum FactoryLaneState { Chosen, Skipped, Unknown }
 public enum FactoryRouteStatus { NotRecorded, Ready, Unavailable }
 

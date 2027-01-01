@@ -116,7 +116,10 @@ public sealed partial class MainWindow : Window
         var newProject = Look.Button(Strings.T("New project"), "plus", Look.Kind.Normal);
         newProject.HorizontalAlignment = HorizontalAlignment.Stretch; newProject.HorizontalContentAlignment = HorizontalAlignment.Center; newProject.Margin = new Thickness(0, 0, 0, 12);
         newProject.Click += async (_, _) => await NewProjectAsync();
-        projectList.SelectionChanged += (_, _) => { if (projectList.SelectedItem is ListBoxItem { Tag: string id } && id != projectId) { KeepTeam(); projectId = id; UseKeptTeam(); threadSig = sideSig = null; pullPayload = null; pullNotice = null; pullOffset = 0; OnLogsProjectChanged(); OnFactoryProjectChanged(); Dispatcher.UIThread.Post(Render); _ = RefreshAsync(readOnly: true, queueAfterCurrent: true); if (sideMode == "pulls") _ = LoadPullsAsync(false); } };
+        projectList.SelectionChanged += (_, _) =>
+        {
+            if (projectList.SelectedItem is ListBoxItem { Tag: string id }) SelectProject(id);
+        };
         // On the list, not on each row: the rows are made again while the crew works, and an open menu would close.
         var rename = new MenuItem { Header = Strings.T("Rename project…") };
         rename.Click += async (_, _) => await RenameProjectAsync(menuProject);
@@ -342,6 +345,15 @@ public sealed partial class MainWindow : Window
         if (snapshot != null) fresh.Show(snapshot);
         fresh.OpenSide(sideMode);
         if (IsFactoryView) fresh.OpenFactory(); else fresh.OpenTalk();
+        // Keep the open factory job only when it still belongs to this project, and do not steal focus.
+        if (factoryChatTarget is { } kept
+            && string.Equals(kept.ProjectId, fresh.projectId, StringComparison.Ordinal))
+        {
+            fresh.factoryChatTarget = kept;
+            fresh.pendingFactoryChatFocus = false;
+            fresh.threadSig = null;
+            fresh.Render();
+        }
         return fresh;
     }
 
@@ -390,6 +402,24 @@ public sealed partial class MainWindow : Window
         Render();
     }
 
+
+    // List clicks and a Factory chip that opens another project's Talk share this path.
+    internal void SelectProject(string id)
+    {
+        if (id == projectId) return;
+        KeepTeam();
+        projectId = id;
+        UseKeptTeam();
+        threadSig = sideSig = null;
+        pullPayload = null;
+        pullNotice = null;
+        pullOffset = 0;
+        OnLogsProjectChanged();
+        OnFactoryProjectChanged();
+        Dispatcher.UIThread.Post(Render);
+        _ = RefreshAsync(readOnly: true, queueAfterCurrent: true);
+        if (sideMode == "pulls") _ = LoadPullsAsync(false);
+    }
 
     // A state holds every project, but the team of one only. The project the owner clicks is shown at once from the state
     // already read (owner, 22 December 2026: changing project waited for the next reading), with its team as last seen.

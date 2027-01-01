@@ -219,4 +219,44 @@ public sealed class FactoryAssemblyLineLocalizationTests : IDisposable
     static T Id<T>(Control root, string automationId) where T : Control => Assert.Single(
         root.GetVisualDescendants().OfType<T>(),
         control => AutomationProperties.GetAutomationId(control) == automationId);
+
+    [AvaloniaFact]
+    public void Viewing_factory_job_key_exists_once_and_formats_correctly()
+    {
+        // Verify "Viewing factory job: {0}" appears exactly once in Strings.Keys
+        Assert.Single(Strings.Keys.Where(k => k == "Viewing factory job: {0}"));
+
+        // Verify Italian translation mapping
+        Assert.Equal("Attività della fabbrica aperta: {0}", Strings.Italian["Viewing factory job: {0}"]);
+
+        // Test formatting with sample text "Alpha · j-1"
+        Strings.CurrentLanguage = "en";
+        var enResult = Strings.Format("Viewing factory job: {0}", "Alpha · j-1");
+        Assert.Equal("Viewing factory job: Alpha · j-1", enResult);
+
+        Strings.CurrentLanguage = "it";
+        var itResult = Strings.Format("Viewing factory job: {0}", "Alpha · j-1");
+        Assert.Equal("Attività della fabbrica aperta: Alpha · j-1", itResult);
+
+        // Verify formatted strings match expected output (placeholders are replaced by values)
+    }
+
+    [AvaloniaFact]
+    public void Close_key_exists_once_and_maps_to_Chiodi()
+    {
+        // Verify "Close" appears exactly once in Strings.Keys
+        Assert.Single(Strings.Keys.Where(k => k == "Close"));
+
+        // Verify Italian translation mapping
+        Assert.Equal("Chiudi", Strings.Italian["Close"]);
+
+        // Test formatting for both languages
+        Strings.CurrentLanguage = "en";
+        var enResult = Strings.T("Close");
+        Assert.Equal("Close", enResult);
+
+        Strings.CurrentLanguage = "it";
+        var itResult = Strings.T("Close");
+        Assert.Equal("Chiudi", itResult);
+    }
 }
