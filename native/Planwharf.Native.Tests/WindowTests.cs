@@ -42,8 +42,11 @@ public class WindowTests
     }
 
     [AvaloniaFact]
-    public void Logo_follows_the_selected_main_colour()
+    public void Logo_is_the_app_icon_and_keeps_its_colours()
     {
+        var folder = AppContext.BaseDirectory;
+        while (!File.Exists(Path.Combine(folder, "icon.svg")) || !Directory.Exists(Path.Combine(folder, "native"))) folder = Path.GetDirectoryName(folder)!;
+        var icon = File.ReadAllText(Path.Combine(folder, "icon.svg"));
         try
         {
             foreach (var colour in new[] { "green", "blue" })
@@ -52,14 +55,15 @@ public class WindowTests
                 var window = new MainWindow("test");
                 var mark = (Avalonia.Controls.Border)typeof(MainWindow).GetMethod("BrandMark", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(window, null)!;
                 var canvas = (Avalonia.Controls.Canvas)((Avalonia.Controls.Viewbox)mark.Child!).Child!;
-                var bezel = (Avalonia.Controls.Shapes.Path)canvas.Children[0];
-                var needle = (Avalonia.Controls.Canvas)canvas.Children[1];
-                Assert.Equal(Palette.ColorOf(Palette.Accent), Palette.ColorOf(bezel.Stroke!));
-                Assert.Equal(Palette.ColorOf(Palette.Accent), Palette.ColorOf(((Avalonia.Controls.Shapes.Path)needle.Children[0]).Fill!));
+                string Hex(Avalonia.Media.IBrush brush) { var c = Palette.ColorOf(brush); return $"#{c.R:x2}{c.G:x2}{c.B:x2}"; }
+                Assert.Contains($"fill=\"{Hex(mark.Background!)}\"", icon);
+                Assert.Equal(["#ff613b", "#ff613b", "#fff3db", "#fff3db"], canvas.Children.Select(part => Hex(((Avalonia.Controls.Shapes.Path)part).Fill!)));
+                Assert.All(canvas.Children, part => Assert.Contains($"fill=\"{Hex(((Avalonia.Controls.Shapes.Path)part).Fill!)}\"", icon));
             }
         }
         finally { Palette.Apply(true, null); }
     }
+
     // Draws the window with sample data and saves the picture next to the test results.
     [AvaloniaFact]
     public void Draws_the_chat_and_the_finished_work()

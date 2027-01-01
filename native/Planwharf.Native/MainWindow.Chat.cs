@@ -106,7 +106,7 @@ public sealed partial class MainWindow
         var sig = string.Join("|", rows.Select(row => row.project.Id + row.project.Name + row.project.SavingMode + row.project.StatusKind + row.sub + row.news)) + projectId;
         if (sig == listSig) return;
         listSig = sig;
-        // The logo's needle turns while anything is being worked on.
+        // The logo's lantern blinks while anything is being worked on.
         SpinBrand(rows.Any(row => row.working));
         projectList.ItemsSource = rows.Select(row =>
         {

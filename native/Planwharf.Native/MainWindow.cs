@@ -278,31 +278,30 @@ public sealed partial class MainWindow : Window
 
     void ShowNow() => now.Text = DateTime.Now.ToString("ddd, MMM d  HH:mm", Strings.Culture);
 
-    // The logo's needle, turning while anything is being worked on.
-    Canvas? needle;
-    System.Threading.CancellationTokenSource? needleTurning;
+    // The logo's lantern, which blinks while anything is being worked on.
+    Avalonia.Controls.Shapes.Path? lantern;
+    System.Threading.CancellationTokenSource? lanternBlinking;
     void SpinBrand(bool on)
     {
-        if (needle == null || on == (needleTurning != null)) return;
-        if (!on) { needleTurning!.Cancel(); needleTurning = null; ((RotateTransform)needle.RenderTransform!).Angle = 40; return; }
-        needleTurning = new System.Threading.CancellationTokenSource();
-        var turn = new Avalonia.Animation.Animation { Duration = TimeSpan.FromSeconds(2.4), IterationCount = Avalonia.Animation.IterationCount.Infinite, Children = {
-            new Avalonia.Animation.KeyFrame { Cue = new Avalonia.Animation.Cue(0), Setters = { new Avalonia.Styling.Setter(RotateTransform.AngleProperty, 40d) } },
-            new Avalonia.Animation.KeyFrame { Cue = new Avalonia.Animation.Cue(1), Setters = { new Avalonia.Styling.Setter(RotateTransform.AngleProperty, 400d) } } } };
-        _ = turn.RunAsync(needle, needleTurning.Token);
+        if (lantern == null || on == (lanternBlinking != null)) return;
+        if (!on) { lanternBlinking!.Cancel(); lanternBlinking = null; lantern.Opacity = 1; return; }
+        lanternBlinking = new System.Threading.CancellationTokenSource();
+        static Avalonia.Animation.KeyFrame At(double cue, double opacity) => new() { Cue = new Avalonia.Animation.Cue(cue), Setters = { new Avalonia.Styling.Setter(OpacityProperty, opacity) } };
+        var blink = new Avalonia.Animation.Animation { Duration = TimeSpan.FromSeconds(1.8), IterationCount = Avalonia.Animation.IterationCount.Infinite, Children = { At(0, 1d), At(0.5, 0.15d), At(1, 1d) } };
+        _ = blink.RunAsync(lantern, lanternBlinking.Token);
     }
 
-    // The compass follows the selected main colour.
+    // The lighthouse of icon.svg, always in its own colours (owner, 1 January 2027).
     Control BrandMark()
     {
-        var canvas = new Canvas { Width = 64, Height = 64 };
-        var green = Palette.Accent;
-        canvas.Children.Add(new Avalonia.Controls.Shapes.Path { Data = Geometry.Parse("M11.5,32 A20.5,20.5 0 1 0 52.5,32 A20.5,20.5 0 1 0 11.5,32 Z M32 12v5.5M32 46.5V52M12 32h5.5M46.5 32H52"), Stroke = green, StrokeThickness = 4.2, StrokeLineCap = PenLineCap.Round });
-        needle = new Canvas { Width = 64, Height = 64, RenderTransform = new RotateTransform(40), RenderTransformOrigin = new RelativePoint(0.5, 0.5, RelativeUnit.Relative) };
-        needle.Children.Add(new Avalonia.Controls.Shapes.Path { Data = Geometry.Parse("M32 16 36 32H28Z"), Fill = green });
-        needle.Children.Add(new Avalonia.Controls.Shapes.Path { Data = Geometry.Parse("M32 48 36 32H28Z"), Fill = Brush.Parse("#eef3ef") });
-        canvas.Children.Add(needle);
-        return new Border { Width = 30, Height = 30, CornerRadius = new CornerRadius(9), Background = Brush.Parse("#101312"), Child = new Viewbox { Child = canvas } };
+        static Avalonia.Controls.Shapes.Path Part(string data, string colour) => new() { Data = Geometry.Parse(data), Fill = Brush.Parse(colour) };
+        lantern = Part("M416 416H496V496H416Z", "#fff3db");
+        var canvas = new Canvas { Width = 1024, Height = 1024, Children = {
+            Part("M222 712A352 352 0 0 1 512 160A352 352 0 0 1 791 297L552 384 456 304 352 392 312 672Q258 687 222 712Z", "#ff613b"),
+            Part("M560 456 863 480A352 352 0 0 1 840 640Q728 727 600 704Z", "#ff613b"),
+            Part("M400 544H512L544 744Q672 783 794 723A352 352 0 0 1 512 864A352 352 0 0 1 260 758Q304 727 368 720Z", "#fff3db"),
+            lantern } };
+        return new Border { Width = 30, Height = 30, CornerRadius = new CornerRadius(7), Background = Brush.Parse("#121e32"), Child = new Viewbox { Child = canvas } };
     }
 
     public void Connect(PlanwharfApi connected)

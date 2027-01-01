@@ -272,6 +272,7 @@ The crews so far use models from Anthropic, OpenAI, Google and xAI.
 - "Local" and "Ollama" were two companies for the same thing; now there is one, "Local", served by Ollama, and Magnitude is gone (#464)
 - Usage ranks the companies and the models by how much they worked in all projects, and shows how much the models on this computer did and how often each model was replaced (#464)
 - A test that failed halfway and passed at the end stopped finished work, because the run that passed was too far back in a Grok worker's log; the whole log counts now, and so does Planwharf's own run of the same project (#466)
+- A new icon, a lighthouse, in the applications menu and in the window; its lantern blinks while the crew works (#NEW)
 
 ## Details of earlier jobs
 
