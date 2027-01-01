@@ -772,6 +772,31 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
         return Git(folder, "switch", branch).Ok ? here : "";
     }
 
+    /// <summary>
+    /// Moves the branch of the work to what the main branch on GitHub holds now, when the work has saved nothing on it yet:
+    /// a crew that had waited for a merge was started again on the code from before it, and stopped again (owner,
+    /// 1 January 2027). Returns the new commit, or "" when nothing moved. It only goes forward and never touches unsaved files.
+    /// </summary>
+    public string CatchUp(string folder)
+    {
+        if (!IsGit(folder)) return "";
+        var (here, original) = (CurrentBranch(folder), Read(folder));
+        if (here.Length == 0 || here != Parse(original).Branch || RemoteDefault(folder) is not { } main || here == main.Split('/', 2)[^1]
+            || DirtyLines(folder).Any(line => !IsNoise(line)) || !Git(folder, 30000, "fetch", "origin").Ok) return "";
+        var moved = Forward(folder, main);
+        if (moved.Length > 0) File.WriteAllText(PlanPath(folder), ReplaceSection(original, "Base", $"{main} {ShortSha(moved)}"));
+        return moved;
+    }
+
+    // Only forward: with a commit of its own, or unsaved changes in the way, git leaves the branch as it is.
+    string Forward(string folder, string main)
+    {
+        var before = Git(folder, "rev-parse", "HEAD").Stdout.Trim();
+        if (HasOwnCommits(folder, main) || !Git(folder, 30000, "merge", "--ff-only", main).Ok) return "";
+        var after = Git(folder, "rev-parse", "HEAD").Stdout.Trim();
+        return after == before ? "" : after;
+    }
+
     public PlanPrepareResult Prepare(string folder, PlanPrepareOptions options)
     {
         if (!IsGit(folder))
@@ -839,6 +864,9 @@ public sealed class PlanFile(IPlanGit? git = null, Func<DateTimeOffset>? clock =
         if (!switchedResult.Ok) return switchedResult;
         if (existed && startPoint is not null)
         {
+            // The same goal started again has the same branch: with nothing saved on it, it begins from main as it is now.
+            // A branch that the goal names is the owner's choice and stays where it is.
+            if (named is null) Forward(folder, startPoint);
             var since = Git(folder, "merge-base", "HEAD", startPoint);
             if (!since.Ok || since.Stdout.Trim().Length == 0) return new(false, Reason: $"Branch {name} has no history in common with {startPoint}. Delete the branch and press Let the crew do it again.");
             baseSha = since.Stdout.Trim();
