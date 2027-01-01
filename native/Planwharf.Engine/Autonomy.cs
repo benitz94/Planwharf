@@ -308,6 +308,9 @@ public static class Autonomy
             parts.AddRange(CheckOutcomesText(derivedOutcomes));
         }
 
+        if (Truthy(options, "settled"))
+            parts.Add("Every step finished, one of them checked the work, and the tests passed. This is a short decision, not another review: answer from the results above. " +
+                "Open a file only to settle one precise doubt that a result leaves; do not read the project again and do not run commands.");
         parts.Add("A worker that did part of the goal is not the end of it: if the goal is not met, put all the remaining work in next, so the crew continues.");
         parts.Add("Criteria the crew cannot meet here (a test the owner runs, a CI run on another system, a tool missing on this computer) do not send finished work back: if everything else is met, set done to true and list them in summary as checks for the owner.");
         parts.Add(LeadInstructions());

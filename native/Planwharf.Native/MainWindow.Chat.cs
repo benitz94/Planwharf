@@ -82,7 +82,7 @@ public sealed partial class MainWindow
     (string Who, DateTimeOffset? Since)? WorkingNow(string id)
     {
         if (RowOf(id) is { } row && ChatViews.Working(row, ModelLabel) is { } crew) return crew;
-        if (GettingReadyView.Read(RowOf(id)) is { } ready) return (ready.Lead, ready.Since);
+        if (GettingReadyView.Read(RowOf(id)) is { } ready) return (ready.Who, ready.Since);
         if (pendingByProject.TryGetValue(id, out var waiting))
         {
             var lead = TeamViews.Team(snapshot!).LeadId is { } leadId ? ModelLabel(leadId) : "";
@@ -370,7 +370,8 @@ public sealed partial class MainWindow
             thread.Children.Add(StartCard(view, row, goalReady));
         }
         // Finished work is history: it takes its place in the conversation instead of staying at the bottom.
-        var finished = view.Work is { Status: "COMPLETE" } done ? done : null;
+        // While it is still being checked, the card with the lighthouse stands at the bottom in its place.
+        var finished = view.Work is { Status: "COMPLETE" } done && ready is not { Checking: true } ? done : null;
         var finishedAt = finished != null && DateTimeOffset.TryParse(finished.CompletedAt, out var at) ? at : DateTimeOffset.MaxValue;
         var placed = false;
         foreach (var item in items)
@@ -403,7 +404,8 @@ public sealed partial class MainWindow
             thread.Children.Add(Hint("alert", new StackPanel { Spacing = 8, Children = {
                 new TextBlock { Text = Strings.T("No goal suggested yet. Keep talking with the lead, or give the crew exactly what you wrote."), FontSize = 14, Foreground = Palette.Muted, TextWrapping = TextWrapping.Wrap }, use } }));
         }
-        if (ready != null) thread.Children.Add(GettingReadyCard(view.Id, ready, finished == null ? view.Work?.GoalSplit : null));
+        if (ready != null) thread.Children.Add(ready.Checking ? GettingReadyCard(view.Id, ready, view.Work?.GoalSplit, view.Work, team)
+            : GettingReadyCard(view.Id, ready, finished == null ? view.Work?.GoalSplit : null));
         else if (view.Work != null && finished == null) thread.Children.Add(WorkCard(view.Id, view.Work, team, card, view.SavingMode));
         // Job 75a: missing or unknown project tools, under the work they hold (or alone when nothing started).
         if (view.Prerequisites is { } tools) thread.Children.Add(PrerequisitesCard(view.Id, tools));

@@ -355,13 +355,15 @@ public sealed partial class Orchestrator
             evaluated.Add((JsonNode)JsonValue.Create(evalMegaId));
             settings["evaluated"] = evaluated;
             Persist();
-            var results = AutonomyResultsFor(snapshotData, evalMegaId);
+            using var checking = new ReadyEnds(this, projectId);
+            var results = AutonomyLastResults(AutonomyResultsFor(snapshotData, evalMegaId));
             var folder = ProjectWorkspace.LinkedWorkspace(item.Folder);
             JsonObject? checks = null;
             if (folder is not null)
             {
                 if (_options.RunChecks is not null || ProjectChecks.HasTests(folder)) Note(projectId, RunsTestsNow);
-                try { checks = await AutonomyRunChecksAsync(folder, cancellationToken).ConfigureAwait(false); } catch { checks = null; }
+                ReadyStep(projectId, "tests");
+                try { checks = await AutonomyRunChecksAsync(folder, cancellationToken, projectId).ConfigureAwait(false); } catch { checks = null; }
                 if (checks is not null) NoteOwnRun(projectId, evalMegaId, checks);
             }
             var megaOutcomes = AutonomyMegaCheckOutcomes(projectId, evalMegaId);
@@ -372,6 +374,9 @@ public sealed partial class Orchestrator
                 AutonomyStop(projectId, settings, "GOAL_REACHED");
                 return;
             }
+            var (reason, settled) = WhyTheLeadJudges(results, checks, derivedOutcomes);
+            Note(projectId, "The lead judges the result: " + reason);
+            ReadyStep(projectId, "judge");
             var promptOptions = new JsonObject
             {
                 ["name"] = item.Name,
@@ -380,6 +385,7 @@ public sealed partial class Orchestrator
                 ["results"] = results,
                 ["checks"] = checks
             };
+            if (settled) promptOptions["settled"] = true;
             if (derivedOutcomes is not null) promptOptions["checkOutcomes"] = derivedOutcomes.DeepClone();
             await AutonomyAskLeadAsync(projectId, itemJson, settings, Autonomy.EvaluationPrompt(promptOptions),
                 evalMegaId, cancellationToken, derivedOutcomes).ConfigureAwait(false);
@@ -1214,6 +1220,30 @@ public sealed partial class Orchestrator
         new((snapshotData["execution"]?["results"] as JsonArray ?? []).OfType<JsonObject>()
             .Where(r => Text(r["megaTaskId"]) == megaTaskId).Select(r => (JsonNode?)r.DeepClone()).ToArray());
 
+    // Only the last result of each step counts: one that was blocked, corrected and then finished still had the lead judge
+    // work that was in order, for five minutes (owner, 1 January 2027).
+    static JsonArray AutonomyLastResults(JsonArray results)
+    {
+        var rows = results.OfType<JsonObject>().ToList();
+        return new JsonArray([.. rows.Where((row, index) => Text(row["subTaskId"]) is not { Length: > 0 } step
+            || !rows.Skip(index + 1).Any(later => Text(later["subTaskId"]) == step)).Select(row => (JsonNode)row.DeepClone())]);
+    }
+
+    // Settled: every step finished, and the tests that Planwharf ran passed. What is left is a decision, not another review.
+    static (string Why, bool Settled) WhyTheLeadJudges(JsonArray results, JsonObject? checks, JsonObject? outcomes)
+    {
+        var rows = results.OfType<JsonObject>().ToList();
+        if (rows.Any(row => Text(row["status"]) != "COMPLETE")) return ("a step did not finish.", false);
+        if (checks is null) return ("this project has no tests that can run here.", false);
+        if (Truthy(checks["timedOut"]) || AutonomyNum(checks["exitCode"]) != 0) return ("a test did not pass.", false);
+        if (CheckOutcomes.HasUnmetRequiredChecks(outcomes)) return ("a check is not confirmed.", false);
+        if (checks["notRun"] is JsonArray { Count: > 0 }) return ("some tests cannot run on this computer.", false);
+        if (rows.Any(row => row["blockers"] is JsonArray { Count: > 0 })) return ("a step finished and left something open.", false);
+        // Nobody but its author looked at it: the lead is the second pair of eyes, with no short cut.
+        if (rows.Count < 2) return ("one step alone did the work.", false);
+        return ("the tests passed, but a worker only says that it ran some other check.", true);
+    }
+
     static JsonObject AutonomyItemJson(NotebookProject item) => new()
     {
         ["project"] = new JsonObject { ["id"] = item.Id, ["name"] = item.Name, ["folder"] = item.Folder },
@@ -1503,7 +1533,7 @@ public sealed partial class Orchestrator
     }
 
     // Run checks in the project folder using the injected delegate when supplied, or ProjectChecks.RunChecks.
-    public async Task<JsonObject?> AutonomyRunChecksAsync(string folder, CancellationToken cancellationToken = default)
+    public async Task<JsonObject?> AutonomyRunChecksAsync(string folder, CancellationToken cancellationToken = default, string? projectId = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(folder)) return null;
@@ -1518,7 +1548,10 @@ public sealed partial class Orchestrator
             return copy;
         }
 
-        var result = await ProjectChecks.RunChecks(folder).ConfigureAwait(false);
+        var result = await ProjectChecks.RunChecks(folder, new ProjectChecks.CheckOptions
+        {
+            Heard = projectId is null ? null : (label, suite) => ReadySuite(projectId, label, suite)
+        }).ConfigureAwait(false);
         if (result is null) return null;
         return new JsonObject
         {

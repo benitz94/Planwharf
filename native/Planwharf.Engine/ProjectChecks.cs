@@ -259,6 +259,10 @@ public static class ProjectChecks
         public Func<long>? Now { get; init; }
         // Finds dotnet and python. Tests supply it.
         public Func<string, string?>? FindProgram { get; init; }
+        // How many suites run side by side. By default as many as the processor carries: one for each four threads, at most four.
+        public int? AtOnce { get; init; }
+        // Told when a suite begins (no result yet) and when it ends.
+        public Action<string, CheckResult?>? Heard { get; init; }
     }
 
     public sealed class CheckRequest
@@ -283,7 +287,7 @@ public static class ProjectChecks
 
     public static bool HasTests(string? folder) => TestCommand(folder) is not null || ProjectTestSuites.Find(folder).Count > 0;
 
-    // Runs every suite of the project, one after another, and puts the results together: passed when all passed.
+    // Runs every suite of the project and puts the results together: passed when all passed.
     // Null when no tests are found, or when this computer can run none of them.
     public static async Task<CheckResult?> RunChecks(string? folder, CheckOptions? options = null, CheckStarter? starter = null)
     {
@@ -292,27 +296,68 @@ public static class ProjectChecks
         var notRun = new List<string>();
         var unsteady = new List<string>();
         var suites = ProjectTestSuites.Find(folder, options?.FindProgram);
+        var jobs = new List<(ProjectTestSuites.Suite? Suite, CheckSpec Spec, int TimeoutMs, string At, CheckOptions? How)>();
         // Test files that all belong to inner packages run there, with the script and the settings of each package.
         var inner = suites.Where(suite => suite.Dir.Length > 0).Select(suite => Path.GetFullPath(Path.Combine(folder, suite.Dir)) + Path.DirectorySeparatorChar).ToList();
         if (TestCommand(folder) is { } script && (inner.Count == 0 || TestScript(folder) is not null ||
             !TestFiles(folder).All(path => inner.Any(dir => Path.GetFullPath(path).StartsWith(dir, StringComparison.Ordinal)))))
-            runs.Add(await RunOne(script, TimeoutMs, folder, options, starter).ConfigureAwait(false));
+            jobs.Add((null, script, TimeoutMs, folder, options));
         foreach (var suite in suites)
         {
-            var at = suite.Dir.Length == 0 ? folder : Path.GetFullPath(Path.Combine(folder, suite.Dir));
             var env = new Dictionary<string, string>(suite.Env);
             foreach (var pair in options?.Env ?? new Dictionary<string, string>()) env[pair.Key] = pair.Value;
-            var how = new CheckOptions { Env = env, TimeoutMs = options?.TimeoutMs, Now = options?.Now };
-            var result = await RunOne(suite.Spec, suite.TimeoutMs, at, how, starter).ConfigureAwait(false);
-            // Among thousands of tests one can fail by chance on a busy computer, and that would send finished work back.
-            // A suite that ran and failed runs once more; it is said when only the second run passed.
-            if (result is { TimedOut: false, ExitCode: > 0 } && suite.NotReady(result) is null)
+            jobs.Add((suite, suite.Spec, suite.TimeoutMs, suite.Dir.Length == 0 ? folder : Path.GetFullPath(Path.Combine(folder, suite.Dir)),
+                new CheckOptions { Env = env, TimeoutMs = options?.TimeoutMs, Now = options?.Now }));
+        }
+
+        // The suites run side by side: one after another, those of Planwharf took more than four minutes (owner, 1 January 2027).
+        var atOnce = Math.Min(jobs.Count, options?.AtOnce ?? Math.Clamp(Environment.ProcessorCount / 4, 1, 4));
+        using var places = new SemaphoreSlim(Math.Max(1, atOnce));
+        async Task<CheckResult> Place(CheckSpec spec, int timeoutMs, string at, CheckOptions? how, bool tell = true)
+        {
+            await places.WaitAsync().ConfigureAwait(false);
+            try
             {
-                var again = await RunOne(suite.Spec, suite.TimeoutMs, at, how, starter).ConfigureAwait(false);
-                if (again is { TimedOut: false, ExitCode: 0 }) unsteady.Add($"{result.Label} failed the first time and passed the second. The first run ended with:\n{Tail(result.Output, 1_000)}");
+                if (tell) options?.Heard?.Invoke(spec.Label, null);
+                var result = await RunOne(spec, timeoutMs, at, how, starter).ConfigureAwait(false);
+                if (tell) options?.Heard?.Invoke(spec.Label, result);
+                return result;
+            }
+            finally { places.Release(); }
+        }
+        // Two builds at the same time would write the same files: the C# projects are built one by one, and only then tested.
+        var builds = jobs.Where(job => job.Suite?.Build is not null).ToList();
+        async Task<HashSet<string>> BuildAll()
+        {
+            var built = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var job in builds)
+                if (await Place(job.Suite!.Build!, job.TimeoutMs, job.At, job.How, tell: false).ConfigureAwait(false) is { TimedOut: false, ExitCode: 0 }) built.Add(job.Spec.Label);
+            return built;
+        }
+        var building = atOnce > 1 && builds.Count > 1 ? BuildAll() : null;
+        var first = await Task.WhenAll(jobs.Select(async job =>
+        {
+            if (building is null || job.Suite?.Build is null) return await Place(job.Spec, job.TimeoutMs, job.At, job.How).ConfigureAwait(false);
+            // One that does not build runs alone below, and says why.
+            return (await building.ConfigureAwait(false)).Contains(job.Spec.Label)
+                ? await Place(job.Spec with { Args = [.. job.Spec.Args, "--no-build"] }, job.TimeoutMs, job.At, job.How).ConfigureAwait(false) : null;
+        })).ConfigureAwait(false);
+
+        for (var index = 0; index < jobs.Count; index++)
+        {
+            var (suite, spec, timeoutMs, at, how) = jobs[index];
+            var result = first[index] ?? await Place(spec, timeoutMs, at, how).ConfigureAwait(false);
+            // Among thousands of tests one can fail by chance on a busy computer, and that would send finished work back.
+            // A suite that ran and failed runs once more, alone; it is said when only the second run passed.
+            // One that had company may also have been too slow because of it.
+            var company = atOnce > 1 && first[index] is not null;
+            if (result.ExitCode != 0 && suite?.NotReady(result) is null && (result.TimedOut ? company : result.ExitCode > 0 && (suite is not null || company)))
+            {
+                var again = await Place(spec, timeoutMs, at, how).ConfigureAwait(false);
+                if (again is { TimedOut: false, ExitCode: 0 }) unsteady.Add($"{result.Label} {(result.TimedOut ? "took too long" : "failed")} the first time and passed the second. The first run ended with:\n{Tail(result.Output, ResultTail / 3)}");
                 result = again with { Seconds = Math.Round(result.Seconds + again.Seconds, 1) };
             }
-            if (suite.NotReady(result) is { } reason) notRun.Add($"{result.Label} ({reason})");
+            if (suite?.NotReady(result) is { } reason) notRun.Add($"{result.Label} ({reason})");
             else runs.Add(result);
         }
         if (runs.Count == 0) return null;

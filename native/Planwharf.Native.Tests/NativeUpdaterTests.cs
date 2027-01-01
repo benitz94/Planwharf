@@ -333,6 +333,34 @@ public class NativeUpdaterTests
         Assert.Empty(Directory.GetDirectories(home.Parent, NativeUpdater.StagePrefix + "*"));
     }
 
+    // Owner, 2 January 2027: "403 (rate limit exceeded)" and no way to update.
+    [Fact]
+    public async Task A_refusal_for_too_many_questions_is_asked_again_signed_in_or_says_when()
+    {
+        var tag = "v1.2.4";
+        var name = $"Planwharf-native-{NativeUpdater.Rid}-{tag}.zip";
+        var page = $"https://github.com/{NativeUpdater.Repo}/releases/";
+        var release = new JsonObject
+        {
+            ["tag_name"] = tag, ["html_url"] = page + "tag/" + tag,
+            ["assets"] = new JsonArray(new JsonObject { ["name"] = name, ["browser_download_url"] = $"{page}download/{tag}/{name}", ["digest"] = "sha256:" + new string('0', 64) })
+        };
+        var until = DateTimeOffset.UtcNow.AddMinutes(30);
+        var client = new HttpClient(new MockHttpHandler(_ =>
+        {
+            var refused = new HttpResponseMessage(HttpStatusCode.Forbidden);
+            refused.Headers.Add("x-ratelimit-reset", until.ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture));
+            return refused;
+        }));
+
+        NativeUpdater.AskSignedIn.Value = _ => Task.FromResult<JsonNode?>(release);
+        Assert.Equal(tag, (await NativeUpdater.CheckAsync(client))!.Tag);
+
+        NativeUpdater.AskSignedIn.Value = _ => Task.FromResult<JsonNode?>(null);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => NativeUpdater.CheckAsync(client));
+        Assert.EndsWith($"Try again after {until.ToLocalTime().AddMinutes(1):HH:mm}.", error.Message);
+    }
+
     [Fact]
     public async Task RunAsync_reports_missing_asset_when_release_has_no_asset_for_this_rid()
     {

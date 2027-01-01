@@ -91,8 +91,35 @@ public static class NativeUpdater
         request.Headers.TryAddWithoutValidation("Accept", "application/vnd.github+json");
         request.Headers.TryAddWithoutValidation("User-Agent", "Planwharf");
         using var response = await http.SendAsync(request, cancel);
+        // GitHub answers 60 questions an hour to a connection without a sign-in, and the workers use them too. The owner
+        // could not update (2 January 2027): GitHub's own program, which is signed in, has room for thousands.
+        if (response.StatusCode is System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.TooManyRequests)
+        {
+            if (await AskSignedIn.Value(cancel) is { } answer) return Pick(answer, Rid);
+            var again = response.Headers.TryGetValues("x-ratelimit-reset", out var values) && long.TryParse(values.FirstOrDefault(), out var seconds) && seconds is > 0 and < 9_999_999_999
+                ? DateTimeOffset.FromUnixTimeSeconds(seconds).ToLocalTime().AddMinutes(1).ToString("HH:mm", CultureInfo.InvariantCulture) : null;
+            throw new InvalidOperationException(again is null ? Strings.T("GitHub gets too many questions from this connection. Try again in an hour.")
+                : Strings.Format("GitHub gets too many questions from this connection. Try again after {0}.", again));
+        }
         response.EnsureSuccessStatusCode();
         return Pick(JsonNode.Parse(await response.Content.ReadAsStringAsync(cancel)), Rid);
+    }
+
+    // The same question through "gh". Null when it is missing, not signed in or too slow. Tests replace it.
+    internal static readonly AsyncLocalOr<Func<CancellationToken, Task<JsonNode?>>> AskSignedIn = new(async cancel =>
+    {
+        try
+        {
+            var run = await PrPanel.SpawnRun(Path.GetTempPath(), "gh", ["api", $"repos/{Repo}/releases/latest"]).WaitAsync(TimeSpan.FromSeconds(20), cancel);
+            return run.Status == 0 ? JsonNode.Parse(run.Stdout) : null;
+        }
+        catch (Exception ex) when (ex is TimeoutException or System.Text.Json.JsonException) { return null; }
+    });
+
+    internal sealed class AsyncLocalOr<T>(T usual) where T : class
+    {
+        readonly AsyncLocal<T?> set = new();
+        public T Value { get => set.Value ?? usual; set => set.Value = value; }
     }
 
     // Downloads the zip and checks it. A file that does not match the published digest is deleted and never used.

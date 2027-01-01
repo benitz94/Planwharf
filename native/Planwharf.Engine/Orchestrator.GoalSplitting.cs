@@ -940,7 +940,10 @@ public sealed partial class Orchestrator
             mega["ownRunTried"] = true;
             JsonObject? checks;
             Note(projectId, RunsTestsNow);
-            try { checks = await AutonomyRunChecksAsync(Text(GoalSplitRecord(projectId)!["folder"]), cancellationToken).ConfigureAwait(false); }
+            using var checking = new ReadyEnds(this, projectId);
+            ReadyOver(projectId);
+            ReadyStep(projectId, "tests");
+            try { checks = await AutonomyRunChecksAsync(Text(GoalSplitRecord(projectId)!["folder"]), cancellationToken, projectId).ConfigureAwait(false); }
             catch (OperationCanceledException) { mega.Remove("ownRunTried"); throw; }
             catch (Exception error) { Diary.Log("the project's own tests: " + error); checks = null; }
             if (checks is not null) NoteOwnRun(projectId, megaId, checks);

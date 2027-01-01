@@ -2,11 +2,34 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sys
+import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+
+
+def remembered(path, seconds):
+    """GitHub's answer, kept for all the sessions of this computer: a crew starts many in an hour, and together they
+    used up the 60 anonymous requests that Planwharf needs for its own updates (owner, 2 January 2027)."""
+    folder = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'planwharf-skill-check'
+    kept = folder / (hashlib.sha256(path.encode()).hexdigest() + '.json')
+    try:
+        if 0 <= time.time() - kept.stat().st_mtime < seconds:
+            return json.loads(kept.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        pass
+    answer = fetch_json(path)
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        partial = kept.with_suffix(f'.{os.getpid()}')
+        partial.write_text(json.dumps(answer), encoding='utf-8')
+        partial.replace(kept)
+    except OSError:
+        pass  # A session that may not write there asks every time.
+    return answer
 
 
 def fetch_json(path):
@@ -25,7 +48,8 @@ def no_answer(error):
 
 
 def tree(repo, revision):
-    result = fetch_json(f'repos/{repo}/git/trees/{revision}?recursive=1')
+    # A revision never changes.
+    result = remembered(f'repos/{repo}/git/trees/{revision}?recursive=1', 30 * 86400)
     if result.get('truncated'):
         raise ValueError('GitHub returned an incomplete tree')
     return {item['path']: item['sha'] for item in result['tree']
@@ -62,7 +86,7 @@ def check(root, offline=False):
             if offline:
                 print(f'VALIDATED: {repo}: {len(installed)} installed skills; upstream NOT CHECKED')
                 continue
-            latest = fetch_json(f'repos/{repo}/commits?per_page=1')[0]['sha']
+            latest = remembered(f'repos/{repo}/commits?per_page=1', 12 * 3600)[0]['sha']
             baseline = tree(repo, revision)
             current = baseline if latest == revision else tree(repo, latest)
             updated, local_changes = [], []
