@@ -18,7 +18,7 @@ public sealed partial class MainWindow
     GoalSidebarView? displayedGoalSidebar;
     string? goalSidebarLanguage;
     IBrush? goalSidebarTextBrush;
-    bool goalSidebarTeamRead;
+    bool goalSidebarTeamRead, goalSidebarReady;
     Button? goalSidebarStart;
     const int LongGoal = 140;
 
@@ -30,10 +30,16 @@ public sealed partial class MainWindow
         if (view != null)
             view = view with { Team = view.Team.Where(GoalSidebarShowsMember).ToArray() };
 
+        // The models of the first proposal are not the crew yet, and the steps of the work before are not this one's.
+        var ready = selectedProjectId != null && GettingReadyView.Read(RowOf(selectedProjectId)) != null;
+        if (view != null && ready)
+            view = view with { WorkState = GoalWorkState.Proposed, Team = [.. view.Team.Where(member => member.IsLead).Select(member => member with { Roles = [GoalMemberRole.Lead] })],
+                Progress = [.. view.Progress.Select(stage => stage.Kind == GoalProgressStageKind.Goal ? stage : stage with { State = GoalProgressStageState.Pending })] };
+
         goalSidebar.IsVisible = view != null && sideMode == null;
         overviewButton.IsVisible = view != null;
         var previous = displayedGoalSidebar;
-        if (goalSidebarLanguage == Strings.CurrentLanguage && goalSidebarTeamRead == teamRead
+        if (goalSidebarLanguage == Strings.CurrentLanguage && goalSidebarTeamRead == teamRead && goalSidebarReady == ready
             && ReferenceEquals(goalSidebarTextBrush, Palette.Text) && SameGoalSidebar(previous, view))
         {
             RenderGoalSidebarStart(project);
@@ -44,6 +50,7 @@ public sealed partial class MainWindow
         goalSidebarLanguage = Strings.CurrentLanguage;
         goalSidebarTextBrush = Palette.Text;
         goalSidebarTeamRead = teamRead;
+        goalSidebarReady = ready;
         goalSidebarContent.Children.Clear();
         goalSidebarStart = null;
         if (view?.ProjectId != previous?.ProjectId) goalSidebarScroll.Offset = default;
@@ -71,15 +78,17 @@ public sealed partial class MainWindow
             goalSidebarContent.Children.Add(GoalSidebarCondition(view.Conditions[index], index));
 
         goalSidebarContent.Children.Add(GoalSidebarHeading("GoalSidebarTeamHeading", Strings.T("Goal sidebar: Team"), section: true));
-        if (view.Team.Count == 0)
+        if (view.Team.Count == 0 && !ready)
             goalSidebarContent.Children.Add(GoalSidebarText(teamRead ? Strings.T("No team assigned")
                 : Strings.T("Reading this project\u0027s team\u2026"), Palette.Muted));
         for (var index = 0; index < view.Team.Count; index++)
             goalSidebarContent.Children.Add(GoalSidebarMember(view.Team[index], index));
+        if (ready) goalSidebarContent.Children.Add(GoalSidebarText(Strings.T("The lead is choosing who builds and who verifies."), Palette.Muted));
 
         goalSidebarContent.Children.Add(GoalSidebarHeading("GoalSidebarProgressHeading", Strings.T("Goal sidebar: Progress"), section: true));
         var workStatus = view.WorkState switch
         {
+            GoalWorkState.Proposed when ready => Strings.T("Getting the crew ready"),
             GoalWorkState.Proposed => Strings.T("Waiting for approval"),
             GoalWorkState.Stopped => Strings.T("Goal sidebar: Work stopped"),
             GoalWorkState.Cancelled => Strings.T("Work cancelled"),

@@ -112,6 +112,7 @@ public sealed partial class EngineComparisonTests
         cNorm["aiUsage"]!["orchestrator"] = new JsonArray();
         cNorm["aiUsage"]!["recent"] = new JsonArray(cRecent.Where(entry => entry?["role"]?.GetValue<string>() != "orchestrator").Select(entry => entry?.DeepClone()).ToArray());
         cNorm.Remove("leadBackupsAtLimit");
+        foreach (var project in cNorm["projects"]!.AsArray()) project!.AsObject().Remove("gettingReady");
         cNorm["aiUsage"]!.AsObject().Remove("ranking");
         AssertJsonEquivalent(nNorm, cNorm, "POST /api/orchestrator/approve", "$");
         Assert.Equal("watching", cJson["projects"]![0]!["status"]!.GetValue<string>());

@@ -78,6 +78,11 @@ public sealed class OrchestratorAutonomyTests
             Assert.Equal("discretion", Text(options["timing"]));
             Assert.StartsWith("Autonomous mode", Text(options["grillContext"]));
             Assert.Equal(0, prepared);
+            // The window already shows that the crew is being prepared, until the owner stops it.
+            var ready = (await root.SnapshotAsync()).Projects.Single().GettingReady;
+            Assert.Equal("goal", Text(Assert.Single((JsonArray)ready!["steps"]!)!["step"]));
+            await root.SetAutonomyAsync("a", false);
+            Assert.Null((await root.SnapshotAsync()).Projects.Single().GettingReady);
         }
         finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
     }

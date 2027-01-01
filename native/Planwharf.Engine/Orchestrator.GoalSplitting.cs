@@ -1150,6 +1150,7 @@ public sealed partial class Orchestrator
             {
                 if (autonomous)
                 {
+                    using var ready = new ReadyEnds(this, projectId);
                     if ((settings!["approved"] as JsonArray)?.Count >= Autonomy.LIMITS.MaxMegaTasks
                         && !(settings["approved"] as JsonArray)!.Any(id => Text(id) == target))
                     { Fail("MEGATASK_LIMIT", "The split chain reached the MegaTask limit.", "MEGATASK_LIMIT"); return false; }
@@ -1157,12 +1158,14 @@ public sealed partial class Orchestrator
                     if (fresh.Item is null || fresh.Job?.Id != Text(record["partTaskId"])
                         || GoalSplitting.GoalId(GoalSizeGoal(fresh.Item)) != Text(record["goalId"])) return false;
                     var itemJson = AutonomyItemJson(fresh.Item);
+                    ReadyStep(projectId, "crew");
                     if (!await AutonomyPlanByLeadAsync(projectId, itemJson, target, cancellationToken).ConfigureAwait(false))
                         await AutonomyAssignByLeadAsync(projectId, itemJson, target, cancellationToken).ConfigureAwait(false);
                     cancellationToken.ThrowIfCancellationRequested();
                     if (Truthy(record["chainPaused"]) || !ReferenceEquals(settings, Store["autonomy"]?[projectId])
                         || !Truthy(settings["enabled"])
                         || (Truthy(settings["stopReason"]) && Text(settings["stopReason"]) != "GOAL_PART_BUILT")) return false;
+                    ReadyStep(projectId, "start");
                     // Job 75a: the next part waits for the project's tools like any other approval.
                     if (!(await CheckProjectPrerequisitesAsync(projectId, fresh.Item.Folder, cancellationToken, reuseRecent: true).ConfigureAwait(false)).Ready)
                         return false;

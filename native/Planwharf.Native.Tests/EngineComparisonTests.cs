@@ -433,6 +433,8 @@ public sealed partial class EngineComparisonTests : IAsyncLifetime
         if (node is JsonObject obj)
         {
             obj.Remove("checkOutcomes");
+            // The steps between Let the crew do it and the start of the crew (1 January 2027).
+            obj.Remove("gettingReady");
             // Models that could lead but are at their quota limit: Team names them (native only).
             obj.Remove("leadBackupsAtLimit");
             // Only the C# engine ranks the models (31 December 2026).
