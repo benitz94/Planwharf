@@ -5,12 +5,14 @@ namespace Planwharf.Engine;
 
 // From "Let the crew do it" until the crew starts. The first proposal names models that the lead nearly always replaces a
 // moment later, so the window shows these steps instead (owner, 1 January 2027: "they almost never match").
+// The same after the last worker, while Planwharf runs the tests and the lead judges the work: "you cannot tell what happens".
 // Kept in memory only: after a restart nothing is being prepared.
 public sealed partial class Orchestrator
 {
     sealed class GettingReady
     {
         public readonly List<(string Step, DateTimeOffset At, int? Seconds, int Parts)> Steps = [];
+        public readonly List<(string Name, DateTimeOffset At, int? Seconds, bool Passed)> Suites = [];
         public string Lead = "";
 
         public void End(int parts = 0)
@@ -22,7 +24,7 @@ public sealed partial class Orchestrator
 
     readonly ConcurrentDictionary<string, GettingReady> _gettingReady = new(StringComparer.Ordinal);
 
-    // "goal", "size", "crew" or "start". The step before it has ended.
+    // "goal", "size", "crew" or "start"; "tests" or "judge" once the crew has finished. The step before it has ended.
     void ReadyStep(string projectId, string step, int partsBefore = 0)
     {
         var ready = _gettingReady.GetOrAdd(projectId, _ => new());
@@ -32,6 +34,24 @@ public sealed partial class Orchestrator
             ready.End(partsBefore);
             ready.Lead = Text(lead?["label"]) is { Length: > 0 } label ? label : Text(lead?["id"]);
             ready.Steps.Add((step, DateTimeOffset.UtcNow, null, 0));
+        }
+    }
+
+    // A suite of the project's tests begins, or ends with its result. Several run side by side.
+    void ReadySuite(string projectId, string label, ProjectChecks.CheckResult? result)
+    {
+        if (!_gettingReady.TryGetValue(projectId, out var ready)) return;
+        var name = label.Split(' ')[^1] is var last && last.EndsWith("proj", StringComparison.Ordinal) ? Path.GetFileNameWithoutExtension(last) : label;
+        lock (ready)
+        {
+            var at = ready.Suites.FindLastIndex(suite => suite.Name == name);
+            if (result is null)
+            {
+                // The second run of a suite that failed takes the place of the first.
+                if (at >= 0) ready.Suites[at] = (name, DateTimeOffset.UtcNow, null, false);
+                else ready.Suites.Add((name, DateTimeOffset.UtcNow, null, false));
+            }
+            else if (at >= 0) ready.Suites[at] = ready.Suites[at] with { Seconds = (int)result.Seconds, Passed = result is { ExitCode: 0, TimedOut: false } };
         }
     }
 
@@ -64,6 +84,10 @@ public sealed partial class Orchestrator
             return new JsonObject
             {
                 ["lead"] = ready.Lead,
+                ["suites"] = new JsonArray([.. ready.Suites.Select(suite => (JsonNode)new JsonObject
+                {
+                    ["name"] = suite.Name, ["at"] = suite.At.ToString("o"), ["seconds"] = suite.Seconds, ["passed"] = suite.Passed
+                })]),
                 ["steps"] = new JsonArray([.. ready.Steps.Select(step => (JsonNode)new JsonObject
                 {
                     ["step"] = step.Step, ["at"] = step.At.ToString("o"), ["seconds"] = step.Seconds, ["parts"] = step.Parts

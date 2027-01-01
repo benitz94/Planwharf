@@ -26,6 +26,36 @@ public class GettingReadyTests
         return state;
     }
 
+    internal static JsonNode Checking()
+    {
+        var state = SampleState.Finished(stopReason: null).AsObject();
+        static JsonObject Suite(string name, int ago, int? seconds, bool passed) =>
+            new() { ["name"] = name, ["at"] = DateTimeOffset.UtcNow.AddSeconds(-ago).ToString("o"), ["seconds"] = seconds, ["passed"] = passed };
+        state["projects"]![0]!["gettingReady"] = new JsonObject { ["lead"] = "Grok 4.7",
+            ["steps"] = new JsonArray(new JsonObject { ["step"] = "tests", ["at"] = DateTimeOffset.UtcNow.AddSeconds(-75).ToString("o"), ["seconds"] = null, ["parts"] = 0 }),
+            ["suites"] = new JsonArray(Suite("node --test", 75, 8, true), Suite("Weather.Engine.Tests", 60, null, false), Suite("Weather.Window.Tests", 60, 41, false)) };
+        return state;
+    }
+
+    [AvaloniaFact]
+    public void After_the_last_step_the_card_says_what_is_being_checked()
+    {
+        var window = new MainWindow("v1") { Width = 1400, Height = 1000 };
+        window.Show();
+        window.Show(Checking());
+        window.UpdateLayout();
+        var said = Texts(Assert.Single(window.GetVisualDescendants().OfType<Border>(), border => border.Classes.Contains("getting-ready")));
+        Assert.Contains("Checking the work", said);
+        Assert.Contains("Running the project's tests", said);
+        Assert.Contains("Weather.Engine.Tests", said);
+        Assert.Contains("41 s", said);
+        Assert.Contains("Decide whether the goal is reached", said);
+        Assert.DoesNotContain("Work finished", Texts(window));
+        Assert.DoesNotContain("Planwharf is checking the result", Texts(window));
+        Assert.Contains(Texts(window), text => text.StartsWith("Planwharf is working", StringComparison.Ordinal));
+        window.Close();
+    }
+
     static List<string> Texts(Control root) => [.. root.GetVisualDescendants().OfType<TextBlock>().Select(text => text.Text ?? "")];
 
     [AvaloniaFact]

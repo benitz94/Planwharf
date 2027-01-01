@@ -31,7 +31,7 @@ public sealed partial class MainWindow
             view = view with { Team = view.Team.Where(GoalSidebarShowsMember).ToArray() };
 
         // The models of the first proposal are not the crew yet, and the steps of the work before are not this one's.
-        var ready = selectedProjectId != null && GettingReadyView.Read(RowOf(selectedProjectId)) != null;
+        var ready = selectedProjectId != null && GettingReadyView.Read(RowOf(selectedProjectId)) is { Checking: false };
         if (view != null && ready)
             view = view with { WorkState = GoalWorkState.Proposed, Team = [.. view.Team.Where(member => member.IsLead).Select(member => member with { Roles = [GoalMemberRole.Lead] })],
                 Progress = [.. view.Progress.Select(stage => stage.Kind == GoalProgressStageKind.Goal ? stage : stage with { State = GoalProgressStageState.Pending })] };

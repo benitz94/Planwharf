@@ -49,6 +49,54 @@ public sealed class ProjectTestSuitesTests : IDisposable
         Assert.Empty(Labels(_ => null));
     }
 
+    // Owner, 1 January 2027: one after another they took more than four minutes.
+    [Fact]
+    public async Task Suites_run_side_by_side_after_one_build_each_and_a_failure_is_run_again_alone()
+    {
+        Write("a.tests/A.Tests.csproj", TestProject);
+        Write("b.tests/B.Tests.csproj", TestProject);
+        Write("c.tests/C.Tests.csproj", TestProject);
+        var (running, most, building, failures) = (0, 0, 0, 0);
+        var calls = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var heard = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var together = new TaskCompletionSource();
+        var result = await ProjectChecks.RunChecks(root, new ProjectChecks.CheckOptions
+        {
+            FindProgram = Installed, AtOnce = 2, Heard = (label, ended) => heard.Enqueue(label + (ended is null ? " begins" : " ended " + ended.ExitCode))
+        }, (request, events) => _ = Task.Run(async () =>
+        {
+            var line = request.Args[0] + " " + request.Args[1][0] + (request.Args.Contains("--no-build") ? " ready" : "");
+            calls.Enqueue(line);
+            if (request.Args[0] == "build")
+            {
+                Assert.Equal(1, Interlocked.Increment(ref building));
+                await Task.Delay(5);
+                Interlocked.Decrement(ref building);
+                // C does not build: its own run says why.
+                events.Close(request.Args[1][0] == 'c' ? 1 : 0);
+                return;
+            }
+            var now = Interlocked.Increment(ref running);
+            lock (together) most = Math.Max(most, now);
+            if (now == 2) together.TrySetResult();
+            if (line.EndsWith("ready", StringComparison.Ordinal)) await together.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            Interlocked.Decrement(ref running);
+            events.Output(line);
+            events.Close(line == "test b ready" ? 1 + 0 * Interlocked.Increment(ref failures) : 0);
+        }));
+
+        Assert.Equal(2, most);
+        Assert.Equal(["build a", "build b", "build c"], calls.Take(3));
+        Assert.Equal(["test a ready", "test b ready"], calls.Skip(3).Take(2).Order());
+        Assert.Equal(["test b", "test c"], calls.Skip(5));
+        Assert.Equal(0, result!.ExitCode);
+        Assert.Equal(3, result.Runs.Count);
+        Assert.Contains("B.Tests.csproj failed the first time and passed the second", result.Output);
+        Assert.Contains("dotnet test b.tests/B.Tests.csproj ended 1", heard);
+        Assert.Equal("dotnet test c.tests/C.Tests.csproj ended 0", heard.Last());
+        Assert.DoesNotContain(heard, line => line.Contains("build", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void Copies_in_folders_that_git_ignores_are_not_run()
     {

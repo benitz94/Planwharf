@@ -15,6 +15,8 @@ public static class ProjectTestSuites
     {
         // Where it runs, inside the project. Empty: the project's own folder.
         public string Dir { get; init; } = "";
+        // For C#: how to build it before its tests run beside others.
+        public ProjectChecks.CheckSpec? Build { get; init; }
     }
 
     const RegexOptions Plain = RegexOptions.CultureInvariant;
@@ -55,7 +57,8 @@ public static class ProjectTestSuites
             || path.EndsWith(".vbproj", StringComparison.OrdinalIgnoreCase)).Where(path => DotnetTests.IsMatch(Read(folder, path))).ToList();
         if (projects.Count > 0 && find("dotnet") is { } dotnet)
             suites.AddRange(projects.Select(path => new Suite(new(dotnet, ["test", path, "--nologo", "-v", "q", "--logger", "console;verbosity=minimal", "-p:UseSharedCompilation=false"], "dotnet test " + path),
-                DotnetTimeoutMs, DotnetEnv, result => result.ExitCode != 0 && DotnetNotReady.Match(result.Output) is { Success: true } said ? said.Value : null)));
+                DotnetTimeoutMs, DotnetEnv, result => result.ExitCode != 0 && DotnetNotReady.Match(result.Output) is { Success: true } said ? said.Value : null)
+                { Build = new(dotnet, ["build", path, "--nologo", "-v", "q", "-p:UseSharedCompilation=false"], "dotnet build " + path) }));
 
         // A project without a test script of its own keeps its tests in its packages (owner's AI_COMPANION_3D,
         // 26 December 2026: "packages/brain" was never run here, so a worker's wording stopped finished work).

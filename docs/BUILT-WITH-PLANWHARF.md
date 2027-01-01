@@ -275,6 +275,7 @@ The crews so far use models from Anthropic, OpenAI, Google and xAI.
 - A new icon, a lighthouse, in the applications menu and in the window; its beam goes on and off while the crew works, also beside the project, the step and the lead that are working (#468)
 - Work that had waited for a merge was started again on the code from before it and stopped again; with nothing saved on its branch, it now goes on from the newest main (#469)
 - After Let the crew do it, a card with the lighthouse shows each real step and its seconds until the crew starts, in place of a first proposal whose models nearly always changed (#472)
+- The final check is shorter and visible: the test suites run side by side, work that a step corrected no longer needs the lead's review, and a card with the lighthouse names each test and who decides (#NEW)
 
 ## Details of earlier jobs
 

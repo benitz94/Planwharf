@@ -366,6 +366,8 @@ public sealed class OrchestratorAutonomyTests
             Assert.Contains("dotnet test", call.Question);
             Assert.Equal(status == "PASSED", call.Question.Contains("Known only from the workers' reports", StringComparison.Ordinal));
             Assert.Equal(stop, Text(settings["stopReason"]));
+            // With everything in order the lead only decides; it does not review the project again.
+            Assert.Equal(status == "PASSED", call.Question.Contains("This is a short decision, not another review", StringComparison.Ordinal));
         }
         finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
     }
@@ -404,7 +406,11 @@ public sealed class OrchestratorAutonomyTests
             var passedOutcomes = CheckOutcomes.Aggregate([
                 new JsonObject { ["command"] = "dotnet test", ["provenance"] = "observed", ["exitCode"] = 0, ["required"] = true, ["runtime"] = true }
             ]);
+            // The first try of a step was blocked; what counts is how it ended (owner, 1 January 2027).
+            var blocked = CompleteResult("MT-1", "ST-1", "att-0");
+            blocked["status"] = "BLOCKED"; blocked["blockers"] = new JsonArray("a wrong text");
             SeedCompleteMegaTask(rootClean, "a", "MT-1",
+                blocked,
                 CompleteResult("MT-1", "ST-1", "att-1", passedOutcomes),
                 CompleteResult("MT-1", "ST-2", "att-2", (JsonObject)passedOutcomes.DeepClone()));
 
