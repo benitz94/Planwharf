@@ -810,4 +810,305 @@ public sealed class FactoryNavigationTests : IDisposable
 
         Assert.True(JsonNode.DeepEquals(before, state));
     }
+
+    // ---- Job 82 assembly-line integration through the real Factory navigation and loader ----
+
+    static readonly string[] StageIds =
+    [
+        "requests", "questions", "specification", "builds", "tests",
+        "reviews", "approve", "pull-request", "you-decide"
+    ];
+
+    static string IdOf(Control control) => AutomationProperties.GetAutomationId(control) ?? "";
+
+    static Control[] Lines(Control root) => root.GetVisualDescendants().OfType<Control>()
+        .Where(c => IdOf(c) == "FactoryAssemblyLine").ToArray();
+
+    static Control[] Chips(Control root) => root.GetVisualDescendants().OfType<Control>()
+        .Where(c => IdOf(c).StartsWith("FactoryJob-", StringComparison.Ordinal)).ToArray();
+
+    static string StageOf(Control chip) => chip.GetVisualAncestors().OfType<StackPanel>()
+        .Select(IdOf).First(id => id.StartsWith("FactoryStage-", StringComparison.Ordinal))["FactoryStage-".Length..];
+
+    static void AssertNoGraph(MainWindow window)
+    {
+        Assert.Empty(Lines(window));
+        Assert.Empty(Chips(window));
+    }
+
+    static void AssertChipStages(Control state, string projectId, params (string Job, string Stage)[] expected)
+    {
+        var line = Assert.Single(Lines(state));
+        var chips = Chips(line);
+        Assert.Equal(expected.Length, chips.Length);
+        foreach (var (job, stage) in expected)
+        {
+            var chip = Assert.Single(chips, c => IdOf(c) == $"FactoryJob-{projectId}-{job}");
+            Assert.Equal(stage, StageOf(chip));
+        }
+    }
+
+    void WriteWeatherLine(string attemptsDir)
+    {
+        WriteJob(attemptsDir, "weather", "job-build", "building", summary: "Weather build task");
+        WriteJob(attemptsDir, "weather", "job-test", "gating", summary: "Weather test task");
+        WriteJob(attemptsDir, "weather", "job-review", "reviewing", summary: "Weather review task");
+        WriteJob(attemptsDir, "weather", "job-ask", "waiting", summary: "Weather question task");
+        WriteJob(attemptsDir, "weather", "job-merged", "merged", summary: "Weather merged task");
+    }
+
+    static void AssertWeatherLine(Control state) => AssertChipStages(state, "weather",
+        ("job-build", "builds"), ("job-test", "tests"), ("job-review", "reviews"),
+        ("job-ask", "questions"), ("job-merged", "pull-request"));
+
+    static void AssertEmptyLine(MainWindow window)
+    {
+        var state = Id<Control>(window, "FactoryStateEmpty");
+        var line = Assert.Single(Lines(window));
+        Assert.Contains(state, line.GetVisualAncestors());
+        Assert.Single(Lines(state));
+        Assert.Empty(Chips(window));
+        Assert.Equal(StageIds.Length, StageIds.Count(id => Assert.Single(
+            line.GetVisualDescendants().OfType<StackPanel>(), p => IdOf(p) == "FactoryStage-" + id) is not null));
+        Assert.False(string.IsNullOrWhiteSpace(AutomationProperties.GetName(line)));
+        var text = AllVisibleText(state);
+        Assert.Contains(Strings.Format("No pipeline jobs yet for {0}.", "weather"), text);
+        Assert.Contains(Strings.T("How the pipeline works"), text);
+    }
+
+    [AvaloniaTheory]
+    [InlineData("en")]
+    [InlineData("it")]
+    public async Task Ready_and_Empty_states_contain_exactly_one_labelled_assembly_line_with_project_chips(string lang)
+    {
+        Strings.CurrentLanguage = lang;
+        var attemptsDir = AttemptsDir();
+        WriteWeatherLine(attemptsDir);
+        WriteJob(attemptsDir, "notes", "job-notes", "building", summary: "Notes build task");
+        var state = Snapshot();
+        var before = state.DeepClone();
+        var engine = new FakeEngineConnection(state)
+        {
+            OnApp = (_, _) => Task.FromResult(new EngineReply(200, AppPayload(attemptsDir)))
+        };
+        var window = Open(state);
+        window.Connect(new PlanwharfApi(engine));
+        engine.Calls.Clear();
+
+        ClickButton(window, Id<ToggleButton>(window, "FactoryNavFactory"));
+        await UntilAsync(window, () => TryId<Control>(window, "FactoryStateReady") is not null);
+        var ready = Id<Control>(window, "FactoryStateReady");
+        var line = Assert.Single(Lines(window));
+        Assert.Contains(ready, line.GetVisualAncestors());
+        Assert.Equal(Strings.T("Requests, questions, specification, builds and tests, reviews chosen by risk, approve, pull request or you decide."),
+            AutomationProperties.GetName(line));
+        foreach (var id in StageIds) Assert.Single(line.GetVisualDescendants().OfType<StackPanel>(), p => IdOf(p) == "FactoryStage-" + id);
+        AssertWeatherLine(ready);
+        Assert.DoesNotContain(Chips(window), c => IdOf(c).StartsWith("FactoryJob-notes-", StringComparison.Ordinal));
+
+        // Explainer toggle and decision access survive the integration.
+        var toggle = Assert.Single(ready.GetVisualDescendants().OfType<Button>(),
+            b => ControlText(b) == Strings.T("How it works"));
+        ClickButton(window, toggle);
+        Assert.Contains(Strings.T("How the pipeline works"), AllVisibleText(Id<Control>(window, "FactoryStateReady")));
+        Assert.Single(Lines(window));
+        Assert.DoesNotContain(engine.Calls, c => c.Method != "GET");
+
+        // Switch to a project with a single job, then to one with none.
+        SelectProject(window, "notes");
+        await UntilAsync(window, () => TryId<Control>(window, "FactoryStateReady") is { } r
+            && Chips(r).Length == 1);
+        AssertChipStages(Id<Control>(window, "FactoryStateReady"), "notes", ("job-notes", "builds"));
+
+        Directory.Delete(Path.Combine(attemptsDir, "pipeline", "notes"), true);
+        SelectProject(window, "weather");
+        await UntilAsync(window, () => TryId<Control>(window, "FactoryStateReady") is { } r && Chips(r).Length == 5);
+        Directory.Delete(Path.Combine(attemptsDir, "pipeline", "weather"), true);
+        ClickButton(window, Id<Button>(window, "FactoryRefresh"));
+        await UntilAsync(window, () => TryId<Control>(window, "FactoryStateEmpty") is not null);
+        Assert.Null(TryId<Control>(window, "FactoryStateReady"));
+        AssertEmptyLine(window);
+        Assert.True(JsonNode.DeepEquals(before, state));
+    }
+
+    [AvaloniaTheory]
+    [InlineData("en")]
+    [InlineData("it")]
+    public async Task Loading_and_unavailable_states_never_show_an_obsolete_graph_and_retry_restores_it(string lang)
+    {
+        Strings.CurrentLanguage = lang;
+        var attemptsDir = AttemptsDir();
+        WriteWeatherLine(attemptsDir);
+        var mode = 0;
+        TaskCompletionSource<EngineReply>? hold = null;
+        var state = Snapshot();
+        var engine = new FakeEngineConnection(state)
+        {
+            OnApp = (_, _) => hold?.Task ?? Task.FromResult(mode == 0
+                ? new EngineReply(200, AppPayload(attemptsDir))
+                : new EngineReply(500, "{\"error\":\"SECRET_GRAPH_LEAK\"}"))
+        };
+        var window = Open(state);
+        window.Connect(new PlanwharfApi(engine));
+
+        ClickButton(window, Id<ToggleButton>(window, "FactoryNavFactory"));
+        await UntilAsync(window, () => TryId<Control>(window, "FactoryStateReady") is not null);
+        AssertWeatherLine(Id<Control>(window, "FactoryStateReady"));
+
+        // Held reload: loading replaces the graph.
+        hold = new TaskCompletionSource<EngineReply>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = engine.Calls.Count(c => c.Path == "/api/app");
+        ClickButton(window, Id<Button>(window, "FactoryRefresh"));
+        await UntilAsync(window, () => engine.Calls.Count(c => c.Path == "/api/app") > calls);
+        Assert.True(Id<Control>(window, "FactoryStateLoading").IsEffectivelyVisible);
+        Assert.Null(TryId<Control>(window, "FactoryStateReady"));
+        AssertNoGraph(window);
+
+        // Unavailable answer: no graph and no raw diagnostics.
+        mode = 1;
+        hold.SetResult(new EngineReply(500, "{\"error\":\"SECRET_GRAPH_LEAK\"}"));
+        hold = null;
+        await UntilAsync(window, () => TryId<Control>(window, "FactoryStateUnavailable") is not null);
+        AssertNoGraph(window);
+        Assert.DoesNotContain("SECRET_GRAPH_LEAK", AllVisibleText(window));
+
+        // Check again restores the graph.
+        mode = 0;
+        ClickButton(window, Id<Button>(window, "FactoryRefresh"));
+        await UntilAsync(window, () => TryId<Control>(window, "FactoryStateReady") is not null);
+        Assert.Null(TryId<Control>(window, "FactoryStateUnavailable"));
+        AssertWeatherLine(Id<Control>(window, "FactoryStateReady"));
+    }
+
+    [AvaloniaFact]
+    public async Task Late_previous_project_response_never_replaces_the_newest_project_graph()
+    {
+        var attemptsDir = AttemptsDir();
+        WriteWeatherLine(attemptsDir);
+        WriteJob(attemptsDir, "notes", "job-notes", "reviewing", summary: "Notes review task");
+        var weatherGate = new TaskCompletionSource<EngineReply>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var weatherStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var call = 0;
+        var state = Snapshot();
+        var engine = new FakeEngineConnection(state)
+        {
+            OnApp = (_, _) =>
+            {
+                if (Interlocked.Increment(ref call) == 1)
+                {
+                    weatherStarted.TrySetResult();
+                    return weatherGate.Task;
+                }
+                return Task.FromResult(new EngineReply(200, AppPayload(attemptsDir)));
+            }
+        };
+        var window = Open(state);
+        window.Connect(new PlanwharfApi(engine));
+
+        ClickButton(window, Id<ToggleButton>(window, "FactoryNavFactory"));
+        await weatherStarted.Task;
+        AssertNoGraph(window);
+
+        SelectProject(window, "notes");
+        await UntilAsync(window, () => TryId<Control>(window, "FactoryStateReady") is not null);
+        AssertChipStages(Id<Control>(window, "FactoryStateReady"), "notes", ("job-notes", "reviews"));
+
+        weatherGate.SetResult(new EngineReply(200, AppPayload(attemptsDir)));
+        await Task.Delay(60);
+        Settle(window);
+        AssertChipStages(Id<Control>(window, "FactoryStateReady"), "notes", ("job-notes", "reviews"));
+        Assert.DoesNotContain(Chips(window), c => IdOf(c).StartsWith("FactoryJob-weather-", StringComparison.Ordinal));
+    }
+
+    [AvaloniaFact]
+    public async Task Overlapping_refreshes_keep_the_newest_graph_and_closing_the_window_ignores_late_responses()
+    {
+        var oldAttempts = AttemptsDir("attempts-old");
+        var newAttempts = AttemptsDir("attempts-new");
+        WriteJob(oldAttempts, "weather", "job-old", "building", summary: "Old graph job");
+        WriteJob(newAttempts, "weather", "job-new", "gating", summary: "New graph job");
+        var firstGate = new TaskCompletionSource<EngineReply>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lateGate = new TaskCompletionSource<EngineReply>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lateStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var call = 0;
+        var state = Snapshot();
+        var engine = new FakeEngineConnection(state)
+        {
+            OnApp = (_, _) =>
+            {
+                switch (Interlocked.Increment(ref call))
+                {
+                    case 1: started.TrySetResult(); return firstGate.Task;
+                    case 2: return Task.FromResult(new EngineReply(200, AppPayload(newAttempts)));
+                    default: lateStarted.TrySetResult(); return lateGate.Task;
+                }
+            }
+        };
+        var window = Open(state);
+        window.Connect(new PlanwharfApi(engine));
+
+        ClickButton(window, Id<ToggleButton>(window, "FactoryNavFactory"));
+        await started.Task;
+        ClickButton(window, Id<Button>(window, "FactoryRefresh"));
+        await UntilAsync(window, () => TryId<Control>(window, "FactoryStateReady") is not null);
+        AssertChipStages(Id<Control>(window, "FactoryStateReady"), "weather", ("job-new", "tests"));
+
+        firstGate.SetResult(new EngineReply(200, AppPayload(oldAttempts)));
+        await Task.Delay(60);
+        Settle(window);
+        AssertChipStages(Id<Control>(window, "FactoryStateReady"), "weather", ("job-new", "tests"));
+
+        ClickButton(window, Id<Button>(window, "FactoryRefresh"));
+        await lateStarted.Task;
+        AssertNoGraph(window);
+        window.Close();
+        Settle(window);
+        lateGate.SetResult(new EngineReply(200, AppPayload(oldAttempts)));
+        await Task.Delay(60);
+        Settle(window);
+        Assert.DoesNotContain(Chips(window), c => IdOf(c) == "FactoryJob-weather-job-old");
+    }
+
+    [AvaloniaTheory]
+    [InlineData("en", 900)]
+    [InlineData("it", 900)]
+    [InlineData("en", 1920)]
+    [InlineData("it", 1920)]
+    public async Task Assembly_line_scrolls_inside_itself_without_outer_page_overflow(string lang, int width)
+    {
+        Strings.CurrentLanguage = lang;
+        var attemptsDir = AttemptsDir();
+        WriteWeatherLine(attemptsDir);
+        var state = Snapshot();
+        var engine = new FakeEngineConnection(state)
+        {
+            OnApp = (_, _) => Task.FromResult(new EngineReply(200, AppPayload(attemptsDir)))
+        };
+        var window = Open(state, width: width, height: 1080);
+        window.Connect(new PlanwharfApi(engine));
+        ClickButton(window, Id<ToggleButton>(window, "FactoryNavFactory"));
+        await UntilAsync(window, () => TryId<Control>(window, "FactoryStateReady") is not null);
+
+        void Assert_()
+        {
+            var page = Id<ScrollViewer>(window, "FactoryScroll");
+            var ready = Id<Control>(window, "FactoryStateReady");
+            var graph = Assert.IsType<ScrollViewer>(Assert.Single(Lines(window)));
+            Assert.Equal(ScrollBarVisibility.Disabled, page.HorizontalScrollBarVisibility);
+            Assert.InRange(page.Extent.Width, 0, page.Viewport.Width + 1);
+            Assert.Equal(ScrollBarVisibility.Auto, graph.HorizontalScrollBarVisibility);
+            Assert.InRange(graph.Bounds.Width, 1, ready.Bounds.Width + 1);
+            Assert.InRange(graph.TranslatePoint(default, window)!.Value.X, -1,
+                window.Bounds.Width - graph.Bounds.Width + 1);
+            if (width == 900)
+                Assert.True(graph.Extent.Width > graph.Viewport.Width, "Nine stages must scroll inside the graph at 900px.");
+            foreach (var chip in Chips(window)) Assert.True(chip.Bounds.Width > 0);
+        }
+
+        Assert_();
+        window.OpenSide("logs");
+        Settle(window);
+        Assert_();
+    }
 }
