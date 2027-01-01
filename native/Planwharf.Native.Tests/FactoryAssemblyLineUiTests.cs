@@ -107,7 +107,7 @@ public sealed class FactoryAssemblyLineUiTests : IDisposable
     }
 
     [AvaloniaFact]
-    public void Chips_show_time_and_positive_pr_numbers_and_stay_non_focusable_borders()
+    public void Chips_show_time_and_positive_pr_numbers_and_are_focusable_buttons()
     {
         Strings.CurrentLanguage = "en";
         var route = RouteOf(FactoryRouteStatus.Ready, "low", true, false,
@@ -137,8 +137,24 @@ public sealed class FactoryAssemblyLineUiTests : IDisposable
 
         var chips = JobChips(root);
         Assert.Equal(line.Jobs.Count, chips.Count);
-        Assert.All(chips, chip => Assert.False(chip.Focusable));
-        Assert.Empty(root.GetVisualDescendants().OfType<Button>());
+        Assert.All(chips, chip =>
+        {
+            Assert.True(chip.Focusable);
+            Assert.True(chip.MinWidth >= 24 && chip.MinHeight >= 24);
+        });
+        Assert.Equal(line.Jobs.Count, root.GetVisualDescendants().OfType<Button>().Count());
+        foreach (var control in root.GetVisualDescendants().OfType<Control>()
+                     .Where(control =>
+                     {
+                         var id = IdOf(control);
+                         return id.StartsWith("FactoryBuilder-", StringComparison.Ordinal)
+                                || id.StartsWith("FactoryReviews-", StringComparison.Ordinal)
+                                || id.StartsWith("FactoryLane-", StringComparison.Ordinal);
+                     }))
+        {
+            Assert.False(control.Focusable);
+        }
+        Assert.All(root.GetVisualDescendants().OfType<Ellipse>(), dot => Assert.False(dot.Focusable));
 
         var name = AutomationProperties.GetName(Job(root, "dock", "a"));
         Assert.Contains("Alpha job", name);
@@ -509,14 +525,14 @@ public sealed class FactoryAssemblyLineUiTests : IDisposable
         AssertChip(Job(root, "dock", "unknown"), "factory-chip-inactive", "\u2014", Palette.Muted, Palette.Surface2);
     }
 
-    static void AssertStacked(Panel stage, Border[] chips)
+    static void AssertStacked(Panel stage, Button[] chips)
     {
         var indexes = chips.Select(chip => stage.Children.IndexOf(chip)).ToArray();
         Assert.Equal(2, indexes.Length);
         Assert.True(indexes[0] >= 0 && indexes[1] == indexes[0] + 1);
     }
 
-    static void AssertChip(Border chip, string stateClass, string symbol, IBrush border, IBrush background)
+    static void AssertChip(Button chip, string stateClass, string symbol, IBrush border, IBrush background)
     {
         Assert.Contains("factory-chip", chip.Classes);
         Assert.Contains(stateClass, chip.Classes);
@@ -533,21 +549,21 @@ public sealed class FactoryAssemblyLineUiTests : IDisposable
         Assert.Same(background, chip.Background);
     }
 
-    static string SymbolOf(Border chip)
+    static string SymbolOf(Button chip)
     {
-        var body = Assert.IsType<StackPanel>(chip.Child);
+        var body = Assert.IsType<StackPanel>(chip.Content);
         var header = Assert.IsType<Grid>(body.Children[0]);
         return Assert.IsType<TextBlock>(header.Children[0]).Text ?? "";
     }
 
-    static Border Job(Control root, string projectId, string jobId) =>
+    static Button Job(Control root, string projectId, string jobId) =>
         Assert.Single(JobChips(root), chip => IdOf(chip) == $"FactoryJob-{projectId}-{jobId}");
 
     static string IdOf(Control control) => AutomationProperties.GetAutomationId(control) ?? "";
 
-    static List<Border> JobChips(Control root) =>
-        root.GetVisualDescendants().OfType<Border>()
-            .Where(border => (AutomationProperties.GetAutomationId(border) ?? "")
+    static List<Button> JobChips(Control root) =>
+        root.GetVisualDescendants().OfType<Button>()
+            .Where(button => (AutomationProperties.GetAutomationId(button) ?? "")
                 .StartsWith("FactoryJob-", StringComparison.Ordinal))
             .ToList();
 
