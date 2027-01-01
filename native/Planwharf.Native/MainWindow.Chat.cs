@@ -2,6 +2,7 @@ using Planwharf.Engine;
 using System.Text.RegularExpressions;
 using System.Text.Json.Nodes;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Documents;
 using Avalonia.Controls.Shapes;
@@ -338,8 +339,10 @@ public sealed partial class MainWindow
             && !(view.Work is { } last && DateTimeOffset.TryParse(last.StartedAt, out var started) && mine.At <= started))
             messageGoal = trimmed;
         var ready = GettingReadyView.Read(row);
+        var activeTarget = factoryChatTarget is { } t && string.Equals(t.ProjectId, view.Id, StringComparison.Ordinal) ? t : null;
         var sig = string.Join("|", items.Select(ThreadItemSig))
             + ":" + Strings.CurrentLanguage
+            + ":" + (activeTarget == null ? "FT:0" : $"FT:1:{factoryChatTargetSeq}:{SigPart(activeTarget.ProjectId)}:{SigPart(activeTarget.JobId)}:{SigPart(activeTarget.Title)}")
             + Pending + $":{draft.Length}:{draft}:{thinking.Length}:{thinking}" + view.NextGoal + view.Action + view.ChatMode + view.SavingMode + Str(row?["folder"])
             + ":" + (latestAsk == null ? "G:" + SigPart(view.Name) + SigPart(recordedGoal) : messageGoal is { } mg ? "M:" + SigPart(mg) : "N")
             + TeamRead + string.Join(",", TeamViews.Missing(snapshot!, view.Id, goalReady))
@@ -364,6 +367,13 @@ public sealed partial class MainWindow
             : default;
         thread.Children.Clear();
 
+        Control? matchedCard = null;
+        Button? closeBtn = null;
+        var navigateFocus = activeTarget != null && pendingFactoryChatFocus;
+        if (navigateFocus) pendingFactoryChatFocus = false;
+        if (activeTarget is { } shownTarget)
+            thread.Children.Add(FactoryChatBanner(shownTarget, view.Id, out closeBtn));
+
         if (latestAsk == null)
         {
             if (team.LeadId == null && TeamRead) thread.Children.Add(WelcomeCard());
@@ -377,14 +387,23 @@ public sealed partial class MainWindow
         foreach (var item in items)
         {
             if (finished != null && !placed && item.At > finishedAt) { thread.Children.Add(WorkCard(view.Id, finished, team, card, view.SavingMode, checking: ready == null && view.Action == CrewAction.StopTheCrew)); placed = true; }
-            thread.Children.Add(item switch
+            var rendered = item switch
             {
                 AskItem ask => AskControls(view.Id, ask, ReferenceEquals(ask, latestAsk)),
                 EventItem e => EventLine(e),
                 CrewGroupItem group => CrewGroupCard(group),
                 DecisionThreadItem decision => DecisionThreadCard(decision),
                 _ => new Panel()
-            });
+            };
+            if (activeTarget is { } matchTarget
+                && item is DecisionThreadItem pipelineDecision
+                && IsFactoryPipelineDecision(pipelineDecision, matchTarget)
+                && rendered is Border highlighted)
+            {
+                highlighted.BorderBrush = Palette.Accent;
+                matchedCard ??= highlighted;
+            }
+            thread.Children.Add(rendered);
         }
         if (finished != null && !placed) thread.Children.Add(WorkCard(view.Id, finished, team, card, view.SavingMode, checking: ready == null && view.Action == CrewAction.StopTheCrew));
 
@@ -441,12 +460,12 @@ public sealed partial class MainWindow
                 threadScroll.BringIntoViewOnFocusChange = bringIntoView;
             }
         }
-        if (focusedGroupKey != null)
+        if (!navigateFocus && focusedGroupKey != null)
         {
             var restore = thread.GetVisualDescendants().OfType<Button>().FirstOrDefault(b => Equals(b.Tag, focusedGroupKey));
             if (restore != null) FocusWithoutScroll(restore);
         }
-        else if (focusedDecision.ActionId != null && focusedDecision.ProjectId == view.Id)
+        else if (!navigateFocus && focusedDecision.ActionId != null && focusedDecision.ProjectId == view.Id)
         {
             var restore = thread.GetVisualDescendants().OfType<Control>()
                 .FirstOrDefault(c => c.IsEnabled && Equals(c.Tag, (focusedDecision.ProjectId, focusedDecision.DecisionId, focusedDecision.ActionId)));
@@ -458,7 +477,7 @@ public sealed partial class MainWindow
                 restoredDecisionFocus = true;
             }
         }
-        else if (pendingRetryFocus is { } retryKey && retryKey.ProjectId == view.Id)
+        else if (!navigateFocus && pendingRetryFocus is { } retryKey && retryKey.ProjectId == view.Id)
         {
             pendingRetryFocus = null;
             var canRestore = focusedElement == null || ReferenceEquals(focusedElement, this)
@@ -476,7 +495,33 @@ public sealed partial class MainWindow
                 }
             }
         }
-        if (justSent || (atBottom && !restoredDecisionFocus && focusedGroupKey == null))
+        if (navigateFocus)
+        {
+            pendingOffsetRestore = null;
+            if (offsetRestoreHandler != null)
+            {
+                threadScroll.LayoutUpdated -= offsetRestoreHandler;
+                offsetRestoreHandler = null;
+            }
+            var capturedProject = view.Id;
+            var capturedSeq = factoryChatTargetSeq;
+            var capturedTarget = activeTarget;
+            var focusControl = matchedCard ?? (Control?)closeBtn;
+            if (focusControl != null)
+            {
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (closed) return;
+                    if (!string.Equals(projectId, capturedProject, StringComparison.Ordinal)) return;
+                    if (factoryChatTargetSeq != capturedSeq) return;
+                    if (factoryChatTarget != capturedTarget) return;
+                    if (focusControl.GetVisualRoot() == null) return;
+                    focusControl.BringIntoView();
+                    focusControl.Focus();
+                }, DispatcherPriority.Background);
+            }
+        }
+        else if (justSent || (atBottom && !restoredDecisionFocus && focusedGroupKey == null))
         {
             pendingOffsetRestore = null;
             if (offsetRestoreHandler != null)
@@ -511,6 +556,69 @@ public sealed partial class MainWindow
     bool AtBottom => threadScroll.Offset.Y + threadScroll.Viewport.Height >= threadScroll.Extent.Height - 120;
 
     static string SigPart(string value) => $"{value.Length}:{value}";
+
+    static bool IsFactoryPipelineDecision(DecisionThreadItem item, FactoryChatTarget target)
+    {
+        if (!string.Equals(item.ProjectId, target.ProjectId, StringComparison.Ordinal)) return false;
+        var parts = item.DecisionId.Split(':');
+        return parts.Length == 3
+            && parts[0] == "pipeline"
+            && string.Equals(parts[1], target.JobId, StringComparison.Ordinal)
+            && parts[2].Length > 0;
+    }
+
+    Border FactoryChatBanner(FactoryChatTarget activeTarget, string shownProjectId, out Button closeBtn)
+    {
+        var displayTarget = string.IsNullOrWhiteSpace(activeTarget.Title) || string.Equals(activeTarget.Title, activeTarget.JobId, StringComparison.Ordinal)
+            ? activeTarget.JobId
+            : $"{activeTarget.Title} \u00B7 {activeTarget.JobId}";
+        var bannerText = Strings.Format("Viewing factory job: {0}", displayTarget);
+        var label = new TextBlock
+        {
+            Text = bannerText,
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = Palette.Text,
+            FontSize = 13,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var button = Look.Button(Strings.T("Close"), null, Look.Kind.Small);
+        button.MinWidth = 24;
+        button.MinHeight = 24;
+        button.Focusable = true;
+        button.VerticalAlignment = VerticalAlignment.Center;
+        AutomationProperties.SetAutomationId(button, "FactoryChatContextClose");
+        AutomationProperties.SetName(button, Strings.T("Close"));
+        var capturedTarget = activeTarget;
+        var capturedProject = shownProjectId;
+        button.Click += (_, _) =>
+        {
+            if (button.GetVisualRoot() == null) return;
+            if (factoryChatTarget != capturedTarget) return;
+            if (!string.Equals(projectId, capturedProject, StringComparison.Ordinal)) return;
+            DismissFactoryChatTarget();
+        };
+        Grid.SetColumn(button, 1);
+        var row = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            ColumnSpacing = 8,
+            Children = { label, button }
+        };
+        var banner = new Border
+        {
+            Background = Palette.AccentSoft,
+            BorderBrush = Palette.Accent,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(Look.SectionRadius),
+            Padding = new Thickness(10, 6),
+            Child = row
+        };
+        AutomationProperties.SetAutomationId(banner, "FactoryChatContext");
+        AutomationProperties.SetName(banner, bannerText);
+        AutomationProperties.SetLiveSetting(banner, AutomationLiveSetting.Polite);
+        closeBtn = button;
+        return banner;
+    }
 
     string ThreadItemSig(ThreadItem item) => item switch
     {

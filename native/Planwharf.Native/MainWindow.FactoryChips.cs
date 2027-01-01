@@ -1,9 +1,13 @@
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Presenters;
 using Avalonia.Controls.Shapes;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Styling;
+using Avalonia.VisualTree;
 using Planwharf.Engine;
 using Planwharf.Native.Core;
 
@@ -33,9 +37,13 @@ public sealed partial class MainWindow
         }
     }
 
-    static Border BuildFactoryJobChip(FactoryJobChip job)
+    Button BuildFactoryJobChip(FactoryJobChip job)
     {
         var (stateClass, symbol, borderBrush, background, accentForeground) = FactoryChipStyle(job.State);
+        var capturedGen = factoryGeneration;
+        var capturedProjectId = projectId ?? string.Empty;
+        var targetProjectId = job.ProjectId;
+        var jobId = job.JobId;
         var title = job.Title ?? string.Empty;
         var plainWords = job.PlainWords ?? string.Empty;
         var isInactive = job.State == FactoryChipState.Inactive;
@@ -122,20 +130,58 @@ public sealed partial class MainWindow
             });
         }
 
-        var chip = new Border
+        var chip = new Button
         {
             Background = background,
             BorderBrush = borderBrush,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(Look.SectionRadius),
             Padding = new Thickness(8, 6),
-            Focusable = false,
-            Child = body
+            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = Avalonia.Layout.HorizontalAlignment.Stretch,
+            VerticalContentAlignment = Avalonia.Layout.VerticalAlignment.Stretch,
+            MinWidth = 24,
+            MinHeight = 44,
+            Focusable = true,
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Content = body
         };
+        chip.Resources["ButtonBackgroundPointerOver"] = isInactive ? Palette.Card : background;
+        chip.Resources["ButtonBackgroundPressed"] = isInactive ? Palette.Card : Palette.Surface2;
+        chip.Resources["ButtonBorderBrushPointerOver"] = Palette.Text;
+        chip.Resources["ButtonBorderBrushPressed"] = borderBrush;
+        chip.Resources["ButtonForegroundPointerOver"] = isInactive ? Palette.Muted : Palette.Text;
+        chip.Resources["ButtonForegroundPressed"] = isInactive ? Palette.Muted : Palette.Text;
+        chip.Resources["ButtonBackgroundDisabled"] = background;
+        chip.Resources["ButtonBorderBrushDisabled"] = borderBrush;
+        chip.Resources["ButtonForegroundDisabled"] = isInactive ? Palette.Muted : Palette.Text;
+        var focusRing = new BoxShadows(new BoxShadow
+        {
+            OffsetX = 0,
+            OffsetY = 0,
+            Blur = 0,
+            Spread = 2,
+            Color = Palette.ColorOf(Palette.Text)
+        });
+        chip.Styles.Add(new Style(x => x.OfType<Button>().Class(":focus").Template().OfType<ContentPresenter>())
+        {
+            Setters =
+            {
+                new Setter(ContentPresenter.BoxShadowProperty, focusRing),
+                new Setter(ContentPresenter.BorderBrushProperty, borderBrush),
+                new Setter(ContentPresenter.BackgroundProperty, background)
+            }
+        });
         chip.Classes.Add("factory-chip");
         chip.Classes.Add(stateClass);
         AutomationProperties.SetAutomationId(chip, $"FactoryJob-{job.ProjectId}-{job.JobId}");
         AutomationProperties.SetName(chip, BuildFactoryChipName(job, title, plainWords, elapsed, prLabel, riskLabel));
+        chip.Click += (_, _) =>
+        {
+            if (chip.GetVisualRoot() is null) return;
+            if (!IsCurrentFactoryChip(capturedGen, capturedProjectId, targetProjectId)) return;
+            OpenFactoryJob(targetProjectId, jobId, title, capturedGen, capturedProjectId);
+        };
 
         return chip;
     }
