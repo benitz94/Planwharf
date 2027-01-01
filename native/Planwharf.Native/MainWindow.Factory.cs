@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -30,6 +31,9 @@ public sealed partial class MainWindow
     readonly Border factoryView = new() { IsVisible = false, Background = Palette.Background };
 
     int factoryGeneration;
+    FactoryChatTarget? factoryChatTarget;
+    int factoryChatTargetSeq;
+    bool pendingFactoryChatFocus;
     CancellationTokenSource? factoryCts;
     string? factoryLoadedProjectId;
     FactoryProjectState? factoryState;
@@ -118,9 +122,67 @@ public sealed partial class MainWindow
         previous.Dispose();
     }
 
+    internal FactoryChatTarget? ActiveFactoryChatTarget => factoryChatTarget;
+    internal int CurrentFactoryGeneration => factoryGeneration;
+    internal bool PendingFactoryChatFocus => pendingFactoryChatFocus;
+
+    internal bool IsCurrentFactoryChip(int capturedGeneration, string capturedProjectId, string owningProjectId) =>
+        !closed
+        && capturedGeneration == factoryGeneration
+        && string.Equals(projectId, capturedProjectId, StringComparison.Ordinal)
+        && SnapshotHasProject(owningProjectId);
+
+    // Opens Talk for a factory job. Reads only: no chat mode, ask, start, approve, or resume call,
+    // and the composer text and decision drafts stay as they are.
+    internal bool OpenFactoryJob(
+        string targetProjectId,
+        string jobId,
+        string title,
+        int? expectedGeneration = null,
+        string? expectedProjectId = null)
+    {
+        if (closed) return false;
+        if (string.IsNullOrWhiteSpace(targetProjectId) || string.IsNullOrWhiteSpace(jobId)) return false;
+        if (expectedGeneration is int generation && generation != factoryGeneration) return false;
+        if (expectedProjectId != null && !string.Equals(expectedProjectId, projectId, StringComparison.Ordinal)) return false;
+        if (!SnapshotHasProject(targetProjectId)) return false;
+
+        if (!string.Equals(targetProjectId, projectId, StringComparison.Ordinal))
+            SelectProject(targetProjectId);
+
+        factoryChatTarget = new FactoryChatTarget(targetProjectId, jobId, title ?? "");
+        factoryChatTargetSeq++;
+        pendingFactoryChatFocus = true;
+        threadSig = null;
+        OpenTalk();
+        Render();
+        return true;
+    }
+
+    internal void DismissFactoryChatTarget()
+    {
+        factoryChatTarget = null;
+        pendingFactoryChatFocus = false;
+        factoryChatTargetSeq++;
+        threadSig = null;
+        Render();
+    }
+
+    bool SnapshotHasProject(string id)
+    {
+        if (string.IsNullOrEmpty(id) || snapshot?["projects"] is not JsonArray projects) return false;
+        foreach (var item in projects)
+            if (item is JsonObject row && string.Equals(Str(row["id"]), id, StringComparison.Ordinal))
+                return true;
+        return false;
+    }
+
     void OnFactoryProjectChanged()
     {
         factoryGeneration++;
+        factoryChatTarget = null;
+        pendingFactoryChatFocus = false;
+        factoryChatTargetSeq++;
         CancelFactoryLoad();
         factoryLoadedProjectId = null;
         factoryState = null;
