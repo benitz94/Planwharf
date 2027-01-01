@@ -197,6 +197,7 @@ public sealed partial class Orchestrator
         var step = Autonomy.NextStep(Text(Store["mode"]), _sessionId, settings, row, alerts, nowMs);
         _autonomyAt[projectId] = "next step " + Text(step["type"]);
         AutonomyTell(projectId, "step", "next step: " + Text(step["type"]) + (Text(step["reason"]) is { Length: > 0 } why ? ", " + why : ""));
+        if (Text(step["type"]) is not ("start" or "approve") && !(Text(step["reason"]) == "idle" && ReadyStillWaits(projectId))) ReadyOver(projectId);
         if (Text(step["type"]) == "none")
         {
             if (Text(settings["stopReason"]) == "GOAL_PART_BUILT" && Truthy(settings["enabled"]))
@@ -253,12 +254,15 @@ public sealed partial class Orchestrator
         {
             // Job 75a: missing or unknown tools hold autonomy without spending a start or an approval; the
             // proposal stays as it is, and the next tick after Check again goes on by itself.
+            ReadyOver(projectId);
             return;
         }
         if (Text(step["type"]) == "start")
         {
             settings["started"] = true;
             Persist();
+            ReadyOver(projectId);
+            ReadyStep(projectId, "goal");
             if (_options.ApplyStart is null)
             {
                 AutonomyStop(projectId, settings, "START_UNAVAILABLE");
@@ -284,12 +288,15 @@ public sealed partial class Orchestrator
         var goal = item.Revisions?.LastOrDefault()?.Direction;
         if (Text(step["type"]) == "approve")
         {
+            using var ready = new ReadyEnds(this, projectId);
+            ReadyStep(projectId, "size");
             // Before the failure count, the worker split and its early returns (Gold, one builder).
             var target = await AutonomyPassesSizeGateAsync(projectId, item, settings, Text(step["megaTaskId"]), cancellationToken).ConfigureAwait(false);
             if (target is null) return;
             var currentTask = item.Tasks?.FirstOrDefault(task => task.Status == "running");
             if (WholeGoalForTask(projectId, currentTask, GoalSizeGoal(item)) is not null)
             {
+                ReadyStep(projectId, "start");
                 var result = await ApproveAsync(projectId, target, JsonValue.Create("autonomy-setting"), cancellationToken).ConfigureAwait(false);
                 if (!result.Ok) AutonomyStop(projectId, settings, "APPROVAL_REFUSED: " + result.Reason);
                 return;
@@ -312,8 +319,10 @@ public sealed partial class Orchestrator
             else settings["failed"] = 0;
             // After a split (74b) the target is part 1's proposal, not the cancelled one the step named.
             var megaTaskId = target;
+            ReadyStep(projectId, "crew", ReadyParts(projectId, split: megaTaskId != Text(step["megaTaskId"])));
             if (!await AutonomyPlanByLeadAsync(projectId, itemJson, megaTaskId, cancellationToken).ConfigureAwait(false))
                 await AutonomyAssignByLeadAsync(projectId, itemJson, megaTaskId, cancellationToken).ConfigureAwait(false);
+            ReadyStep(projectId, "start");
             if (!researchApproval
                 && !(await CheckProjectPrerequisitesAsync(projectId, item.Folder, cancellationToken, reuseRecent: true).ConfigureAwait(false)).Ready)
             {

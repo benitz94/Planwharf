@@ -82,6 +82,7 @@ public sealed partial class MainWindow
     (string Who, DateTimeOffset? Since)? WorkingNow(string id)
     {
         if (RowOf(id) is { } row && ChatViews.Working(row, ModelLabel) is { } crew) return crew;
+        if (GettingReadyView.Read(RowOf(id)) is { } ready) return (ready.Lead, ready.Since);
         if (pendingByProject.TryGetValue(id, out var waiting))
         {
             var lead = TeamViews.Team(snapshot!).LeadId is { } leadId ? ModelLabel(leadId) : "";
@@ -336,6 +337,7 @@ public sealed partial class MainWindow
             && latestAsk is { } mine && mine.Question.Trim() is { Length: > 0 } trimmed && trimmed != recordedGoal.Trim()
             && !(view.Work is { } last && DateTimeOffset.TryParse(last.StartedAt, out var started) && mine.At <= started))
             messageGoal = trimmed;
+        var ready = GettingReadyView.Read(row);
         var sig = string.Join("|", items.Select(ThreadItemSig))
             + ":" + Strings.CurrentLanguage
             + Pending + $":{draft.Length}:{draft}:{thinking.Length}:{thinking}" + view.NextGoal + view.Action + view.ChatMode + view.SavingMode + Str(row?["folder"])
@@ -344,7 +346,7 @@ public sealed partial class MainWindow
             + (view.Work is { } w ? w.Title + w.Status + w.NextAction + w.Waiting + w.PlainSummary + w.PlainSummaryFrom + "|" + w.CheckOutcomes + "|" + string.Join(",", w.Steps.Select(s => s.ModelId + s.Status)) + w.Results.Count : "")
             + string.Join(",", team.Models.Select(m => m.Id + m.Build + m.Verify + m.Review + m.QuotaLeft))
             + string.Join("", card.Summary) + string.Join("", card.Usage) + card.Activity + string.Join(",", card.Alerts.Select(a => a.Id)) + card.Repo + card.Since + card.AutoApprove
-            + gitBusy.GetValueOrDefault(view.Id) + gitSaid.GetValueOrDefault(view.Id) + snapshot?["projectTools"]?[view.Id]?.ToJsonString() + snapshot?["projectToolSettings"]?[view.Id]?.ToJsonString() + view.Prerequisites?.Signature;
+            + gitBusy.GetValueOrDefault(view.Id) + gitSaid.GetValueOrDefault(view.Id) + snapshot?["projectTools"]?[view.Id]?.ToJsonString() + snapshot?["projectToolSettings"]?[view.Id]?.ToJsonString() + view.Prerequisites?.Signature + ready?.Signature;
         if (sig == threadSig || menuOpen) return;
         var sameProject = string.Equals(lastThreadProjectId, view.Id, StringComparison.Ordinal);
         lastThreadProjectId = view.Id;
@@ -373,7 +375,7 @@ public sealed partial class MainWindow
         var placed = false;
         foreach (var item in items)
         {
-            if (finished != null && !placed && item.At > finishedAt) { thread.Children.Add(WorkCard(view.Id, finished, team, card, view.SavingMode, checking: view.Action == CrewAction.StopTheCrew)); placed = true; }
+            if (finished != null && !placed && item.At > finishedAt) { thread.Children.Add(WorkCard(view.Id, finished, team, card, view.SavingMode, checking: ready == null && view.Action == CrewAction.StopTheCrew)); placed = true; }
             thread.Children.Add(item switch
             {
                 AskItem ask => AskControls(view.Id, ask, ReferenceEquals(ask, latestAsk)),
@@ -383,7 +385,7 @@ public sealed partial class MainWindow
                 _ => new Panel()
             });
         }
-        if (finished != null && !placed) thread.Children.Add(WorkCard(view.Id, finished, team, card, view.SavingMode, checking: view.Action == CrewAction.StopTheCrew));
+        if (finished != null && !placed) thread.Children.Add(WorkCard(view.Id, finished, team, card, view.SavingMode, checking: ready == null && view.Action == CrewAction.StopTheCrew));
 
         if (Pending == null && view.NextGoal != null && view.Action == CrewAction.LetTheCrewDoIt
             && TeamViews.SuggestionIsCurrent(AskAt(view.Id), view.Work?.StartedAt))
@@ -401,7 +403,8 @@ public sealed partial class MainWindow
             thread.Children.Add(Hint("alert", new StackPanel { Spacing = 8, Children = {
                 new TextBlock { Text = Strings.T("No goal suggested yet. Keep talking with the lead, or give the crew exactly what you wrote."), FontSize = 14, Foreground = Palette.Muted, TextWrapping = TextWrapping.Wrap }, use } }));
         }
-        if (view.Work != null && finished == null) thread.Children.Add(WorkCard(view.Id, view.Work, team, card, view.SavingMode));
+        if (ready != null) thread.Children.Add(GettingReadyCard(view.Id, ready, finished == null ? view.Work?.GoalSplit : null));
+        else if (view.Work != null && finished == null) thread.Children.Add(WorkCard(view.Id, view.Work, team, card, view.SavingMode));
         // Job 75a: missing or unknown project tools, under the work they hold (or alone when nothing started).
         if (view.Prerequisites is { } tools) thread.Children.Add(PrerequisitesCard(view.Id, tools));
         if (card.Alerts.Count > 0) thread.Children.Add(AlertsCard(view.Id, card.Alerts));

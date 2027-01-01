@@ -1248,6 +1248,7 @@ public sealed partial class Orchestrator
 
             return snapshot with
             {
+                Projects = _gettingReady.IsEmpty ? snapshot.Projects : [.. snapshot.Projects.Select(project => project with { GettingReady = GettingReadyView(project.Id) })],
                 TeamProjectId = string.IsNullOrEmpty(scope) ? null : scope,
                 OwnTeam = TeamFor(scope) is not null,
                 Plans = plans,

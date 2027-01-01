@@ -199,6 +199,7 @@ public sealed record ProjectSnapshot
     public bool CanResume { get; init; }
     public bool CanStop { get; init; }
     public bool PendingAutoStart { get; init; }
+    public JsonObject? GettingReady { get; init; }
     public IReadOnlyList<DispatchView> Dispatch { get; init; } = [];
     public ActivityPaginationInfo ActivitySessionPagination { get; init; } = new(true, 0, global::Planwharf.Engine.ActivitySessions.SessionLimit);
     public IReadOnlyList<ActivitySession> ActivitySessions { get; init; } = [];

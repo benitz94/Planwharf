@@ -21,6 +21,7 @@ public sealed class OrchestratorGoalSplittingTests
     {
         public List<OrchestratorLeadQuestions.LeadAskInvocation> SizeCalls { get; } = [];
         public string? WorkerSplit { get; set; }
+        public Func<Task>? OnCrew { get; set; }
         public List<string> SplitQuestions { get; } = [];
         public Func<CancellationToken, Task<OrchestratorLeadQuestions.LeadSpokenResponse>> Reply { get; set; }
             = _ => Task.FromResult(Say(FitsReply));
@@ -36,6 +37,7 @@ public sealed class OrchestratorGoalSplittingTests
                 SplitQuestions.Add(invocation.Question);
                 return Say(WorkerSplit);
             }
+            if (OnCrew is not null && (invocation.AskKey ?? "").StartsWith("auto:", StringComparison.Ordinal)) await OnCrew();
             if (!(invocation.AskKey ?? "").StartsWith("size:", StringComparison.Ordinal)) return Say("no");
             SizeCalls.Add(invocation);
             return await Reply(cancellationToken);
@@ -310,6 +312,33 @@ public sealed class OrchestratorGoalSplittingTests
         Assert.Equal("fits", Text(f.Size()?["verdict"]));
         Assert.Equal("", PlanFile.Parse(f.PlanText()).PartsText);
         Assert.Equal(1, without.Notes("Planwharf could not judge the size of this goal (no lead model)"));
+    }
+
+    // Owner, 1 January 2027: after Let the crew do it the card named a Build and a Verify that the lead then replaced.
+    [Theory]
+    [InlineData(FitsReply, 1)]
+    [InlineData(TooBigReply, 2)]
+    public async Task The_window_hears_each_step_until_the_crew_starts(string reply, int parts)
+    {
+        using var f = new Fixture(canSplit: true);
+        async Task<JsonObject?> Ready() => (await f.Root.SnapshotAsync()).Projects.Single().GettingReady;
+        JsonObject? atSize = null, atCrew = null;
+        f.Lead.Reply = async _ => { atSize = await Ready(); return FakeLead.Say(reply); };
+        f.Lead.OnCrew = async () => atCrew ??= await Ready();
+        await f.ProposeAsync();
+        Assert.Null(await Ready());
+        await f.EnableAutonomyAsync();
+
+        await f.Root.AutonomyTickAsync();
+
+        static string[] Steps(JsonObject? ready) => [.. ((JsonArray)ready!["steps"]!).Select(step => Text(step!["step"]) + (step["seconds"] is null ? " now" : " done"))];
+        Assert.Equal(["size now"], Steps(atSize));
+        Assert.Equal(Gold, Text(atSize!["lead"]));
+        Assert.Equal(["size done", "crew now"], Steps(atCrew));
+        Assert.Equal(parts, (int)atCrew!["steps"]![0]!["parts"]!);
+        Assert.Null(await Ready());
+        await f.Root.TickAsync("a");
+        Assert.NotEmpty(f.Spawned);
     }
 
     // 74a stops below remain for an unsafe split (74b): here the fixture cannot create a part task or a branch,
