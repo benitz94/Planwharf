@@ -920,6 +920,42 @@ public class PlanFileTests
         finally { Remove(root); }
     }
 
+    // Owner, 1 January 2027: the crew waited for a pull request, and after the merge it got the code from before it.
+    [Theory]
+    [InlineData("resume", true)]
+    [InlineData("start", true)]
+    [InlineData("own commit", false)]
+    [InlineData("unsaved", false)]
+    [InlineData("other branch", false)]
+    public void Work_with_nothing_saved_goes_on_from_the_newest_main(string how, bool moves)
+    {
+        var (root, folder) = WithRemote();
+        try
+        {
+            var file = new PlanFile();
+            var branch = file.Prepare(folder, new("add the rules")).Branch!;
+            var before = Git(folder, "rev-parse", "HEAD");
+            Assert.Equal("", file.CatchUp(folder));
+            Git(folder, "switch", "-q", "main");
+            File.WriteAllText(Path.Combine(folder, "merged.txt"), "merged");
+            Git(folder, "add", "merged.txt"); Git(folder, "commit", "-qm", "merged on GitHub"); Git(folder, "push", "-q", "origin", "main");
+            var main = Git(folder, "rev-parse", "HEAD");
+            Git(folder, "switch", "-q", branch);
+            if (how == "own commit") { Git(folder, "commit", "--allow-empty", "-qm", "a step"); before = Git(folder, "rev-parse", "HEAD"); }
+            if (how == "unsaved") File.WriteAllText(Path.Combine(folder, "mine.txt"), "not saved");
+            if (how == "other branch") Git(folder, "switch", "-q", "-c", "my-own");
+
+            if (how == "start") Assert.True(file.Prepare(folder, new("add the rules")).Ok);
+            else Assert.Equal(moves ? main : "", file.CatchUp(folder));
+
+            Assert.Equal(moves ? main : before, Git(folder, "rev-parse", "HEAD"));
+            Assert.Equal(moves, File.Exists(Path.Combine(folder, "merged.txt")));
+            Assert.Contains((moves ? main : Git(folder, "rev-parse", "main~1"))[..7], File.ReadAllText(PlanFile.PlanPath(folder)));
+            if (how == "unsaved") Assert.Equal("not saved", File.ReadAllText(Path.Combine(folder, "mine.txt")));
+        }
+        finally { Remove(root); }
+    }
+
     // Owner, 28 December 2026: seven finished files stayed unsaved for hours.
     [Fact]
     public void A_finished_step_is_saved_on_the_branch_of_the_work_and_nowhere_else()

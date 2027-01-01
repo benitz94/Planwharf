@@ -277,6 +277,12 @@ public sealed partial class Orchestrator
                 return new(true, Snapshot: await SnapshotAsync(projectId, cancellationToken).ConfigureAwait(false));
             }
             WorkReturnToBranch(projectId, item.Folder);
+            if (WorkCatchUp(projectId, item.Folder, Text(request?["megaTaskId"])))
+            {
+                // Planwharf itself moved the folder, and nothing of the work was in it: no reason to ask the owner.
+                request = (JsonObject)request!.DeepClone();
+                request["confirmChanges"] = true;
+            }
             if (Text(job.Raw?["kind"]) != "research")
                 await ReadPlanSourcesAsync(projectId, AutonomyItemJson(item), Text(request?["megaTaskId"])).ConfigureAwait(false);
             var result = Bridge.Resume(CoreItemJson(item), CoreTaskJson(job), request ?? new JsonObject());
@@ -290,6 +296,17 @@ public sealed partial class Orchestrator
         catch (Exception error) when (error is InvalidOperationException or ArgumentException or IOException)
         { return new(false, error.Message); }
     }, cancellationToken);
+
+    // True when the branch of stopped work, with nothing saved on it yet, was moved to what main holds now.
+    bool WorkCatchUp(string projectId, string? folder, string megaTaskId)
+    {
+        if (_options.WorkPlan is not { } workPlan || ProjectWorkspace.LinkedWorkspace(folder) is not { } workFolder
+            || (Store["execution"]?["megaTasks"] as JsonArray ?? []).OfType<JsonObject>().FirstOrDefault(mega => Text(mega["id"]) == megaTaskId) is not { } stopped
+            || Text(stopped["projectId"]) != projectId || Text(stopped["status"]) is not ("PAUSED" or "FAILED")
+            || workPlan.CatchUp(workFolder) is not { Length: > 0 } commit) return false;
+        Note(projectId, Strings.Format("This work had nothing saved yet, so Planwharf moved it to the newest main, {0}.", commit[..7]));
+        return true;
+    }
 
     void WorkReturnToBranch(string projectId, string? folder)
     {

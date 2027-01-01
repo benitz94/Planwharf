@@ -51,6 +51,8 @@ public sealed class OrchestratorGoalSplittingTests
         public readonly HashSet<string> Branches = new(StringComparer.Ordinal) { "main" };
         public readonly List<string> Calls = [];
         public bool FailSwitch, FailMergeBase;
+        // What the main branch on GitHub holds after a merge; a branch without commits of its own can go forward to it.
+        public string? Newest;
         public string Dirty = "";
         public string PrState = "MISSING";
         public string? PrBranch;
@@ -82,6 +84,7 @@ public sealed class OrchestratorGoalSplittingTests
             }
             if (command.StartsWith("rev-parse --verify --quiet refs/", StringComparison.Ordinal))
                 return Refs.TryGetValue(args[3], out var tip) ? new(true, tip) : new(false);
+            if (command == "merge --ff-only origin/main" && Newest is not null) { Head = Newest; return new(true); }
             if (args.Count == 2 && args[0] == "switch" && Branches.Contains(args[1])) { Current = args[1]; return new(true); }
             return command switch
             {
@@ -1163,6 +1166,25 @@ public sealed class OrchestratorGoalSplittingTests
 
         Assert.True(resumed.Ok, resumed.Reason);
         Assert.Equal(finish, resumed.MegaTaskId);
+    }
+
+    // Owner, 1 January 2027: the crew waited for a pull request; after the merge, Resume gave it the code from before.
+    [Fact]
+    public async Task Resume_takes_work_with_nothing_saved_to_the_newest_main_without_asking()
+    {
+        using var f = new Fixture(canSplit: true);
+        await SplitByApprovalAsync(f);
+        f.Complete(f.Spawned[0], "BLOCKED");
+        await f.Root.TickAsync("a");
+        await f.Root.TickAsync("a");
+        f.Git.Newest = "bbbbbbb2222222222222222222222222222222bb";
+
+        var resumed = await f.Root.ResumeAsync("a");
+
+        Assert.True(resumed.Ok, resumed.Reason);
+        Assert.Equal(f.Git.Newest, f.Git.Head);
+        Assert.Contains("origin/main bbbbbbb", f.PlanText());
+        Assert.Contains("moved it to the newest main, bbbbbbb.", f.Root.Store.ToJsonString());
     }
 
     [Theory]
