@@ -44,7 +44,7 @@ public sealed partial class MainWindow
         title.Margin = new Thickness(0, 16, 0, 2);
         var free = Line(Strings.T("You can keep chatting or look at another project."), Palette.Muted, 14);
         free.TextAlignment = TextAlignment.Center;
-        var panel = new StackPanel { Children = { Look.Working(112).With(mark => mark.HorizontalAlignment = HorizontalAlignment.Center), title, free, steps } };
+        var panel = new StackPanel { Margin = new Thickness(18, 0, 18, 28), Children = { title, free, steps } };
         // "Do it all at once" is possible only until the first part starts, so the parts stay at hand.
         if (SplitPanel(projectId, split) is { } parts)
             panel.Children.Add(Kept("ready-parts:" + projectId, Fold(Strings.T("The parts"), parts)).With(fold => fold.Margin = new Thickness(0, 20, 0, 0)));
@@ -58,7 +58,46 @@ public sealed partial class MainWindow
         return new Border
         {
             Background = Palette.Card, BorderBrush = Palette.Line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(Look.SectionRadius),
-            Padding = new Thickness(18, 28), Child = panel, Classes = { "getting-ready" }
+            ClipToBounds = true, Child = new StackPanel { Children = { Scene(dawn: !ready.Checking), panel } }, Classes = { "getting-ready" }
+        };
+    }
+
+    // The lighthouse stands at dawn while the crew is prepared and in the night once the work is done, so that the two
+    // moments are told apart at a glance (owner, 2 January 2027). Its own colours never change.
+    static Border Scene(bool dawn)
+    {
+        static LinearGradientBrush Down(params (string Colour, double At)[] stops)
+        {
+            var brush = new LinearGradientBrush { StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative), EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative) };
+            foreach (var (colour, at) in stops) brush.GradientStops.Add(new GradientStop(Color.Parse(colour), at));
+            return brush;
+        }
+        var view = new Grid { RowDefinitions = new RowDefinitions("*,46") };
+        var sea = new Border { Background = dawn ? Down(("#c9785f", 0), ("#6f4a66", 1)) : Down(("#16294a", 0), ("#0d1830", 1)) };
+        Grid.SetRow(sea, 1);
+        view.Children.Add(sea);
+        if (!dawn)
+        {
+            // Placed by share of the width, so that they spread over a narrow window too.
+            var sky = new Grid();
+            foreach (var (left, top, size) in new[] { (4, 30, 2), (11, 78, 3), (17, 22, 2), (24, 56, 2), (31, 96, 2), (35, 26, 3), (64, 34, 2), (69, 88, 2), (75, 20, 3), (82, 62, 2), (89, 32, 2), (95, 84, 3) })
+            {
+                var star = new Border { Width = size, Height = size, CornerRadius = new CornerRadius(size / 2d), Background = Brush.Parse("#fff3db"), Opacity = size == 3 ? 0.9 : 0.55,
+                    HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, top, 0, 0) };
+                var place = new Grid { ColumnDefinitions = new ColumnDefinitions($"{left}*,{100 - left}*"), Children = { star } };
+                Grid.SetColumn(star, 1);
+                sky.Children.Add(place);
+            }
+            view.Children.Add(sky);
+        }
+        var mark = Look.Working(112);
+        mark.HorizontalAlignment = HorizontalAlignment.Center;
+        Grid.SetRowSpan(mark, 2);
+        view.Children.Add(mark);
+        return new Border
+        {
+            Height = 176, CornerRadius = new CornerRadius(Look.SectionRadius, Look.SectionRadius, 0, 0), ClipToBounds = true, Child = view,
+            Background = dawn ? Down(("#5b4a7a", 0), ("#c9717a", 0.5), ("#ffc08a", 0.76)) : Down(("#0a1226", 0), ("#22386a", 0.76)), Classes = { dawn ? "dawn" : "night" }
         };
     }
 

@@ -56,6 +56,24 @@ public class GettingReadyTests
         window.Close();
     }
 
+    // Owner, 2 January 2027: the same lighthouse, with another scene behind it, before the crew starts and after its last step.
+    [AvaloniaFact]
+    public void The_two_moments_have_another_scene_behind_the_same_lighthouse()
+    {
+        foreach (var (state, scene, other) in new[] { (Preparing(), "dawn", "night"), (Checking(), "night", "dawn") })
+        {
+            var window = new MainWindow("v1") { Width = 1400, Height = 1000 };
+            window.Show();
+            window.Show(state);
+            window.UpdateLayout();
+            var borders = window.GetVisualDescendants().OfType<Border>().ToList();
+            var behind = Assert.Single(borders, border => border.Classes.Contains(scene));
+            Assert.DoesNotContain(borders, border => border.Classes.Contains(other));
+            Assert.Single(behind.GetVisualDescendants().OfType<Border>(), border => border.Classes.Contains("working"));
+            window.Close();
+        }
+    }
+
     static List<string> Texts(Control root) => [.. root.GetVisualDescendants().OfType<TextBlock>().Select(text => text.Text ?? "")];
 
     [AvaloniaFact]
