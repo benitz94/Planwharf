@@ -65,7 +65,7 @@ public sealed class FactoryAssemblyLineLocalizationTests : IDisposable
 
         Assert.Equal("time not reported", Id<TextBlock>(root, "FactoryJobTime-factory-project-job-1").Text);
         Assert.Equal("#42", Id<TextBlock>(root, "FactoryJobPr-factory-project-job-1").Text);
-        Assert.Contains("Low risk", Texts(Id<Border>(root, "FactoryJob-factory-project-job-1")));
+        Assert.Contains("Low risk", Texts(Id<Button>(root, "FactoryJob-factory-project-job-1")));
 
         var reviews = Texts(Id<Border>(root, "FactoryReviews-factory-project-job-1"));
         Assert.Contains("Code", reviews);
@@ -92,7 +92,7 @@ public sealed class FactoryAssemblyLineLocalizationTests : IDisposable
 
         Assert.Equal("tempo non riportato", Id<TextBlock>(root, "FactoryJobTime-factory-project-job-1").Text);
         Assert.Equal("#42", Id<TextBlock>(root, "FactoryJobPr-factory-project-job-1").Text);
-        Assert.Contains("Rischio basso", Texts(Id<Border>(root, "FactoryJob-factory-project-job-1")));
+        Assert.Contains("Rischio basso", Texts(Id<Button>(root, "FactoryJob-factory-project-job-1")));
         Assert.Contains(
             "Builder Model Label",
             Texts(Id<Border>(root, "FactoryBuilder-factory-project-job-1")));
@@ -211,7 +211,7 @@ public sealed class FactoryAssemblyLineLocalizationTests : IDisposable
 
     static void AssertChipPlainWords(Control root)
     {
-        var chip = Id<Border>(root, "FactoryJob-factory-project-job-1");
+        var chip = Id<Button>(root, "FactoryJob-factory-project-job-1");
         Assert.Single(chip.GetVisualDescendants().OfType<TextBlock>(), block =>
             block.Text == "Building task 1 of 2");
     }
@@ -219,4 +219,68 @@ public sealed class FactoryAssemblyLineLocalizationTests : IDisposable
     static T Id<T>(Control root, string automationId) where T : Control => Assert.Single(
         root.GetVisualDescendants().OfType<T>(),
         control => AutomationProperties.GetAutomationId(control) == automationId);
+
+    // The catalog stays private in Strings; read it the way the Engine string tests do.
+    static T PrivateCatalog<T>(string field) => (T)typeof(Strings)
+        .GetField(field, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
+        .GetValue(null)!;
+
+    static string[] Placeholders(string text) => System.Text.RegularExpressions.Regex
+        .Matches(text, @"\{\d+\}").Select(m => m.Value).Distinct().Order(StringComparer.Ordinal).ToArray();
+
+    [AvaloniaFact]
+    public void Viewing_factory_job_key_is_listed_translated_and_formats_in_both_languages()
+    {
+        const string key = "Viewing factory job: {0}";
+        const string close = "Close";
+        var keys = PrivateCatalog<HashSet<string>>("Keys");
+        var english = PrivateCatalog<Dictionary<string, string>>("English");
+        var italian = PrivateCatalog<Dictionary<string, string>>("Italian");
+
+        Assert.Contains(key, keys);
+        Assert.Contains(close, keys);
+        Assert.Contains(key, english.Keys);
+        Assert.Contains(close, english.Keys);
+        Assert.Contains(key, italian.Keys);
+        Assert.Contains(close, italian.Keys);
+        Assert.Equal(key, english[key]);
+        Assert.Equal(close, english[close]);
+        Assert.Equal("Attività della fabbrica aperta: {0}", italian[key]);
+        Assert.Equal("Chiudi", italian[close]);
+        Assert.Contains("{0}", Placeholders(english[key]));
+        Assert.Contains("{0}", Placeholders(italian[key]));
+
+        Strings.CurrentLanguage = "en";
+        Assert.Equal("Viewing factory job: Alpha · j-1", Strings.Format(key, "Alpha · j-1"));
+        Strings.CurrentLanguage = "it";
+        Assert.Equal("Attività della fabbrica aperta: Alpha · j-1", Strings.Format(key, "Alpha · j-1"));
+    }
+
+    [AvaloniaFact]
+    public void Close_key_is_listed_and_translated_to_Chiudi()
+    {
+        const string key = "Viewing factory job: {0}";
+        const string close = "Close";
+        var keys = PrivateCatalog<HashSet<string>>("Keys");
+        var english = PrivateCatalog<Dictionary<string, string>>("English");
+        var italian = PrivateCatalog<Dictionary<string, string>>("Italian");
+
+        Assert.Contains(key, keys);
+        Assert.Contains(close, keys);
+        Assert.Contains(key, english.Keys);
+        Assert.Contains(close, english.Keys);
+        Assert.Contains(key, italian.Keys);
+        Assert.Contains(close, italian.Keys);
+        Assert.Equal(key, english[key]);
+        Assert.Equal(close, english[close]);
+        Assert.Equal("Attività della fabbrica aperta: {0}", italian[key]);
+        Assert.Equal("Chiudi", italian[close]);
+        Assert.Contains("{0}", Placeholders(english[key]));
+        Assert.Contains("{0}", Placeholders(italian[key]));
+
+        Strings.CurrentLanguage = "en";
+        Assert.Equal("Close", Strings.T(close));
+        Strings.CurrentLanguage = "it";
+        Assert.Equal("Chiudi", Strings.T(close));
+    }
 }
